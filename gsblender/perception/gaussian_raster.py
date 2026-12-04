@@ -24,6 +24,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from gsblender.core.gaussian import GaussianObject
+from gsblender.perception.camera import Camera
 
 SH_C0 = 0.28209479177387814
 SH_C1 = 0.4886025119029199
@@ -201,6 +202,10 @@ def rasterize(
         return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
                              np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
                              np.zeros(0, dtype=np.int64))
+    if isinstance(viewmatrix, Camera):
+        # accept a Camera directly; the projection from its own matrix is used
+        camera = viewmatrix
+        viewmatrix, projmatrix = camera.viewmatrix, camera.projection
     service = g.render_service
     if service is not None:
         geo = service.geometry(g, viewmatrix, projmatrix, width, height, radius_sigma)

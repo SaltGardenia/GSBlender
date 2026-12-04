@@ -26,6 +26,9 @@ class SessionConfig:
     default_resolution: tuple = (512, 512)
     default_fov: float = 50.0
     renderer: str = "auto"  # auto | raster | blender
+    #: number of rendered frames whose screen geometry is cached (lower this
+    #: on memory tight machines / large scenes)
+    frame_cache: int = 1
     azimuth_offset: float = 0.0  # rotate all loaded assets (importers differ)
     blender_connection: Any = None  # module satisfying the addon bridge interface
     gpu: bool = True
@@ -157,6 +160,7 @@ class Session:
         from gsblender.perception.render_service import get_service
 
         obj.render_service = get_service(self)
+        obj.render_service.set_budget(self.config.frame_cache)
         self.objects[obj.name] = obj
         self.active_object = obj.name
         self.selected = np.ones(obj.count, dtype=bool)

@@ -6,9 +6,17 @@ value is the *contract*: every edit is validated, executed transactionally,
 verified against a metric and rolled back automatically if it does not help.
 """
 
-import numpy as np
+import os
+import sys
 
-from gsblender.agent_interface.python_sdk import GSBlender
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+import numpy as np  # noqa: E402
+
+from gsblender.agent_interface.python_sdk import GSBlender  # noqa: E402
 
 sdk = GSBlender(workdir="runs/agent_loop")
 sdk.load_asset("data/3DGS/teapot_yellow_iter30000.ply", name="teapot")

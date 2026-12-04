@@ -87,12 +87,21 @@ def main():
         rec = {"stages": {}, "errors": {}}
         t0 = time.time()
         blend = os.path.join(ROOT, "data", "blender", name + ".blend")
+        if not os.path.exists(blend):
+            report[name] = {"stages": {}, "errors": {"main": "blend file missing"}}
+            print("BATCH", name, "skipped: blend missing", flush=True)
+            continue
         npz = os.path.join(ROOT, "data", "derived", name + "_gaussians.npz")
         sdk = GSBlender(workdir=os.path.join(a.out, "sessions", f"{name}_{int(time.time())}"))
         views = []
         try:
             # always load the reconstruction scene so Cycles shows the asset
-            bpy.ops.wm.open_mainfile(filepath=blend)
+            try:
+                bpy.ops.wm.open_mainfile(filepath=blend)
+            except RuntimeError as exc:
+                # Blender can abort a file load in background mode (C++ exception);
+                # the rest of the pipeline must still be verified
+                rec["errors"]["open_blend"] = str(exc)
             have_table = os.path.exists(npz)
             if have_table:
                 g = _load_npz(npz)

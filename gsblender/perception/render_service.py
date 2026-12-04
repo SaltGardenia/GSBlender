@@ -19,10 +19,10 @@ import numpy as np
 
 
 class RenderService:
-    def __init__(self, session, max_frames: int = 8):
+    def __init__(self, session, max_frames: int = 3):
         self.session = session
         self.version = session.version
-        self.max_frames = max_frames
+        self.max_frames = int(max_frames or 0)
         self._frames: "OrderedDict[Tuple, Dict[str, Any]]" = OrderedDict()
         self._observation_cache: "OrderedDict[Tuple, Any]" = OrderedDict()
         self._lock = threading.Lock()
@@ -64,6 +64,12 @@ class RenderService:
             self._observation_cache[key] = obs
             while len(self._observation_cache) > 8:
                 self._observation_cache.popitem(last=False)
+
+    def set_budget(self, max_frames: int) -> None:
+        """Cap the number of cached frames (0 disables the cache)."""
+        self.max_frames = int(max_frames)
+        while len(self._frames) > self.max_frames:
+            self._frames.popitem(last=False)
 
     def invalidate(self) -> None:
         with self._lock:

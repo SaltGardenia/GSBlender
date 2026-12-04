@@ -7,9 +7,15 @@ views, builds a material region from a screen polygon, edits the material,
 renders before/after and writes a diagnostic report under ``runs/``.
 """
 
+import os
 import sys
 
-from gsblender.agent_interface.python_sdk import GSBlender
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+from gsblender.agent_interface.python_sdk import GSBlender  # noqa: E402
 
 path = sys.argv[1] if len(sys.argv) > 1 else "data/3DGS/kettle_iter30000.ply"
 sdk = GSBlender(workdir="runs/quickstart")
