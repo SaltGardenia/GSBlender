@@ -599,6 +599,22 @@ export const zh: Record<string, string> = {
   '— sessions, the two render paths and the return protocol.': '——会话、两条渲染路径与返回协议。',
   '— smoothing that respects seams, reconstructions and confidence.': '——尊重接缝、重建与置信度的平滑。',
   '— Cycles renders that match the raster poses.': '——与光栅机位一致的 Cycles 渲染。',
+  'A region across an edit, a deletion and a compaction: the row order changes, the ids do not (3000 of 3000 kept).':
+    '同一区域经历材质编辑、删除与压缩：行号完全变了，稳定 id 没有变（3000/3000 全部保留）。',
+  'Close-up: the 6 nearest gaussians in space include 6 across the gap (red); the 6 surface neighbours (green) stay on the same sheet, and the geodesic distance confirms it.':
+    '近景：空间上最近的 6 个高斯都跨过了间隙（红色）；表面邻居（绿色）留在同一张面上，测地距离也印证了这一点。',
+  'Changing metallic and roughness on one band: the two changed panels and the pixels that moved, with nothing else touched.':
+    '只改一条带上的金属度与粗糙度：上方是改动前后，下方是真正发生变化的像素，其余位置没有被碰到。',
+  'The declared scope in blue; after the edit only that scope changed, while a whole-asset edit was refused by the size cap.':
+    '蓝色是声明的操作范围；编辑后只有这个范围变了，整资产范围的改动被影响占比上限拒绝。',
+  'One view observes about a fifth of the surface; the suggested next view raises it to 22% at a lower uncertainty.':
+    '一次视角只观察到约五分之一的表面；推荐的下一视角把它提升到 22%，同时降低了不确定性。',
+  'The same asset, grounded by a 3D point (surface-grown patch), a pixel and a 2D box on the camera.':
+    '同一资产分别用三维点（沿表面生长的邻域）、像素与相机上的二维包围盒定位。',
+  'Four BRDF states of one surface: the highlight moves with the light, widens with roughness and shrinks on a dielectric. Each difference is what the diagnosis measures.':
+    '同一表面的四种 BRDF 状态：高光随光源移动、随粗糙度变宽、在电介质上变小——这些差异正是诊断所测量的内容。',
+  'The imported reconstruction, the same asset after an edit, and the asset after export to PLY and re-import.':
+    '导入的重建资产、编辑后的同一资产，以及导出为 PLY 再重新导入后的资产。',
 }
 
 /**

@@ -329,6 +329,11 @@ def rasterize(
                 depthbuf[hy[so], hx[so]] = -zd[so]
                 idbuf[hy[so], hx[so]] = src[hit][so]
     depth_vis = np.where(np.isfinite(depthbuf), -depthbuf, 0.0).astype(np.float32)
+    # a fully covered pixel is opaque: the accumulated colour must not keep
+    # growing with the number of splats behind it
+    over = alpha_img > 1.0
+    if over.any():
+        colbuf[over] /= alpha_img[over, None]
     a_out = np.clip(alpha_img, 0.0, 1.0).astype(np.float32)
     # colour is premultiplied by a_out; callers that want straight colour divide
     # by alpha (and stay safe in unobserved pixels), compositing is `color + (1-a)*bg`.
