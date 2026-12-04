@@ -23,32 +23,35 @@ const Auto = () => (
     <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none" opacity="0.35" />
   </svg>
 )
-const GrGlobe = () => (
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="lang-btn__globe">
-    <circle cx="12" cy="12" r="9" />
-    <path d="M3 12h18" />
-    <path d="M12 3c2.6 2.6 2.6 15.4 0 18M12 3c-2.6 2.6-2.6 15.4 0 18" />
+/**
+ * One drawing, 24×24: a globe with the script in use sealed on its lower
+ * corner — 文 for Chinese, a serif A for English. Globe and seal are in the
+ * same box, so the seal can never drift out of the button.
+ */
+const LangGlyph = ({ lang }: { lang: 'en' | 'zh' }) => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <g className="lang-btn__globe" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <circle cx="8.75" cy="8.75" r="7.25" />
+      <path d="M1.5 8.75h14.5" />
+      <path d="M8.75 1.5c2.1 2.1 2.1 12.4 0 14.5M8.75 1.5c-2.1 2.1-2.1 12.4 0 14.5" />
+    </g>
+    {/* the ring is the capsule's own colour: it lifts the seal off the lines */}
+    <circle className="lang-btn__badge" cx="17.4" cy="17.4" r="6.3" />
+    {lang === 'zh' ? (
+      <g className="lang-btn__mark" strokeWidth="1.2" strokeLinecap="round">
+        <path d="M17.4 13.9v1.3" />
+        <path d="M14.4 15.4h6" />
+        <path d="M18.9 16.6c-.4 1.8-1.7 3.2-3.3 3.9" />
+        <path d="M15.9 16.6c.5 1.8 1.7 3.1 3.2 3.9" />
+      </g>
+    ) : (
+      <g className="lang-btn__mark" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14.8 20.3 17.4 14.1l2.6 6.2" />
+        <path d="M15.8 18.3h3.2" />
+      </g>
+    )}
   </svg>
 )
-
-/**
- * The script in use, drawn rather than typed: 文 reduced to four strokes for
- * Chinese, a serif A for English. Each fills its own box so the two badges
- * read at the same size.
- */
-const Glyph = ({ lang }: { lang: 'en' | 'zh' }) =>
-  lang === 'zh' ? (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="lang-btn__script">
-      <path d="M1 4.6h8.2M5.2 1.2v3.4" />
-      <path d="M9.4 1.6V5c0 3.7-3.4 6.4-8.2 7" />
-      <path d="M4.4 7.2c1 2.2 2.9 3.9 5.2 4.8" />
-    </svg>
-  ) : (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="lang-btn__script">
-      <path d="M1.2 12.6 6.2 1.4h.8l5 11.2" />
-      <path d="M3.2 8.6h7.6" />
-    </svg>
-  )
 
 /* ---------------------------------------------------------------- menu -- */
 
@@ -168,24 +171,22 @@ export function ThemeToggle() {
 }
 
 /**
- * English / 中文 as one press: the glyph is a globe with a stroke per language,
- * and the button swaps to the other one. No menu, no word in the bar.
+ * English / 中文 as one press: the seal names the script in use, and the
+ * button swaps to the other one. No menu, no word in the bar.
  */
 export function LangToggle() {
   const { lang, setLang, t } = useI18n()
   const next = lang === 'zh' ? 'en' : 'zh'
+  const label = t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })
   return (
     <button
       type="button"
       className="icon-btn lang-btn"
-      aria-label={t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })}
-      title={t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })}
+      aria-label={label}
+      title={label}
       onClick={() => setLang(next)}
     >
-      <span className="lang-btn__glyph" data-lang={lang} aria-hidden>
-        <GrGlobe />
-        <Glyph lang={lang} />
-      </span>
+      <LangGlyph lang={lang} />
     </button>
   )
 }

@@ -177,22 +177,16 @@ kbd {
 }
 
 /* ------------------------------------------------------------------- shell */
-/* Nothing is pinned to the window: the rail and the capsule bar float over the
-   page, so with the rail collapsed the content owns the whole width. */
+/* Desktop only. The rail is a permanent column, not an overlay: the page can
+   never scroll underneath it, so nothing is ever toggled to reach navigation. */
 .shell {
   min-height: 100dvh;
   --rail-w: 248px;
-}
-.shell[data-rail='collapsed'] {
-  --rail-w: 0px;
+  display: grid;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
 }
 .shell__main {
   min-width: 0;
-  padding-left: var(--rail-w);
-  transition: padding-left 340ms var(--ease);
-}
-.shell[data-rail='collapsed'] .shell__main {
-  padding-left: 0;
 }
 
 /* --------------------------------------------------------------- dock bar */
@@ -207,25 +201,19 @@ kbd {
   justify-items: center;
   align-items: center;
   gap: 12px;
-  padding: 10px 22px 10px 14px;
+  padding: 10px 16px;
   pointer-events: none;
 }
 .dockbar > * {
   pointer-events: auto;
 }
-.dockbar__start {
+.dockbar__brand {
   grid-column: 1;
   justify-self: start;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
 }
 .dockbar__end {
   grid-column: 3;
   justify-self: end;
-  /* room for the language badge, which hangs past the last capsule */
-  padding-right: 8px;
 }
 
 .dockbar .icon-btn {
@@ -233,67 +221,22 @@ kbd {
   height: 32px;
   border-radius: 999px;
 }
-/* Language: a globe with the script in use hanging off its corner. The button
-   is a plain (non-clipping) wrapper, so the badge may sit past the capsule. */
+/* Language: the same capsule as the theme control, holding one 24px drawing. */
 .lang-btn {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+  min-width: 34px;
   border-radius: 999px;
-  /* the badge hangs past the button's own box */
-  overflow: visible;
-  /* .icon-btn is a shrinkable item of the capsule flex row, and its height is
-     a content-sized grid track: pin both so the box stays a 40px circle */
-  flex: none;
-  min-width: 40px;
-  min-height: 40px;
-  grid-template-rows: 40px;
-}
-.lang-btn__glyph {
-  display: grid;
-  place-items: center;
 }
 .lang-btn__globe {
-  opacity: 0.85;
+  opacity: 0.9;
 }
-.lang-btn__script {
-  position: absolute;
-  right: -4px;
-  bottom: -3px;
-  box-sizing: content-box;
-  padding: 2px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  box-shadow: 0 0 0 0.5px var(--sep), 0 2px 6px -3px rgba(0, 0, 0, 0.35);
-  transition: transform 220ms var(--ease);
+.lang-btn__badge {
+  fill: currentColor;
+  stroke: var(--bg-elevated);
+  stroke-width: 1.5;
+  paint-order: stroke;
 }
-.lang-btn:active .lang-btn__script {
-  transform: scale(0.9);
-}
-
-.dockbar__menu {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  flex: none;
-  color: var(--text-2);
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
-  transition:
-    color 160ms var(--ease),
-    transform 120ms var(--ease);
-}
-.dockbar__menu:hover {
-  color: var(--text);
-}
-.dockbar__menu:active {
-  transform: scale(0.94);
+.lang-btn__mark {
+  stroke: var(--bg-elevated);
 }
 
 .dockbar__brand {
@@ -320,17 +263,19 @@ kbd {
 
 .navcaps {
   position: relative;
+  /* never wider than the room between the two clusters */
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 2px;
   height: 44px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  /* opaque: content scrolling underneath a translucent bar stays readable */
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
   transition: box-shadow 220ms var(--ease);
 }
 .dockbar[data-scrolled='true'] .navcaps,
@@ -358,17 +303,6 @@ kbd {
 .navcaps__item[aria-current='page'] {
   color: var(--text);
   font-weight: 600;
-}
-.navcaps[data-tight='true'] .navcaps__item {
-  padding: 0 10px;
-  font-size: 12.8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* a measured capsule that lost its gaps must not run under the chrome */
-.navcaps[data-tight='true'] {
-  min-width: 0;
-  overflow: hidden;
 }
 
 .navcaps__pill {
@@ -398,10 +332,8 @@ kbd {
   border-radius: 999px;
   overflow: hidden;
   color: var(--text-2);
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
   transition:
     width 320ms var(--ease),
     box-shadow 180ms var(--ease),
@@ -441,10 +373,8 @@ kbd {
   height: 40px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
 }
 
 
@@ -471,67 +401,22 @@ kbd {
 /* The rail is a floating card, not a column: it never touches an edge, so the
    page keeps reading as floating material even at full width. */
 .sidebar {
-  position: fixed;
-  z-index: 50;
-  top: 72px;
-  left: 14px;
-  bottom: 14px;
-  width: calc(var(--rail-w, 248px) - 28px);
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  height: 100dvh;
+  width: var(--rail-w, 248px);
+  padding: 72px 14px 14px;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
-  /* heavy material: behind a blur scrim, a light one shows it through the text */
-  background: var(--material-heavy);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
-  overflow: visible;
-  transition:
-    transform 340ms var(--ease),
-    opacity 240ms var(--ease);
-}
-.shell[data-rail='collapsed'] .sidebar {
-  visibility: hidden;
-  transition:
-    transform 340ms var(--ease),
-    opacity 240ms var(--ease),
-    visibility 0s linear 340ms;
-  transform: translateX(calc(-100% - 28px));
-  opacity: 0;
-  pointer-events: none;
-}
-/* the edge grip: a small tab that shows where navigation went */
-.sidebar__toggle {
-  position: absolute;
-  top: 20px;
-  right: -11px;
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  font: 600 10px/1 var(--mono);
-  color: var(--text-3);
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1);
-  opacity: 0;
-  transition:
-    opacity 160ms var(--ease),
-    color 160ms var(--ease);
-}
-.sidebar:hover .sidebar__toggle,
-.sidebar__toggle:focus-visible {
-  opacity: 1;
-}
-.sidebar__toggle:hover {
-  color: var(--text);
+  overflow: hidden;
 }
 .sidebar__scroll {
   position: relative;
   z-index: 0;
   flex: 1;
   overflow: auto;
-  padding: 12px 8px 24px;
+  padding: 12px 4px 24px;
   overscroll-behavior: contain;
   scrollbar-width: none;
 }
@@ -605,8 +490,8 @@ kbd {
 .nav-pill {
   position: absolute;
   top: 0;
-  left: 8px;
-  right: 8px;
+  left: 4px;
+  right: 4px;
   border-radius: 10px;
   background: var(--bg-elevated);
   box-shadow: var(--sh-1);
@@ -615,32 +500,6 @@ kbd {
 }
 
 /* the re-open handle, only while the rail is out */
-.rail-handle {
-  position: fixed;
-  z-index: 46;
-  top: 20px;
-  left: 16px;
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  color: var(--text-2);
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
-  transition:
-    color 160ms var(--ease),
-    transform 120ms var(--ease);
-}
-.rail-handle:hover {
-  color: var(--text);
-}
-.rail-handle:active {
-  transform: scale(0.94);
-}
-
 /* ---------------------------------------------------------------- content */
 .content {
   flex: 1;
@@ -1471,15 +1330,6 @@ figcaption {
   color: var(--text-3);
 }
 
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 48;
-  background: color-mix(in oklab, var(--text) 25%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
 /* ------------------------------------------------------------ small screens */
 @media (max-width: 1180px) {
   .content {
@@ -1500,67 +1350,8 @@ figcaption {
   }
 }
 
-@media (max-width: 1240px) {
-  /* the rail overlays the page instead of pushing it: less width than that and
-     pushing would leave a sliver of text next to the card */
-  .shell__main {
-    padding-left: 0;
-  }
-  .dockbar {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-  .navcaps {
-    justify-self: center;
-  }
-}
-
-@media (max-width: 760px) {
-  .dockbar__brand {
-    display: none;
-  }
-}
 
 @media (max-width: 900px) {
-  .dockbar {
-    display: flex;
-    gap: 8px;
-    padding: 8px 12px;
-  }
-  .dockbar__end {
-    margin-left: auto;
-  }
-  .navcaps {
-    display: none;
-  }
-  .sidebar,
-  .shell[data-rail='collapsed'] .sidebar {
-    top: 8px;
-    left: 8px;
-    bottom: 8px;
-    width: min(300px, 84vw);
-    border-radius: 20px;
-    transform: translateX(calc(-100% - 16px));
-  }
-  .sidebar[data-open='true'] {
-    transform: none;
-    opacity: 1;
-    pointer-events: auto;
-    /* over the blurred scrim there is nothing to read through: go solid */
-    background: var(--bg-elevated);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .sidebar__toggle {
-    display: none;
-  }
-  .search-pill:hover,
-  .search-pill:focus-visible {
-    width: 40px;
-  }
-  .search-pill .label,
-  .search-pill .kbd {
-    display: none;
-  }
   .content {
     padding: 12px 18px 90px;
   }
@@ -1580,10 +1371,6 @@ figcaption {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar,
-  .shell__main {
-    transition: none;
-  }
   *,
   *::before,
   *::after {

@@ -63,26 +63,7 @@ export default function App() {
   const shown = list.length ? list : visible
   const active = useActiveHeading(shown)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [menu, setMenu] = useState(false)
-  const [rail, setRail] = useState<RailMode>(() => readRail())
   const title = t(pageTitle(path))
-
-  useEffect(() => {
-    document.querySelector('.shell')?.setAttribute('data-rail', rail)
-    try {
-      window.localStorage.setItem(RAIL_KEY, rail)
-    } catch {
-      // storage unavailable: the choice lasts this session only
-    }
-  }, [rail])
-
-  // no room for a permanent rail next to the text
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1240px)')
-    const sync = () => setRail(mq.matches ? 'collapsed' : readRail())
-    mq.addEventListener('change', sync)
-    return () => mq.removeEventListener('change', sync)
-  }, [])
 
   const i = pageIndex(path)
   const prev = i > 0 ? PAGES[i - 1] : null
@@ -91,7 +72,6 @@ export default function App() {
 
   useEffect(() => {
     document.title = `${title} · GSBlender`
-    setMenu(false)
     const hash = window.location.hash.slice(1)
     if (hash) {
       // deep link into this page: let the content mount, then reveal the target
@@ -148,34 +128,11 @@ export default function App() {
 
   return (
     <DocsContext.Provider value={ctx}>
-      <div className="shell" data-rail={rail}>
-        <Sidebar
-          path={path}
-          open={menu}
-          onClose={() => setMenu(false)}
-          onCollapse={() => setRail('collapsed')}
-        />
-        {rail === 'collapsed' && <RailHandle onOpen={() => setRail('open')} />}
-        <AnimatePresence>
-          {menu && (
-            <motion.div
-              className="scrim"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={FADE}
-              onClick={() => setMenu(false)}
-            />
-          )}
-        </AnimatePresence>
+      <div className="shell">
+        {/* the rail is permanent: every page is reachable from it, always */}
+        <Sidebar path={path} />
         <div className="shell__main">
-          <TopBar
-            path={path}
-            layer={layer}
-            pageTitle={title}
-            onSearch={() => setSearchOpen(true)}
-            onMenu={() => (window.matchMedia('(max-width: 900px)').matches ? setMenu(true) : setRail('collapsed'))}
-          />
+          <TopBar path={path} layer={layer} pageTitle={title} onSearch={() => setSearchOpen(true)} />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.main
@@ -266,48 +223,11 @@ function Page({ path, onHeadings }: { path: string; onHeadings: (h: Heading[]) =
 /** Heading text without the copy-link glyph the anchor button adds. */
 const cleanHeading = (text: string) => text.replace(/\s*#\s*$/, '')
 
-type RailMode = 'open' | 'collapsed'
-const RAIL_KEY = 'gsb:rail'
-
-/** The stored choice; the default is the rail out. */
-function readRail(): RailMode {
-  try {
-    return window.localStorage.getItem(RAIL_KEY) === 'collapsed' ? 'collapsed' : 'open'
-  } catch {
-    return 'open'
-  }
-}
-
-/** Shows itself only while the rail is out of the way, top-left where it left. */
-function RailHandle({ onOpen }: { onOpen: () => void }) {
-  const { t } = useI18n()
-  return (
-    <button className="rail-handle" aria-label={t('Open navigation')} onClick={onOpen}>
-      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
-        <path d="M2.5 5h13M2.5 9h13M2.5 13h13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
-    </button>
-  )
-}
-
-function Sidebar({
-  path,
-  open,
-  onClose,
-  onCollapse,
-}: {
-  path: string
-  open: boolean
-  onClose: () => void
-  onCollapse: () => void
-}) {
+function Sidebar({ path }: { path: string }) {
   const { t } = useI18n()
   const pill = useNavPill(path)
   return (
-    <aside className="sidebar" data-open={open} aria-label={t('Documentation')}>
-      <button className="sidebar__toggle" aria-label={t('Collapse navigation')} onClick={onCollapse}>
-        <span aria-hidden>«</span>
-      </button>
+    <aside className="sidebar" aria-label={t('Documentation')}>
       <nav className="sidebar__scroll" id="gsb-nav">
         {pill && (
           <motion.span
@@ -321,7 +241,7 @@ function Sidebar({
         )}
         <div className="nav-section">{t('Start')}</div>
         {START.map((p) => (
-          <Nav key={p.path} path={p.path} label={t(p.short)} plan={p.plan} active={path === p.path} onClose={onClose} />
+          <Nav key={p.path} path={p.path} label={t(p.short)} plan={p.plan} active={path === p.path} />
         ))}
         <div className="nav-section">{t('Modules')}</div>
         {MODULES.map((p) => {
@@ -335,7 +255,7 @@ function Sidebar({
               count={l ? layerCounts[l.key] : undefined}
               hue={l?.hue}
               active={path === p.path}
-              onClose={onClose}
+             
             />
           )
         })}
@@ -348,7 +268,7 @@ function Sidebar({
             label={t(p.short)}
             count={p.path === '/tools' ? totalTools : undefined}
             active={path === p.path}
-            onClose={onClose}
+           
           />
         ))}
       </nav>
@@ -367,7 +287,6 @@ function Nav({
   count,
   hue,
   active,
-  onClose,
 }: {
   path: string
   label: string
@@ -375,7 +294,6 @@ function Nav({
   count?: number
   hue?: number
   active: boolean
-  onClose: () => void
 }) {
   return (
     <a
@@ -386,7 +304,6 @@ function Nav({
       style={hue !== undefined ? ({ ['--layer' as string]: `hsl(${hue} 66% 45%)` } as React.CSSProperties) : undefined}
       onClick={(e) => {
         e.preventDefault()
-        onClose()
         navigate(path)
       }}
     >
