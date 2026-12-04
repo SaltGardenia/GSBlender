@@ -200,14 +200,57 @@ kbd {
   position: sticky;
   top: 0;
   z-index: 40;
-  display: flex;
+  display: grid;
+  /* three equal-length slots: the start column and the end cluster balance each
+     other, which puts the capsule on the page's centre line */
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  justify-items: center;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px 10px 18px;
+  padding: 10px 16px;
   pointer-events: none;
 }
 .dockbar > * {
   pointer-events: auto;
+}
+.dockbar__start {
+  grid-column: 1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.dockbar__end {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.dockbar .icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+}
+.dockbar__menu {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  color: var(--text-2);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  transition:
+    color 160ms var(--ease),
+    transform 120ms var(--ease);
+}
+.dockbar__menu:hover {
+  color: var(--text);
+}
+.dockbar__menu:active {
+  transform: scale(0.94);
 }
 
 .dockbar__brand {
@@ -215,7 +258,6 @@ kbd {
   align-items: center;
   gap: 9px;
   height: 44px;
-  padding: 0 6px 0 4px;
   font: 620 15px/1 var(--font-display);
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -233,9 +275,9 @@ kbd {
   flex: none;
 }
 
-/* The capsule: one rounded material holding everything that is navigation. */
 .navcaps {
   position: relative;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -274,6 +316,18 @@ kbd {
   color: var(--text);
   font-weight: 600;
 }
+.navcaps[data-tight='true'] .navcaps__item {
+  padding: 0 10px;
+  font-size: 12.8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* a measured capsule that lost its gaps must not run under the chrome */
+.navcaps[data-tight='true'] {
+  min-width: 0;
+  overflow: hidden;
+}
+
 .navcaps__pill {
   position: absolute;
   top: 5px;
@@ -290,10 +344,6 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
-}
-.dockbar__brand + .navcaps {
-  margin-left: 6px;
 }
 .search-pill {
   display: inline-flex;
@@ -353,14 +403,7 @@ kbd {
   backdrop-filter: var(--material-blur);
   box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
 }
-.dockbar .icon-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-}
-.dockbar__menu {
-  display: none;
-}
+
 
 .icon-btn {
   width: 32px;
@@ -1406,12 +1449,29 @@ figcaption {
   }
 }
 
+@media (max-width: 1180px) {
+  /* below this the capsule and the chrome no longer both fit at full width */
+  .navcaps__item {
+    padding: 0 10px;
+    font-size: 12.8px;
+  }
+}
+
 @media (max-width: 1240px) {
   /* the rail overlays the page instead of pushing it: less width than that and
      pushing would leave a sliver of text next to the card */
   .shell__main {
     padding-left: 0;
   }
+  .dockbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .navcaps {
+    justify-self: center;
+  }
+}
+
+@media (max-width: 760px) {
   .dockbar__brand {
     display: none;
   }
@@ -1419,11 +1479,12 @@ figcaption {
 
 @media (max-width: 900px) {
   .dockbar {
+    display: flex;
     gap: 8px;
     padding: 8px 12px;
   }
-  .dockbar__menu {
-    display: inline-grid;
+  .dockbar__end {
+    margin-left: auto;
   }
   .navcaps {
     display: none;

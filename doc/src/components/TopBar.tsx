@@ -62,7 +62,20 @@ export function TopBar({
   // one sliding indicator instead of a background per button
   useEffect(() => {
     const measure = () => {
-      const active = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]')
+      const nav = navRef.current
+      // the capsule can outgrow a narrow window: let its items share what is left
+      // items are shrinkable, so scrollWidth lies: a tight capsule is one whose
+      // own width is the room left between the two outer clusters
+      const bar = nav?.parentElement
+      const start = bar?.querySelector<HTMLElement>('.dockbar__start')
+      const end = bar?.querySelector<HTMLElement>('.dockbar__end')
+      if (nav && bar && start && end && getComputedStyle(bar).display === 'grid') {
+        const room = bar.clientWidth - 32 - 24 - start.offsetWidth - end.offsetWidth
+        nav.dataset.tight = String(nav.getBoundingClientRect().width >= room - 1)
+      } else if (nav) {
+        nav.dataset.tight = 'false'
+      }
+      const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
       setBox(active ? { x: active.offsetLeft, w: active.offsetWidth } : null)
     }
     measure()
@@ -115,33 +128,35 @@ export function TopBar({
 
   return (
     <header className="dockbar" data-scrolled={scrolled}>
-      <a
-        className="dockbar__brand"
-        href="/"
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
-          e.preventDefault()
-          navigate('/')
-        }}
-      >
-        <span className="brand__mark" aria-hidden />
-        <span>GSBlender</span>
-      </a>
+      {/* equal outer columns keep the capsule on the page's centre line */}
+      <div className="dockbar__start">
+        <button
+          className="icon-btn dockbar__menu"
+          aria-label={t('Toggle navigation')}
+          aria-expanded={undefined}
+          onClick={onMenu}
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+            <path d="M2.5 5h13M2.5 9h13M2.5 13h13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </button>
+        <a
+          className="dockbar__brand"
+          href="/"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
+            e.preventDefault()
+            navigate('/')
+          }}
+        >
+          <span className="brand__mark" aria-hidden />
+          <span>GSBlender</span>
+        </a>
+      </div>
 
       <nav className="navcaps" aria-label={t('Documentation')} ref={navRef}>
         {links}
       </nav>
-
-      <button
-        className="icon-btn dockbar__menu"
-        aria-label={t('Open navigation')}
-        aria-expanded={undefined}
-        onClick={onMenu}
-      >
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
-          <path d="M2.5 5h13M2.5 9h13M2.5 13h13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      </button>
 
       <div className="dockbar__end">
         <button className="search-pill" onClick={onSearch} aria-label={t('Search ({mod} K)', { mod })}>

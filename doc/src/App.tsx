@@ -174,10 +174,7 @@ export default function App() {
             layer={layer}
             pageTitle={title}
             onSearch={() => setSearchOpen(true)}
-            onMenu={() => {
-              if (window.matchMedia('(max-width: 900px)').matches) setMenu(true)
-              else setRail((v) => (v === 'open' ? 'collapsed' : 'open'))
-            }}
+            onMenu={() => (window.matchMedia('(max-width: 900px)').matches ? setMenu(true) : setRail('collapsed'))}
           />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false}>
