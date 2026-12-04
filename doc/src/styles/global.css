@@ -190,32 +190,124 @@ kbd {
 }
 
 /* --------------------------------------------------------------- dock bar */
-/* One floating capsule, centred on the page: the rail carries the pages and the
-   search, so nothing else is pinned to the bar's edges. The bar is a sibling of
-   the rail, so it would otherwise start to the right of it: the negative margin
-   brings its track back to the window's edges, where centring means the capsule
-   sits on the page's centre line. */
+/* Three slots. The first is exactly as wide as the rail, so the brand starts on
+   the rail's text line without the bar itself being shifted; the middle one
+   centres the capsule; the last holds search and prefs. */
 .dockbar {
-  margin-left: calc(-1 * var(--rail-w));
   position: sticky;
   top: 0;
   z-index: 40;
-  display: flex;
-  justify-content: center;
+  display: grid;
+  /* the first cell is the rail's width and starts where the rail starts */
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) auto;
   align-items: center;
-  padding: 10px 16px;
+  gap: 12px;
+  padding: 10px 16px 10px 0;
   pointer-events: none;
 }
 .dockbar > * {
   pointer-events: auto;
 }
-.dockbar .icon-btn {
+.dockbar /* the brand: its mark starts on the rail's left text line (rail padding 24px) */
+.dockbar__brand {
+  justify-self: start;
+  margin-left: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  font: 620 15px/1 var(--font-display);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.brand__mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background:
+    radial-gradient(circle at 34% 30%, #ffb6d8 0 20%, transparent 21%),
+    radial-gradient(circle at 55% 52%, #9d9bff, #23233f 76%);
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.4),
+    0 3px 10px -3px rgba(80, 70, 220, 0.65);
+  flex: none;
+}
+
+.dockbar__end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Collapsed search: a glyph that expands into the field on demand. */
+.search-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  width: 40px;
+  padding: 0 0 0 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  color: var(--text-2);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+  transition:
+    width 320ms var(--ease),
+    box-shadow 180ms var(--ease),
+    color 160ms var(--ease);
+}
+.search-pill:hover,
+.search-pill:focus-visible {
+  width: 208px;
+  color: var(--text);
+}
+.search-pill .label,
+.search-pill .kbd {
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.search-pill:hover .label,
+.search-pill:hover .kbd,
+.search-pill:focus-visible .label,
+.search-pill:focus-visible .kbd {
+  opacity: 1;
+  transition: opacity 200ms var(--ease) 90ms;
+}
+.search-pill .label {
+  font-size: 13px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.search-pill svg {
+  flex: none;
+}
+
+/* theme and language: one capsule each */
+.caps {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 40px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+}
+.dockbar[data-scrolled='true'] .caps,
+.dockbar[data-scrolled='true'] .search-pill {
+  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+}
+
+.icon-btn {
   width: 32px;
   height: 32px;
   border-radius: 999px;
 }
 .navcaps {
   position: relative;
+  /* a grid cell would stretch the capsule: it sizes to its own tabs */
+  justify-self: center;
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -308,8 +400,7 @@ kbd {
 .sidebar {
   position: sticky;
   top: 0;
-  /* above the bar, which is pulled left to span the window */
-  z-index: 50;
+  z-index: 45;
   height: 100dvh;
   width: var(--rail-w);
   /* left padding lines the rail's copy up with the capsule's first tab */
@@ -335,57 +426,10 @@ kbd {
 .sidebar__foot {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  border-top: 1px solid var(--sep);
-}
-/* the search lives in the rail: the top bar is the capsule alone */
-.sidebar__search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 8px 0 11px;
-  border-radius: 999px;
-  color: var(--text-2);
-  font-size: 13px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1);
-  transition: color 140ms var(--ease), box-shadow 140ms var(--ease);
-}
-.sidebar__search:hover {
-  color: var(--text);
-  box-shadow: 0 0 0 0.5px var(--sep-strong), var(--sh-1);
-}
-.sidebar__search span {
-  flex: 1;
-  text-align: left;
-}
-.sidebar__search kbd {
-  min-width: 18px;
-  padding: 0 5px;
-  font-size: 10.5px;
-  line-height: 17px;
-  text-align: center;
-  border-radius: 5px;
-  color: var(--text-3);
-  background: color-mix(in oklab, var(--text) 6%, transparent);
-}
-.sidebar__meta {
-  display: flex;
   justify-content: space-between;
-  padding: 0 4px;
+  padding: 10px 16px 12px;
   font-size: 11.5px;
   color: var(--text-3);
-}
-.sidebar__prefs {
-  /* the theme menu drops its anchor class: keep its panel inside the rail */
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-top: 8px;
   border-top: 1px solid var(--sep);
 }
 

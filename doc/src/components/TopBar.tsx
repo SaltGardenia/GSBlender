@@ -5,6 +5,7 @@ import type { LayerMeta } from '../types'
 import { navigate } from '../lib/router'
 import { SPRING } from '../lib/motion'
 import { useI18n } from '../i18n'
+import { ThemeToggle, LangToggle } from './Preferences'
 
 /** The nav capsule: five entries over twelve pages, not a flat list of all. */
 const NAV: { path: string; label: string }[] = [
@@ -16,13 +17,26 @@ const NAV: { path: string; label: string }[] = [
 ]
 
 /**
- * The top bar is one floating capsule, centred on the page: the rail on the left
- * holds every page and the search, so the bar carries only the cross-section
- * links and nothing competes with the capsule's left edge.
+ * Floating capsule bar: brand, nav capsule, search and prefs.
+ *
+ * The brand sits in a column exactly as wide as the rail, so its text starts on
+ * the same vertical line as the rail's rows and the bar never has to be shifted
+ * to line up.
  */
-export function TopBar({ path, layer, pageTitle }: { path: string; layer?: LayerMeta; pageTitle: string }) {
+export function TopBar({
+  path,
+  layer,
+  pageTitle,
+  onSearch,
+}: {
+  path: string
+  layer?: LayerMeta
+  pageTitle: string
+  onSearch: () => void
+}) {
   const { t, lang } = useI18n()
   const [scrolled, setScrolled] = useState(false)
+  const [mod, setMod] = useState('⌘')
   const navRef = useRef<HTMLElement>(null)
   const [box, setBox] = useState<{ x: number; w: number } | null>(null)
 
@@ -30,6 +44,10 @@ export function TopBar({ path, layer, pageTitle }: { path: string; layer?: Layer
     const onScroll = () => setScrolled(window.scrollY > 8)
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
+    const platform =
+      (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+      navigator.platform
+    if (/win/i.test(platform)) setMod('Ctrl')
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
@@ -64,6 +82,20 @@ export function TopBar({ path, layer, pageTitle }: { path: string; layer?: Layer
 
   return (
     <header className="dockbar" data-scrolled={scrolled}>
+      {/* the brand is the bar's own left cell, padded to the rail's text line */}
+      <a
+        className="dockbar__brand"
+        href="/"
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+          e.preventDefault()
+          navigate('/')
+        }}
+      >
+        <span className="brand__mark" aria-hidden />
+        <span>GSBlender</span>
+      </a>
+
       <nav className="navcaps" aria-label={t('Documentation')} ref={navRef}>
         {box && (
           <motion.span
@@ -93,6 +125,26 @@ export function TopBar({ path, layer, pageTitle }: { path: string; layer?: Layer
           )
         })}
       </nav>
+
+      <div className="dockbar__end">
+        <button className="search-pill" onClick={onSearch} aria-label={t('Search ({mod} K)', { mod })}>
+          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden>
+            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+            <path d="m10.3 10.3 3.4 3.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+          <span className="label">{t('Search')}</span>
+          <span className="kbd">
+            <kbd>{mod}</kbd>
+            <kbd>K</kbd>
+          </span>
+        </button>
+        <div className="caps">
+          <ThemeToggle />
+        </div>
+        <div className="caps">
+          <LangToggle />
+        </div>
+      </div>
 
       <span className="visually-hidden">{t('You are here: {page}', { page: crumb + (here ? ` · ${t(here.label)}` : '') })}</span>
     </header>

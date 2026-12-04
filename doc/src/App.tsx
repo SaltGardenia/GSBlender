@@ -8,7 +8,6 @@ import { useNavPill } from './lib/hooks'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { SearchPalette } from './components/SearchPalette'
-import { ThemeToggle, LangToggle } from './components/Preferences'
 
 import { Overview } from './pages/Overview'
 import { Quickstart } from './pages/Quickstart'
@@ -90,9 +89,9 @@ export default function App() {
     <>
       <div className="shell">
         {/* the rail is permanent: every page is reachable from it, always */}
-        <Sidebar path={path} onSearch={() => setSearchOpen(true)} />
+        <Sidebar path={path} />
         <div className="shell__main">
-          <TopBar path={path} layer={layer} pageTitle={title} />
+          <TopBar path={path} layer={layer} pageTitle={title} onSearch={() => setSearchOpen(true)} />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.main
@@ -170,15 +169,7 @@ function Page({ path }: { path: string }) {
   }
 }
 
-/** The platform's modifier for the search shortcut, for the hint in the rail. */
-function modKey() {
-  const platform =
-    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
-    navigator.platform
-  return /win/i.test(platform) ? 'Ctrl' : '⌘'
-}
-
-function Sidebar({ path, onSearch }: { path: string; onSearch: () => void }) {
+function Sidebar({ path }: { path: string }) {
   const { t } = useI18n()
   const pill = useNavPill(path)
   return (
@@ -226,23 +217,8 @@ function Sidebar({ path, onSearch }: { path: string; onSearch: () => void }) {
         ))}
       </nav>
       <div className="sidebar__foot">
-        <button className="sidebar__search" type="button" onClick={onSearch} aria-label={t('Search ({mod} K)', { mod: modKey() })}>
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-            <path d="m10.3 10.3 3.4 3.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-          <span>{t('Search')}</span>
-          <kbd>{modKey()}</kbd>
-          <kbd>K</kbd>
-        </button>
-        <div className="sidebar__meta">
-          <span>{t('{n} tools', { n: totalTools })}</span>
-          <span>{t('v{version}', { version: '0.1.0' })}</span>
-        </div>
-        <div className="sidebar__prefs">
-          <ThemeToggle placement="up" />
-          <LangToggle />
-        </div>
+        <span>{t('{n} tools', { n: totalTools })}</span>
+        <span>{t('v{version}', { version: '0.1.0' })}</span>
       </div>
     </aside>
   )
