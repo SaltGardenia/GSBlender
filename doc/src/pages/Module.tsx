@@ -80,7 +80,7 @@ sdk.select_by_screen_mask(mask, cameras=turntable)   # multi-view voting`}
       />
       <p className="figure-caption">
         {t(
-          'Albedo, roughness and metallic for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.',
+          'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.',
         )}
       </p>
       <Code
@@ -120,7 +120,7 @@ sdk.reconstruct_region_material("handle")               # fills unobserved gauss
       />
       <p className="figure-caption">
         {t(
-          'One pose, four renders: studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.',
+          'One pose, four renders (right to left): studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.',
         )}
       </p>
       <Code

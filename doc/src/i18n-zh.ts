@@ -326,8 +326,8 @@ export const zh: Record<string, string> = {
   // material chapter
   'Material is read, constrained, smoothed, estimated and reconstructed. Set it on one gaussian, a set, or a region; smoothing weights distance by normal agreement and region label so a handle is never averaged into the shell behind it.':
     '材质可以被读取、约束、平滑、估计与重建。可以在单个高斯、一组高斯或一个区域上设置；平滑会按法线一致性与区域标签加权，所以把手永远不会被平均进它背后的壶身。',
-  'Albedo, roughness and metallic for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.':
-    '同一机位下的 albedo、粗糙度与金属度。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。',
+  'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.':
+    '同一机位下的金属度、粗糙度与 albedo（从右到左）。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。',
 
   // geometry chapter
   'Geometry editing stays local: move/rotate/scale, region transforms, deletion, duplication and repair. For 2DGS the disk normal and tangent frame are explicit, and normal estimates can be refitted and repaired.':
@@ -339,8 +339,8 @@ export const zh: Record<string, string> = {
   // rendering chapter
   'The physical path is an adapter, not a shader graph: a Metallic-GGX BRDF plus environment lighting produces direct / indirect / diffuse / specular components, and the result is what the relighting metrics run on.':
     '物理路径是一个适配器，而不是着色器节点图：Metallic-GGX BRDF 加上环境光照，产出直接 / 间接 / 漫反射 / 镜面分量，重光照指标正是基于它计算。',
-  'One pose, four renders: studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.':
-    '同一机位，四张渲染：棚拍（完整）、仅镜面分量、室外、室内。几何相同、光照不同——所以重光照结果单独报告。',
+  'One pose, four renders (right to left): studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.':
+    '同一机位，四张渲染（从右到左）：棚拍（完整）、仅镜面分量、室外、室内。几何相同、光照不同——所以重光照结果单独报告。',
 
   // evaluation chapter
   'Three metric families, never mixed: appearance (fit to a reference image), material accuracy (needs material GT), and physical consistency (cross-view and relighting behaviour). diagnose_scene() turns them into issues with severity and suggested actions.':
