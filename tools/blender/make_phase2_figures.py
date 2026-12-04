@@ -115,11 +115,18 @@ def load(asset: str, tag: str):
     return sdk, g
 
 
+#: These reconstructions stand on their z axis with the opening at z-min (the
+#: body is a downward-narrowing cone), so world -Z is the "up" a viewer expects.
+#: ``place_spherical`` lifts the camera towards +Z, so the elevation is mirrored.
+UP = (0.0, 0.0, -1.0)
+
+
 def camera_for(g, size: int, azimuth: float = -60.0, elevation: float = 12.0) -> Camera:
     cam = Camera(name=f"fig_{int(azimuth)}_{int(elevation)}", width=size, height=size, fov_x_deg=42)
+    cam.up = list(UP)
     cam.frame_bounds(g.bounds())
     r = float(np.linalg.norm(np.asarray(cam.position) - np.asarray(cam.target)))
-    return cam.place_spherical(azimuth, elevation, r, pivot=list(g.center()))
+    return cam.place_spherical(azimuth, -elevation, r, pivot=list(g.center()), up=UP)
 
 
 def view_rgb(sdk, g, cam) -> np.ndarray:
@@ -298,6 +305,7 @@ def fig_surface(sdk, g, out: Path, size: int) -> None:
     view_dir = nrm + 0.35 * np.asarray([0.0, -1.0, 0.25])
     view_dir /= np.linalg.norm(view_dir)
     cam = Camera(name="fig_closeup", width=size, height=size, fov_x_deg=30)
+    cam.up = list(UP)
     cam.position = [float(v) for v in centre + view_dir * (reach / np.tan(np.deg2rad(15.0)))]
     cam.target = [float(v) for v in centre]
     rgb = view_rgb(sdk, g, cam)
@@ -489,7 +497,8 @@ def fig_active(sdk, g, out: Path, size: int) -> None:
 
     sp = cam.spherical()
     cam2 = Camera(name="fig_view2", width=size, height=size, fov_x_deg=cam.fov_x_deg)
-    cam2.place_spherical(sp["azimuth"] + 100.0, max(sp["elevation"], 8.0), sp["radius"], pivot=list(g.center()))
+    cam2.place_spherical(sp["azimuth"] + 100.0, min(sp["elevation"], -8.0), sp["radius"],
+                         pivot=list(g.center()), up=UP)
     cam2.up = list(cam.up)
     sdk.session.cameras[cam2.name] = cam2
     sdk.capture_targeted_view(camera_id=cam2.name)
