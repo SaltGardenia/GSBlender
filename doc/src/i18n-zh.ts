@@ -615,6 +615,46 @@ export const zh: Record<string, string> = {
     '同一表面的四种 BRDF 状态：高光随光源移动、随粗糙度变宽、在电介质上变小——这些差异正是诊断所测量的内容。',
   'The imported reconstruction, the same asset after an edit, and the asset after export to PLY and re-import.':
     '导入的重建资产、编辑后的同一资产，以及导出为 PLY 再重新导入后的资产。',
+  'What it can do, shown on a real asset':
+    '它能做什么：直接在真实资产上展示',
+  'Not a feature list: each picture is the output of the tools on a reconstruction from data/, before and after an edit where that is the point.':
+    '这不是功能列表：每张图都是工具在 data/ 中真实重建资产上的输出，凡是以“改动”为重点的都给出了前后对比。',
+  'Select by what you say, point at or frame':
+    '用一句话、一个点或一个框选中它想选的部位',
+  'Text, a 3D point, a pixel or a 2D box all resolve to the same region, so an agent never has to hand-pick indices.':
+    '文本、三维点、像素或相机上的二维框，最终都落到同一个区域，Agent 不需要手工挑索引。',
+  'Edit material, then see exactly what changed':
+    '改材质，然后精确看到改了什么',
+  'Albedo, roughness and metallic on one band; the diff shows which pixels moved and that nothing outside the region did.':
+    '在一条带上改 albedo、粗糙度与金属度；差异图给出哪些像素发生变化，并证明区域之外没有被碰到。',
+  'Render a physically based material response':
+    '渲染物理正确的材质响应',
+  'Metallic-GGX BRDF with environment lighting: the highlight follows the light, widens with roughness and shrinks on a dielectric.':
+    '带环境光的 Metallic-GGX BRDF：高光随光源移动、随粗糙度变宽、在电介质上变小。',
+  'Constrain an edit to a declared scope':
+    '把编辑约束在声明的范围内',
+  'Protected regions, parameter ranges and a size cap: a whole-asset edit is refused, the scoped one is applied and verified.':
+    '保护区域、参数范围与影响上限：整资产的改动被拒绝，范围内的一次被应用并复查。',
+  'Keep regions through edits, deletions and compaction':
+    '编辑、删除与压缩之后，区域依然指向同一块表面',
+  'Row order changes on every structural edit; stable ids do not, so a named handle still names the same surface afterwards.':
+    '每次结构性编辑都会改变行号，稳定 id 不会；所以叫“把手”的区域事后仍然指向同一块表面。',
+  'Know which surface is which, not just what is near':
+    '知道哪块是哪块表面，而不只是谁离得近',
+  'Surface adjacency, components, paths and geodesic distance; neighbours across a gap are rejected instead of bridged.':
+    '表面邻接、连通分量、路径与测地距离；跨过间隙的邻居会被拒绝，而不是被桥接。',
+  'Decide where to look next':
+    '自己决定下一步该看哪里',
+  'Uncertainty per gaussian and a suggested next view: one view observes ~19% of the surface, a second raises it to ~26%.':
+    '逐高斯的不确定性与建议的下一视角：一次视角只观察到约 19% 的表面，第二次提升到约 26%。',
+  'Move the asset between tools without losing it':
+    '换工具时资产不丢信息',
+  'PLY, SPLAT and NPZ with a versioned spec; export, re-import and the edit — material and regions — survive the round trip.':
+    'PLY、SPLAT、NPZ 以及版本化的 spec；导出再导入后，材质与区域的改动都还在。',
+  'The same asset selected four ways: by point, by pixel, by a 2D box, and as loaded':
+    '同一个资产用四种方式定位：三维点、像素、相机上的二维框，以及资产本身',
+  'One reconstruction, four ways to address it: a point on the surface, a pixel, a 2D box on the camera, and the asset itself.':
+    '同一份重建，四种指出位置的方式：表面上的一个点、一个像素、相机上的一个二维框，以及资产本身。',
 }
 
 /**
