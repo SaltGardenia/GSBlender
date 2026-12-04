@@ -121,6 +121,22 @@ def load(asset: str, tag: str):
 UP = (0.0, 0.0, -1.0)
 
 
+def upright_camera(sdk, g, size: int) -> Camera:
+    """The session's framing camera, turned so the asset stands upright.
+
+    ``focus_object`` frames from the +Z side; these reconstructions open
+    towards -Z, so the camera is mirrored in Z and its up vector follows.
+    """
+    sdk.focus_object()
+    cam = sdk.session.views.get_camera()
+    cam.up = list(UP)
+    sp = cam.spherical()
+    cam.place_spherical(sp["azimuth"], -abs(sp["elevation"]), sp["radius"], pivot=list(g.center()), up=UP)
+    cam.width = cam.height = size
+    sdk.session.cameras[cam.name] = cam
+    return cam
+
+
 def camera_for(g, size: int, azimuth: float = -60.0, elevation: float = 12.0) -> Camera:
     cam = Camera(name=f"fig_{int(azimuth)}_{int(elevation)}", width=size, height=size, fov_x_deg=42)
     cam.up = list(UP)
@@ -397,8 +413,7 @@ def fig_identity(sdk, g, out: Path, size: int) -> None:
 
 def fig_diff(sdk, g, out: Path, size: int) -> None:
     sdk.focus_object()
-    cam = sdk.session.views.get_camera()
-    cam.width = cam.height = size
+    cam = upright_camera(sdk, g, size)
     rows = np.nonzero(~g.deleted)[0]
     band = rows[len(rows) // 2: len(rows) // 2 + 6000]
     sdk.session.selection.masks[g.name][:] = False
@@ -481,8 +496,7 @@ def fig_active(sdk, g, out: Path, size: int) -> None:
     camera search itself (that is what ``suggest_next_best_view`` reports).
     """
     sdk.focus_object()
-    cam = sdk.session.views.get_camera()
-    cam.width = cam.height = size
+    cam = upright_camera(sdk, g, size)
     unc0 = sdk.get_observation_uncertainty()
     sdk.capture_targeted_view(camera_id=cam.name)
 
