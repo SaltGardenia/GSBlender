@@ -316,8 +316,8 @@ export const zh: Record<string, string> = {
   // perception chapter
   'Cameras are first-class: get_camera_info() returns intrinsics and extrinsics, and the same pose drives the rasteriser, the physical renderer and the Cycles bridge. View generation covers rings, turntables with elevation, sphere sampling and adaptive sampling of what is still unobserved.':
     '相机是一等公民：get_camera_info() 返回内参与外参，同一机位同时驱动光栅化器、物理渲染器与 Cycles 桥接层。视角生成覆盖环拍、带俯仰的转台、球面采样，以及对仍未观察区域的补采。',
-  'Left: SH colour from the rasteriser. Right: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.':
-    '左：光栅化器算出的 SH 颜色。右：整数 Gaussian-ID 图——每个像素都标出所属高斯，这正是屏幕选择能够精确的原因。',
+  'Right: SH colour from the rasteriser. Left: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.':
+    '右：光栅化器算出的 SH 颜色。左：整数 Gaussian-ID 图——每个像素都标出所属高斯，这正是屏幕选择能够精确的原因。',
 
   // selection chapter
   'Rule-based selection (position, bounds, normal, opacity, scale, visibility) and visual selection (polygon, brush, mask, region id) share one mask; regions are the durable form. Two label spaces are kept apart on purpose: component regions (parts) and material regions (surface zones) — a part can hold several material zones and a material can span parts.':

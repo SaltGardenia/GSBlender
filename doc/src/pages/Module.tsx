@@ -43,12 +43,12 @@ sdk.get_gaussian_distribution()  # PCA axes + occupancy histograms`}
       <img
         className="doc-figure"
         src="/kettle-views.png"
-        alt="Two views of a kettle: SH colour and a random-coloured integer Gaussian ID map"
+        alt="Two views of a kettle: a random-coloured integer Gaussian ID map and the SH colour"
         loading="lazy"
       />
       <p className="figure-caption">
         {t(
-          'Left: SH colour from the rasteriser. Right: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.',
+          'Right: SH colour from the rasteriser. Left: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.',
         )}
       </p>
       <Code
