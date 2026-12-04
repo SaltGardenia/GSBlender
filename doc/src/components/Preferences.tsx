@@ -71,11 +71,14 @@ function Menu({
   trigger,
   options,
   onChoose,
+  placement = 'down',
 }: {
   label: string
   trigger: React.ReactNode
   options: Option[]
   onChoose: (id: string) => void
+  /** 'up' opens above the trigger: the rail's footer sits at the window edge */
+  placement?: 'down' | 'up'
 }) {
   const reduced = useReducedMotionQuery()
   const [open, setOpen] = useState(false)
@@ -116,6 +119,7 @@ function Menu({
           <motion.ul
             id={menuId}
             className="menu__panel"
+            data-placement={placement}
             role="menu"
             aria-label={label}
             initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
@@ -153,11 +157,12 @@ function Menu({
 /* --------------------------------------------------------------- toggles -- */
 
 /** Light / dark / follow the system; the trigger shows the active mode. */
-export function ThemeToggle() {
+export function ThemeToggle({ placement }: { placement?: 'down' | 'up' }) {
   const { choice, setChoice } = useTheme()
   const { t } = useI18n()
   return (
     <Menu
+      placement={placement}
       label={t('Appearance')}
       trigger={choice === 'system' ? <Auto /> : choice === 'light' ? <Sun /> : <Moon />}
       options={[
