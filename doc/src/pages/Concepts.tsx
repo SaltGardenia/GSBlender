@@ -1,23 +1,9 @@
 import { Code } from '../components/Code'
 import { H2, H3, Note, Table } from '../components/doc'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { useI18n } from '../i18n'
 
-export function Concepts({ onHeadings }: PageProps) {
+export function Concepts() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'gaussian', text: t('A gaussian is not a vertex') },
-      { id: 'regions', text: t('Component vs material regions') },
-      { id: 'id-maps', text: t('ID maps are integers') },
-      { id: 'material-sources', text: t('Material has a source, not a truth') },
-      { id: 'transactions', text: t('Transactions and exact undo') },
-      { id: 'verify', text: t('Verification is a separate verdict') },
-      { id: 'metrics', text: t('Metric families') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

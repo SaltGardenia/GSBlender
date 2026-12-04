@@ -41,8 +41,9 @@
   --sh-2: 0 0 0 0.5px rgba(17, 17, 25, 0.05), 0 10px 30px -12px rgba(17, 17, 25, 0.22);
   --sh-3: 0 0 0 0.5px rgba(17, 17, 25, 0.08), 0 40px 80px -30px rgba(17, 17, 25, 0.35);
 
-  --sidebar-w: 264px;
-  --toc-w: 208px;
+  --rail-w: 248px;
+  /* where the capsule's first tab starts inside the capsule */
+  --caps-inset: 5px;
   --topbar-h: 60px;
   --reading: 720px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -181,7 +182,6 @@ kbd {
    never scroll underneath it, so nothing is ever toggled to reach navigation. */
 .shell {
   min-height: 100dvh;
-  --rail-w: 248px;
   display: grid;
   grid-template-columns: var(--rail-w) minmax(0, 1fr);
 }
@@ -197,11 +197,11 @@ kbd {
   display: grid;
   /* three equal-length slots: the start column and the end cluster balance each
      other, which puts the capsule on the page's centre line */
-  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   justify-items: center;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
+  padding: 10px 100px 10px 16px;
   pointer-events: none;
 }
 .dockbar > * {
@@ -271,7 +271,7 @@ kbd {
   align-items: center;
   gap: 2px;
   height: 44px;
-  padding: 0 5px;
+  padding: 0 var(--caps-inset);
   border-radius: 999px;
   /* opaque: content scrolling underneath a translucent bar stays readable */
   background: var(--bg-elevated);
@@ -405,8 +405,9 @@ kbd {
   top: 0;
   z-index: 45;
   height: 100dvh;
-  width: var(--rail-w, 248px);
-  padding: 72px 14px 14px;
+  width: var(--rail-w);
+  /* left padding lines the rail's copy up with the capsule's first tab */
+  padding: 72px 14px 14px 24px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -416,7 +417,9 @@ kbd {
   z-index: 0;
   flex: 1;
   overflow: auto;
-  padding: 12px 4px 24px;
+  /* the rows inside start on the line of the capsule's first tab, and the
+     selection pill starts where that tab's pill does */
+  padding: 12px 13px 24px;
   overscroll-behavior: contain;
   scrollbar-width: none;
 }
@@ -434,7 +437,7 @@ kbd {
 }
 
 .nav-section {
-  padding: 14px 12px 6px;
+  padding: 14px 0 6px;
   font: 600 10.5px/1 var(--font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -450,9 +453,9 @@ kbd {
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 33px;
+  height: 34px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: 999px;
   color: var(--text-2);
   font-size: 13.5px;
   transition: color 140ms var(--ease);
@@ -490,32 +493,26 @@ kbd {
 .nav-pill {
   position: absolute;
   top: 0;
-  left: 4px;
-  right: 4px;
-  border-radius: 10px;
+  left: 13px;
+  right: 13px;
+  border-radius: 999px;
   background: var(--bg-elevated);
   box-shadow: var(--sh-1);
   z-index: -1;
   pointer-events: none;
 }
 
-/* the re-open handle, only while the rail is out */
 /* ---------------------------------------------------------------- content */
 .content {
   flex: 1;
   width: 100%;
-  max-width: calc(var(--reading) + var(--toc-w) + 96px);
+  max-width: calc(var(--reading) + 96px);
   margin: 0 auto;
   /* the dock bar is sticky, not fixed: it is already in flow above this */
   padding: 16px 48px 110px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--toc-w);
-  gap: 48px;
-  align-items: start;
 }
 .content--wide {
-  max-width: calc(var(--tools-wide, 1180px) + var(--toc-w));
-  grid-template-columns: minmax(0, 1fr);
+  max-width: calc(var(--tools-wide, 1180px) + 96px);
 }
 .page {
   min-width: 0;
@@ -874,78 +871,6 @@ a.card:active {
   margin-top: 6px;
   font-size: 12px;
   color: var(--text-3);
-}
-
-/* -------------------------------------------------------------------- toc */
-.toc {
-  position: sticky;
-  top: calc(var(--topbar-h) + 24px);
-  max-height: calc(100dvh - var(--topbar-h) - 48px);
-  overflow: auto;
-  font-size: 12.5px;
-  scrollbar-width: none;
-}
-.toc__track-bg {
-  fill: var(--sep);
-}
-.toc__track-fill {
-  fill: var(--tint);
-  transition: y 220ms var(--ease);
-}
-.toc__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  font: 600 10.5px/1 var(--font);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-/* how far through the page's sections the reader is */
-.toc__meter {
-  display: inline-flex;
-  gap: 3px;
-}
-.toc__meter i {
-  width: 12px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--sep-strong);
-  transition: background 220ms var(--ease);
-}
-.toc__meter i[data-on='true'] {
-  background: var(--tint);
-}
-.toc a {
-  position: relative;
-  display: block;
-  padding: 5px 0 5px 13px;
-  line-height: 1.35;
-  color: var(--text-2);
-  transition: color 140ms var(--ease);
-}
-.toc a::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 2px;
-  height: 0;
-  border-radius: 2px;
-  background: var(--tint);
-  transform: translateY(-50%);
-  transition: height 180ms var(--ease);
-}
-.toc a:hover {
-  color: var(--text);
-}
-.toc a[data-active='true'] {
-  color: var(--text);
-  font-weight: 560;
-}
-.toc a[data-active='true']::before {
-  height: 14px;
 }
 
 /* ----------------------------------------------------------------- tools */
@@ -1331,17 +1256,6 @@ figcaption {
 }
 
 /* ------------------------------------------------------------ small screens */
-@media (max-width: 1180px) {
-  .content {
-    max-width: calc(var(--reading) + 96px);
-    grid-template-columns: minmax(0, 1fr);
-    padding: 32px 36px 100px;
-  }
-  .toc {
-    display: none;
-  }
-}
-
 @media (max-width: 1180px) {
   /* below this the capsule and the chrome no longer both fit at full width */
   .navcaps__item {

@@ -1,16 +1,10 @@
 import { useMemo } from 'react'
 import { groupsOf, toolsOfLayer } from '../lib/catalog'
 import type { LayerMeta, ToolDoc } from '../types'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { Code } from '../components/Code'
 import { H2, Note, Table, ToolRow, groupLabel } from '../components/doc'
 import { chapterOf, planRange } from './common'
 import { useI18n, type Translate } from '../i18n'
-
-interface ModuleProps extends PageProps {
-  layer: LayerMeta
-}
 
 /**
  * Prose for each chapter, as a function of the translator so the copy follows
@@ -172,19 +166,10 @@ sdk.set_operation_budget(50); sdk.set_iteration_limit(5)`}
   ),
 }
 
-export function ModulePage({ layer, onHeadings }: ModuleProps) {
+export function ModulePage({ layer }: { layer: LayerMeta }) {
   const { t } = useI18n()
   const tools = toolsOfLayer(layer.key)
   const groups = useMemo(() => groupsOf(tools), [tools])
-
-  usePageHeadings(
-    [
-      { id: 'overview', text: t('What this module does') },
-      { id: 'tools', text: t('Tools') },
-      { id: 'rules', text: t('Module conventions') },
-    ],
-    onHeadings,
-  )
 
   const Prose = PROSE[layer.key]
 

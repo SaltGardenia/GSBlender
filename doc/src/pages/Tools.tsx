@@ -1,7 +1,5 @@
 import { useMemo } from 'react'
 import { LAYERS, tools } from '../lib/catalog'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { H2, ToolRow } from '../components/doc'
 import { useI18n } from '../i18n'
 
@@ -9,17 +7,12 @@ import { useI18n } from '../i18n'
  * The whole catalogue in one place, grouped by layer. Every card shows its
  * description, signature and parameters; the top-bar search finds a tool.
  */
-export function ToolsPage({ onHeadings }: PageProps) {
+export function ToolsPage() {
   const { t } = useI18n()
 
   const grouped = useMemo(
     () => LAYERS.map((meta) => ({ meta, list: tools.filter((tool) => tool.layer === meta.key) })),
     [],
-  )
-
-  usePageHeadings(
-    grouped.map(({ meta }) => ({ id: `layer-${meta.key}`, text: `${meta.plan} · ${t(meta.title)}` })),
-    onHeadings,
   )
 
   return (

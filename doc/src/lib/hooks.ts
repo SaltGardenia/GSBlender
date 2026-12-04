@@ -61,35 +61,6 @@ export function useNavPill(active: string): PillPos | null {
   return pos
 }
 
-/** Which `[data-heading]` node is at the top of the viewport. */
-export function useActiveHeading(headings: { id: string }[]) {
-  const [active, setActive] = useState<string | null>(null)
-  const key = headings.map((h) => h.id).join('|')
-  useEffect(() => {
-    let raf = 0
-    const update = () => {
-      raf = 0
-      let current: string | null = null
-      for (const h of headings) {
-        const el = document.getElementById(h.id)
-        if (el && el.getBoundingClientRect().top <= 128) current = h.id
-      }
-      setActive(current ?? headings[0]?.id ?? null)
-    }
-    const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(update)
-    }
-    update()
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      window.removeEventListener('scroll', onScroll)
-      if (raf) cancelAnimationFrame(raf)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
-  return active
-}
-
 /** Direction of travel, for mirrored page transitions. */
 export function useDirection() {
   const path = useLocation()

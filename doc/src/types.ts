@@ -34,12 +34,6 @@ export interface ToolDoc {
   params: ToolParam[]
 }
 
-export interface Heading {
-  id: string
-  text: string
-  depth: 2 | 3
-}
-
 export interface LayerMeta {
   key: LayerKey
   plan: string

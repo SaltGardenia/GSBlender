@@ -1,6 +1,4 @@
 import { tools } from '../lib/catalog'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { Code } from '../components/Code'
 import { H2, Note, ToolRow } from '../components/doc'
 import { useI18n } from '../i18n'
@@ -140,13 +138,8 @@ sdk.convert_gaussian_representation("2DGS")`,
   },
 ]
 
-export function PhaseTwoPage({ onHeadings }: PageProps) {
+export function PhaseTwoPage() {
   const { t } = useI18n()
-
-  usePageHeadings(
-    CHAPTERS.map((c) => ({ id: c.key, text: t(c.title) })),
-    onHeadings,
-  )
 
   return (
     <>

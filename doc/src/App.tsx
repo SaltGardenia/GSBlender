@@ -1,12 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
-import type { Heading } from './types'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
 import { navigate, to, useLocation } from './lib/router'
 import { PAGES, pageIndex, pageTitle } from './lib/site'
-import { useActiveHeading, useNavPill } from './lib/hooks'
-import { bindSetter, DocsContext, HeadingStore, useHeadings } from './lib/context'
+import { useNavPill } from './lib/hooks'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { SearchPalette } from './components/SearchPalette'
@@ -36,32 +34,6 @@ export default function App() {
   const raw = useLocation()
   const path = resolve(raw)
   const reduced = useReducedMotionQuery()
-  const [headings] = useState(() => new HeadingStore())
-  const [setHeadings] = useState(() => bindSetter(headings))
-  const list = useHeadings(headings)
-  // the page's own sections, read after it renders; what the page publishes wins
-  const [visible, setVisible] = useState<Heading[]>([])
-  const seen = useRef('')
-  useEffect(() => {
-    seen.current = ''
-    const read = () => {
-      const found = [...document.querySelectorAll('#main-start h2[id]')].map((h) => ({
-        id: h.id,
-        text: h.textContent ?? '',
-        depth: 2 as const,
-      }))
-      const key = found.map((h) => h.id).join('|')
-      if (key !== seen.current) {
-        seen.current = key
-        setVisible(found)
-      }
-    }
-    read()
-    const t = window.setTimeout(read, 120)
-    return () => window.clearTimeout(t)
-  }, [path, lang])
-  const shown = list.length ? list : visible
-  const active = useActiveHeading(shown)
   const [searchOpen, setSearchOpen] = useState(false)
   const title = t(pageTitle(path))
 
@@ -90,9 +62,8 @@ export default function App() {
       return
     }
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
-    headings.set([]) // the outgoing page's TOC must not outlive it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, headings, lang, title])
+  }, [path, lang, title])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -114,20 +85,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const ctx = useMemo(
-    () => ({
-      headings,
-      onHeadings: setHeadings,
-      gotoAnchor: (id: string) => {
-        document.getElementById(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        history.replaceState(null, '', `${location.pathname}#${id}`)
-      },
-    }),
-    [headings],
-  )
-
   return (
-    <DocsContext.Provider value={ctx}>
+    <>
       <div className="shell">
         {/* the rail is permanent: every page is reachable from it, always */}
         <Sidebar path={path} />
@@ -145,7 +104,7 @@ export default function App() {
                 exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
                 transition={reduced ? FADE : SPRING_SOFT}
               >
-                <Page path={path} onHeadings={setHeadings} />
+                <Page path={path} />
                 <nav className="pager">
                   {prev ? (
                     <a {...to(prev.path)}>
@@ -167,16 +126,6 @@ export default function App() {
                 <Footer />
               </motion.main>
             </AnimatePresence>
-            {shown.length > 0 && (
-              <Toc
-                headings={shown}
-                active={active}
-                onSelect={(id) => {
-                  document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-                  history.replaceState(null, '', `#${id}`)
-                }}
-              />
-            )}
           </div>
         </div>
       </div>
@@ -191,37 +140,34 @@ export default function App() {
       >
         {t('Skip to content')}
       </a>
-    </DocsContext.Provider>
+    </>
   )
 }
 
-function Page({ path, onHeadings }: { path: string; onHeadings: (h: Heading[]) => void }) {
+function Page({ path }: { path: string }) {
   switch (path) {
     case '/':
-      return <Overview onHeadings={onHeadings} />
+      return <Overview />
     case '/quickstart':
-      return <Quickstart onHeadings={onHeadings} />
+      return <Quickstart />
     case '/architecture':
-      return <Architecture onHeadings={onHeadings} />
+      return <Architecture />
     case '/tools':
-      return <ToolsPage onHeadings={onHeadings} />
+      return <ToolsPage />
     case '/concepts':
-      return <Concepts onHeadings={onHeadings} />
+      return <Concepts />
     case '/plugins':
-      return <PluginsPage onHeadings={onHeadings} />
+      return <PluginsPage />
     case '/blender':
-      return <BlenderPage onHeadings={onHeadings} />
+      return <BlenderPage />
     case '/phase-2':
-      return <PhaseTwoPage onHeadings={onHeadings} />
+      return <PhaseTwoPage />
     default: {
       const dl = LAYERS.find((l) => l.href === path)
-      return dl ? <ModulePage layer={dl} onHeadings={onHeadings} /> : <Overview onHeadings={onHeadings} />
+      return dl ? <ModulePage layer={dl} /> : <Overview />
     }
   }
 }
-
-/** Heading text without the copy-link glyph the anchor button adds. */
-const cleanHeading = (text: string) => text.replace(/\s*#\s*$/, '')
 
 function Sidebar({ path }: { path: string }) {
   const { t } = useI18n()
@@ -255,7 +201,6 @@ function Sidebar({ path }: { path: string }) {
               count={l ? layerCounts[l.key] : undefined}
               hue={l?.hue}
               active={path === p.path}
-             
             />
           )
         })}
@@ -268,7 +213,6 @@ function Sidebar({ path }: { path: string }) {
             label={t(p.short)}
             count={p.path === '/tools' ? totalTools : undefined}
             active={path === p.path}
-           
           />
         ))}
       </nav>
@@ -311,46 +255,5 @@ function Nav({
       <span className="nav-item__label">{label}</span>
       {count !== undefined && <span className="nav-item__count">{count}</span>}
     </a>
-  )
-}
-
-function Toc({
-  headings,
-  active,
-  onSelect,
-}: {
-  headings: Heading[]
-  active: string | null
-  onSelect: (id: string) => void
-}) {
-  const { t } = useI18n()
-  const items = useMemo(() =>
-    headings.filter((h) => h.depth === 2).map((h) => ({ ...h, text: cleanHeading(h.text) })),
-  [headings])
-  const activeIndex = Math.max(0, items.findIndex((h) => h.id === active))
-  return (
-    <aside className="toc" aria-label={t('On this page')}>
-      <div className="toc__title">
-        {t('On this page')}
-        <span className="toc__meter" aria-hidden>
-          {items.map((h, i) => (
-            <i key={h.id} data-on={i <= activeIndex} />
-          ))}
-        </span>
-      </div>
-      {items.map((h) => (
-        <a
-          key={h.id}
-          href={`#${h.id}`}
-          data-active={active === h.id}
-          onClick={(e) => {
-            e.preventDefault()
-            onSelect(h.id)
-          }}
-        >
-          {h.text}
-        </a>
-      ))}
-    </aside>
   )
 }

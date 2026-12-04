@@ -1,7 +1,5 @@
 import { Code } from '../components/Code'
 import { LAYERS, layerCounts, totalTools } from '../lib/catalog'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { to } from '../lib/router'
 import { useI18n } from '../i18n'
 
@@ -54,18 +52,8 @@ const GALLERY = [
   },
 ]
 
-export function Overview({ onHeadings }: PageProps) {
+export function Overview() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'results', text: t('What it can do, shown on a real asset') },
-      { id: 'idea', text: t('The split this library makes') },
-      { id: 'modules', text: t('Eight modules') },
-      { id: 'first-hour', text: t('An honest first hour') },
-      { id: 'constraints', text: t('Constraints worth knowing early') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

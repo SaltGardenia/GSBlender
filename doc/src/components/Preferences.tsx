@@ -158,7 +158,7 @@ export function ThemeToggle() {
   const { t } = useI18n()
   return (
     <Menu
-      label={t('Theme')}
+      label={t('Appearance')}
       trigger={choice === 'system' ? <Auto /> : choice === 'light' ? <Sun /> : <Moon />}
       options={[
         { id: 'system', label: t('Match system'), icon: <Auto />, current: choice === 'system' },
