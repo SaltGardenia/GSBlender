@@ -1,0 +1,119 @@
+name: docs-pages
+
+# 开发者文档站（doc/）的 GitHub Pages 部署。
+#
+# 只在「进入 main 时带了 doc/ 下的改动」才构建发布：
+#   * 常规路径是 promote.yml 把 dev squash 进 main，那次 push 的提交里含有 doc/
+#     的改动，于是触发；
+#   * 只改了库代码、doc/ 没动时，push 到 main 不会跑这里，线上文档保持原样；
+#   * 站点代码在 dev 上预览时不需要发布，所以 dev 上不跑。
+#
+# 判定用 `git diff before..after -- doc`，而不是提交标题：squash 进 main 的提交
+# 标题写的是版本提升，与 doc 无关。
+#
+# 仓库 Settings -> Pages 的 Source 已设为 GitHub Actions，本 workflow 直接发布
+# 自己构建的 dist，不需要 pages 分支或 gh-pages。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'doc/**'
+      - '.github/workflows/docs-pages.yml'
+  workflow_dispatch:
+
+# Pages 部署必须串行，且不能让旧的一次把新的覆盖掉。
+concurrency:
+  group: docs-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.detect.outputs.deploy }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          # push 事件要拿 before 才能判断 doc/ 是否真的有改动。
+          fetch-depth: 0
+
+      - name: Detect doc changes
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # 项目站点的地址是 https://<owner>.github.io/<repo>/，构建要以仓库名作基路径，
+          # 否则 /assets/* 之类会 404。仓库名由事件提供，不写死。
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+          echo "base=/${{ github.event.repository.name }}/" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "手动触发：直接部署。"
+            exit 0
+          fi
+
+          if ! printf '%s' "$BEFORE" | grep -qE '^[0-9a-f]{40}$' || \
+             printf '%s' "$BEFORE" | grep -qE '^0+$'; then
+            echo "push 事件没有有效的 before 提交（如分支新建），按有改动处理。"
+            exit 0
+          fi
+
+          if git diff --quiet "$BEFORE" "$AFTER" -- doc; then
+            echo "doc/ 未变化，跳过部署。"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node
+        if: steps.detect.outputs.deploy == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: doc/package-lock.json
+
+      - name: Install dependencies
+        if: steps.detect.outputs.deploy == 'true'
+        working-directory: doc
+        run: npm ci
+
+      - name: Audit translations
+        if: steps.detect.outputs.deploy == 'true'
+        working-directory: doc
+        run: node scripts/i18n-audit.mjs
+
+      - name: Build
+        if: steps.detect.outputs.deploy == 'true'
+        working-directory: doc
+        env:
+          BASE_PATH: ${{ steps.detect.outputs.base }}
+        run: |
+          set -euo pipefail
+          npm run build -- --base "$BASE_PATH"
+
+      - name: Upload Pages artifact
+        if: steps.detect.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: doc/dist
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
