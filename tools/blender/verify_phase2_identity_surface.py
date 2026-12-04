@@ -364,6 +364,134 @@ def main() -> int:
 
     check("SF-07 postconditions", postconditions)
 
+    # ================================================== #5 active perception
+    def uncertainty_and_capture():
+        sdk.session.active_object = g.name
+        before = sdk.get_observation_uncertainty()
+        sdk.focus_object()
+        cam = sdk.session.views.get_camera()
+        cam.width = cam.height = 160
+        cap = sdk.capture_targeted_view(camera_id=cam.name)
+        after = sdk.get_observation_uncertainty()
+        assert after["observed_ratio"] > before["observed_ratio"]
+        return {"observed_after_one_view": round(after["observed_ratio"], 4),
+                "combined_before": round(before["combined"], 3), "combined_after": round(after["combined"], 3)}
+
+    check("AP-01/05 uncertainty + capture", uncertainty_and_capture)
+
+    def unobserved_and_gain():
+        sdk.session.active_object = g.name
+        u = sdk.find_unobserved_regions(cells=4, min_gaussians=16)
+        b = sdk.suggest_next_best_view(candidates=8, top=3)
+        g_ = sdk.estimate_view_information_gain(position=b["best"]["position"], target=b["best"]["target"])
+        assert b["best"]["gain"] >= 0 and g_["gain"] >= 0
+        return {"unobserved": u["unobserved"], "clusters": len(u["regions"]),
+                "best_gain": b["best"]["gain"], "best_new": b["best"]["new"]}
+
+    check("AP-02/03/04 unobserved + gain", unobserved_and_gain)
+
+    def plan_and_verify():
+        sdk.session.active_object = g.name
+        plan = sdk.plan_observation_sequence(views=3, candidates=8)
+        assert plan["views"] >= 1
+        cov = sdk.session.regions.get(g.name)
+        name = None
+        for n in (cov.material if cov else {}):
+            name = n
+            break
+        out = {"steps": len(plan["planned"]),
+               "last_expected_coverage": plan["planned"][-1]["expected_coverage"] if plan["planned"] else 0.0}
+        if name:
+            v = sdk.verify_region_visibility(name)
+            out["verified_region"] = [name, round(v["visible_ratio"], 3)]
+        return out
+
+    check("AP-06/07 plan + verify", plan_and_verify)
+
+    # ================================================== #6 grounding
+    def grounding():
+        sdk.session.active_object = g.name
+        rows = np.nonzero(~g.deleted)[0]
+        point = g.position[int(rows[len(rows) // 2])].tolist()
+        p = sdk.ground_point_to_gaussian(point)
+        cam = sdk.session.views.get_camera()
+        cam.width = cam.height = 160
+        px = sdk.ground_pixel_to_gaussian(cam.width // 2, cam.height // 2, camera_id=cam.name)
+        box = sdk.ground_bbox_to_region([0, 0, cam.width - 1, cam.height - 1], space="camera",
+                                        camera_id=cam.name)
+        baked = sdk.create_region("ground_probe")["name"] if False else None
+        region = None
+        regs = [n for n in sdk.session.regions[g.name].material if n.startswith("ground_")]
+        if regs:
+            region = regs[0]
+        txt = sdk.ground_text_to_region(region, create_region=False) if region else None
+        assert p["gaussians"] > 0 and px["gaussians"] > 0 and box["gaussians"] > 0
+        return {"point": p["gaussians"], "pixel": px["gaussians"], "box": box["gaussians"],
+                "alias": (txt or {}).get("method")}
+
+    check("MG-01..07 grounding", grounding)
+
+    # ================================================== #7 joint diagnosis
+    def joint():
+        sdk.session.active_object = g.name
+        regs = list(sdk.session.regions[g.name].material) if g.name in sdk.session.regions else []
+        region = regs[0] if regs else None
+        c = sdk.diagnose_material_geometry_coupling(region_id=region)
+        l = sdk.diagnose_lighting_material_ambiguity(region_id=region)
+        b = sdk.diagnose_brdf_inconsistency(region_id=region)
+        n = sdk.diagnose_normal_material_conflict(region_id=region)
+        r = sdk.rank_possible_error_sources("the metal has no highlight", region_id=region)
+        e = sdk.recommend_diagnostic_experiment("the metal has no highlight", region_id=region)
+        return {"coupling": round(c["coupling"], 3), "ambiguity": round(l["ambiguity"], 3),
+                "brdf_inconsistent": b["inconsistent"], "normal_conflict": n["conflict"],
+                "ranked": [x["cause"] for x in r["candidates"][:2]],
+                "experiment": (e.get("experiment") or {}).get("experiment")}
+
+    check("JD-01..06 joint diagnosis", joint)
+
+    # ================================================== #8 material graph
+    def material_graph():
+        sdk.session.active_object = g.name
+        made = sdk.create_procedural_material("metal")
+        val = sdk.validate_material_graph(graph_id=made["graph"])
+        layer = sdk.create_material_node("noise", graph_id=made["graph"], name="noise2")
+        sdk.connect_material_nodes("noise2", "bsdf", "Fac", "Roughness", graph_id=made["graph"])
+        sdk.modify_shader_parameter("metallic", 0.9, graph_id=made["graph"])
+        sdk.replace_shader_node("noise2", node_type="noise", graph_id=made["graph"])
+        tree = sdk.get_material_node_tree(graph_id=made["graph"])
+        rows = np.nonzero(~g.deleted)[0][:300]
+        baked = sdk.bake_material_to_gaussians(graph_id=made["graph"], region_id=None)
+        assert val["valid"] and baked["gaussians"] > 0
+        return {"nodes": len(tree["nodes"]), "links": len(tree["links"]),
+                "applied_to_blender": made["applied_to_blender"], "baked": baked["gaussians"],
+                "new_node": layer["node"]}
+
+    check("NT-01..08 material graph", material_graph)
+
+    # ================================================== #9 interoperability
+    def interoperability():
+        sdk.session.active_object = g.name
+        outdir = os.path.join(args.out, "exports")
+        os.makedirs(outdir, exist_ok=True)
+        ply = sdk.export_gaussian_asset(os.path.join(outdir, f"{g.name}.ply"))
+        splat = sdk.export_gaussian_asset(os.path.join(outdir, f"{g.name}.splat"), format="splat")
+        spec = sdk.get_asset_spec()
+        compat = sdk.validate_asset_compatibility(required={"representation": spec["representation"]})
+        mat = sdk.export_material_metadata(os.path.join(outdir, "material.json"))
+        ann = sdk.export_region_annotations(os.path.join(outdir, "regions.json"))
+        info = sdk.describe_asset_file(ply["path"])
+        back = sdk.import_gaussian_asset(ply["path"], name="reimport")
+        sdk.session.active_object = g.name
+        conv = sdk.convert_gaussian_representation("2DGS")
+        conv_back = sdk.convert_gaussian_representation("3DGS")
+        assert compat["compatible"] and conv["changed"] and conv_back["changed"]
+        return {"spec": spec["gaussians" if "gaussians" in spec else "gaussian_count"],
+                "ply_bytes": ply["bytes"], "splat_bytes": splat["bytes"],
+                "regions_exported": ann["regions"], "material": os.path.basename(mat["path"]),
+                "reimported": back["gaussian_count"], "describe_degree": info["attributes"]["sh"]["degree"]}
+
+    check("IO-01..08 interoperability", interoperability)
+
     out_json = os.path.join(args.out, "phase2_p0.json")
     with open(out_json, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))

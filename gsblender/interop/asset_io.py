@@ -1,0 +1,325 @@
+"""Asset import / export and the versioned asset description (plan 2, #9).
+
+The toolkit should not only work on Blender-internal data.  This module speaks
+the common gaussian containers and, more importantly, writes a *specified*
+description next to them:
+
+* gaussians: PLY (INRIA / 2DGS layout, using the existing reader / writer),
+  ``.npz`` tables and the compact ``.splat`` (fixed 32-byte records),
+* material metadata: per-region PBR values and the active BRDF adapter,
+* region annotations: names, kinds, semantics and the gaussian ids they cover,
+* a **GSAssetSpec** JSON: representation, attributes and units, coordinate
+  frame, SH degree, 2DGS normal convention, material parameter space, id and
+  region maps and renderer compatibility, plus a content digest so two files
+  can be compared.
+
+Compatibility is checked against the spec rather than guessed from the file
+name: an asset whose spec says "2DGS, normals in world space, SH degree 3" can
+be imported by a consumer that needs exactly that and reported as
+incompatible otherwise.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+
+from gsblender.core import ply_io
+from gsblender.core.gaussian import GaussianObject, sh_dc_to_rgb
+from gsblender.core.results import GSBlenderError
+
+SPEC_FORMAT = "gsblender/asset-spec/1"
+SPLAT_RECORD = 56          # 3 pos + 3 scale + 4 rgba + 4 quaternion (14 float32 = 56 bytes)
+
+
+def _digest(*arrays) -> str:
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.asarray(a)
+        h.update(str(a.shape).encode())
+        h.update(a.astype(np.float32).tobytes())
+    return h.hexdigest()[:16]
+
+
+class InteropEngine:
+    """IO-01 .. IO-07: import, export, convert, annotate, validate."""
+
+    def __init__(self, session):
+        self.session = session
+
+    # ------------------------------------------------------------ spec
+    def _spec(self, g, rows: Optional[np.ndarray] = None) -> Dict[str, Any]:
+        rows = np.nonzero(~g.deleted)[0] if rows is None else np.asarray(rows)
+        rs = self.session.regions.get(g.name)
+        regions = {}
+        if rs is not None:
+            for space in ("material", "component"):
+                for name, reg in getattr(rs, space).items():
+                    mask = reg.mask
+                    ids = []
+                    if mask is not None:
+                        m = mask[rows]
+                        ids = [int(v) for v in g.stable_id[rows][m].tolist()]
+                    regions[name] = {"kind": space, "description": reg.description,
+                                     "tags": reg.tags, "gaussian_count": len(ids)}
+        return {
+            "format": SPEC_FORMAT,
+            "object": g.name,
+            "representation": g.representation,          # 3DGS | 2DGS
+            "frame": {"up": "Z", "handedness": "right", "units": "metre",
+                      "gaussian_space": "world"},
+            "gaussian_count": int(len(rows)),
+            "attributes": {
+                "position": {"dtype": "float32", "shape": [3], "unit": "m"},
+                "rotation": {"dtype": "float32", "shape": [4], "order": "wxyz", "frame": "world"},
+                "scale": {"dtype": "float32", "shape": [3], "note": "linear, metres"},
+                "opacity": {"dtype": "float32", "shape": [1], "range": [0, 1]},
+                "sh": {"degree": int(g.sh_degree), "layout": "dc + rest (rgb interleaved)"},
+                "albedo": {"dtype": "float32", "shape": [3], "space": "linear_rec709"},
+                "roughness": {"dtype": "float32", "range": [0, 1]},
+                "metallic": {"dtype": "float32", "range": [0, 1]},
+                "normal": {"dtype": "float32", "shape": [3], "frame": "world",
+                           "convention": ("disk normal (unit, +normal faces the camera side)"
+                                          if g.representation == "2DGS" else "surface normal")},
+            },
+            "material": {"parameter_space": "pbr_metallic_roughness_linear",
+                         "brdf": "metallic_ggx"},
+            "ids": {"stable": True, "identity": "gsblender.stable_id",
+                    "sample": [int(v) for v in g.stable_id[rows][:8].tolist()]},
+            "regions": regions,
+            "renderers": {"raster": True, "blender": True, "irgs": g.sh_degree >= 0},
+            "digest": _digest(g.position[rows], g.sh_dc[rows], g.scale[rows]),
+        }
+
+    def get_asset_spec(self, object_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._spec(self.session.get(object_id))
+
+    # ------------------------------------------------------------ IO-01
+    def import_gaussian_asset(self, path, name: Optional[str] = None,
+                              representation: Optional[str] = None,
+                              apply_spec: bool = True) -> Dict[str, Any]:
+        """Load a PLY / NPZ / SPLAT asset, honouring an adjacent spec file."""
+        p = Path(path)
+        if not p.exists():
+            raise GSBlenderError(f"asset not found: {p}", code="not_found")
+        suffix = p.suffix.lower()
+        if suffix in (".ply",):
+            g = GaussianObject.load(p, name or p.stem)
+        elif suffix in (".npz",):
+            g = GaussianObject.from_table(np.load(p), name or p.stem)
+        elif suffix in (".splat",):
+            g = self._read_splat(p, name or p.stem)
+        else:
+            raise GSBlenderError(f"unsupported asset type {suffix!r} (ply, npz, splat)", code="bad_format")
+        spec_path = p.with_suffix(".spec.json")
+        spec = None
+        if apply_spec and spec_path.exists():
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            if spec.get("representation"):
+                g.representation = spec["representation"]
+            if spec.get("ids", {}).get("stable"):
+                g.metadata["id_persistent"] = True
+        if name:
+            g.name = name                    # readers may pick their own default name
+        if representation:
+            g.representation = representation.upper()
+        if g.name in self.session.objects:
+            i = 2
+            while f"{g.name}_{i}" in self.session.objects:
+                i += 1
+            g.name = f"{g.name}_{i}"
+        from gsblender.perception.render_service import get_service
+
+        g.render_service = get_service(self.session)
+        self.session.objects[g.name] = g
+        self.session.active_object = g.name
+        self.session.selection.masks[g.name] = np.ones(g.count, dtype=bool)
+        out = {"object": g.name, "path": str(p), "format": suffix.lstrip("."),
+               "representation": g.representation, "gaussian_count": int(g.count),
+               "spec": spec_path.name if spec else None}
+        if spec:
+            problems = self.validate_asset_compatibility(spec, spec)
+            out["spec_problems"] = problems["problems"]
+        return out
+
+    # ------------------------------------------------------------ IO-02
+    def export_gaussian_asset(self, path=None, object_id: Optional[str] = None, format: Optional[str] = None,
+                              write_spec: bool = True) -> Dict[str, Any]:
+        """Write gaussians + the asset spec next to the file."""
+        g = self.session.get(object_id)
+        fmt = (format or "ply").lower()
+        if path is None:
+            path = self.session.artifact_dir("exports") / f"{g.name}.{fmt}"
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "ply":
+            g.save(p)
+        elif fmt == "npz":
+            g.save(p)
+        elif fmt == "splat":
+            self._write_splat(g, p)
+        else:
+            raise GSBlenderError(f"unsupported export format {fmt!r} (ply, npz, splat)", code="bad_format")
+        spec_path = None
+        if write_spec:
+            spec_path = p.with_suffix(".spec.json")
+            spec_path.write_text(json.dumps(self._spec(g), indent=2, default=str), encoding="utf-8")
+        return {"object": g.name, "path": str(p), "format": fmt, "spec": str(spec_path) if spec_path else None,
+                "gaussian_count": int((~g.deleted).sum()), "bytes": p.stat().st_size}
+
+    def _write_splat(self, g: GaussianObject, path: Path) -> None:
+        rows = np.nonzero(~g.deleted)[0]
+        n = len(rows)
+        pos = g.position[rows].astype(np.float32)
+        scale = g.scale[rows].astype(np.float32)
+        rgb = sh_dc_to_rgb(g.sh_dc[rows]).astype(np.float32)
+        alpha = np.clip(g.opacity[rows], 0, 1).astype(np.float32)
+        quat = g.rotation[rows].astype(np.float32)
+        rgba = np.concatenate([rgb, alpha[:, None]], axis=1)
+        rec = np.concatenate([pos, scale, rgba, quat], axis=1).astype("<f4")
+        path.write_bytes(rec.tobytes())
+
+    def _read_splat(self, path: Path, name: str) -> GaussianObject:
+        raw = np.fromfile(path, dtype="<f4").reshape(-1, SPLAT_RECORD // 4)
+        if raw.shape[1] != 14:
+            raise GSBlenderError("splat file is not a multiple of 56 bytes", code="bad_format")
+        pos, scale = raw[:, :3], raw[:, 3:6]
+        rgb, alpha, quat = raw[:, 6:9], raw[:, 9], raw[:, 10:14]
+        from gsblender.core.gaussian import rgb_to_sh_dc
+
+        return GaussianObject(name, position=pos, rotation=quat, scale=scale, opacity=alpha,
+                              sh_dc=rgb_to_sh_dc(rgb), albedo=rgb)
+
+    # ------------------------------------------------------------ IO-03
+    def convert_gaussian_representation(self, target: str = "2DGS", object_id: Optional[str] = None) -> Dict[str, Any]:
+        """3DGS <-> 2DGS: flatten the thinnest axis (to 2DGS) or restore it (to 3DGS)."""
+        g = self.session.get(object_id)
+        target = target.upper()
+        if target not in ("3DGS", "2DGS"):
+            raise GSBlenderError("target must be 3DGS or 2DGS", code="bad_argument")
+        if target == g.representation:
+            return {"object": g.name, "representation": g.representation, "changed": False}
+        if target == "2DGS":
+            scale = g.scale.copy()
+            thin = np.argmin(scale, axis=1)
+            normals = g.ensure_normal().copy()
+            idx = np.arange(g.count)
+            scale[idx, thin] = np.minimum(scale[idx, thin], scale.max(1) * 0.02)
+            g.scale = scale
+            g.disk_normal = normals
+            g.representation = "2DGS"
+        else:
+            scale = g.scale.copy()
+            # a disk has no thickness: give it the median in-plane radius * 0.25
+            thin = np.argmin(scale, axis=1)
+            median = np.median(np.sort(scale, axis=1)[:, 1])
+            scale[np.arange(g.count), thin] = max(float(median) * 0.25, 1e-6)
+            g.scale = scale
+            g.disk_normal = None
+            g.representation = "3DGS"
+        self.session._bump()
+        return {"object": g.name, "representation": g.representation, "changed": True,
+                "note": "flattened/restored the thinnest axis; the spec records the convention"}
+
+    # ------------------------------------------------------------ IO-04
+    def save_material_metadata(self, path=None, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """Material per region plus the BRDF adapter, as a portable JSON."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        out: Dict[str, Any] = {"format": "gsblender/material-metadata/1", "object": g.name,
+                               "parameter_space": "pbr_metallic_roughness_linear",
+                               "brdf": "metallic_ggx", "regions": {}}
+        if rs is not None:
+            for name in list(rs.material):
+                stats = rs.get(name).stats(g)
+                out["regions"][name] = stats["material"]
+        mat = g.material
+        out["global"] = {"albedo_mean": mat.albedo.mean(0).tolist(),
+                         "roughness_mean": float(mat.roughness.mean()),
+                         "metallic_mean": float(mat.metallic.mean())}
+        p = Path(path) if path else self.session.artifact_dir("exports") / f"{g.name}.material.json"
+        p.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        return {"object": g.name, "path": str(p), "regions": len(out["regions"])}
+
+    # ------------------------------------------------------------ IO-05
+    def save_region_annotations(self, path=None, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """Region names, kinds, semantics and the gaussian ids they cover."""
+        g = self.session.get(object_id)
+        rs = self.session.region_manager.set_for(g.name)
+        annotations = {}
+        for space in ("material", "component"):
+            for name, reg in getattr(rs, space).items():
+                rows = np.nonzero(reg.mask)[0] if reg.mask is not None else np.array([], int)
+                annotations[name] = {
+                    "kind": space, "parent": reg.parent, "description": reg.description,
+                    "tags": reg.tags, "material_target": reg.material_target,
+                    "gaussian_count": int(len(rows)),
+                    "stable_ids": [int(v) for v in g.stable_id[rows].tolist()],
+                }
+        out = {"format": "gsblender/region-annotations/1", "object": g.name,
+               "regions": annotations}
+        p = Path(path) if path else self.session.artifact_dir("exports") / f"{g.name}.regions.json"
+        p.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        return {"object": g.name, "path": str(p), "regions": len(annotations),
+                "gaussians": int(sum(v["gaussian_count"] for v in annotations.values()))}
+
+    # ------------------------------------------------------------ IO-06
+    def validate_asset_compatibility(self, spec=None, required=None, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """Can a consumer with ``required`` needs load this asset?"""
+        if spec is None:
+            spec = self._spec(self.session.get(object_id))
+        elif isinstance(spec, str) and Path(spec).exists():
+            spec = json.loads(Path(spec).read_text(encoding="utf-8"))
+        required = dict(required or {})
+        problems: List[str] = []
+        warnings: List[str] = []
+        if spec.get("format") != SPEC_FORMAT:
+            problems.append(f"spec format is {spec.get('format')!r}, expected {SPEC_FORMAT!r}")
+        rep = required.get("representation")
+        if rep and spec.get("representation") != rep:
+            problems.append(f"needs {rep}, asset is {spec.get('representation')}")
+        sh = required.get("sh_degree")
+        if sh is not None and int(spec.get("attributes", {}).get("sh", {}).get("degree", -1)) < int(sh):
+            problems.append(f"needs SH degree >= {sh}")
+        normal = required.get("normal")
+        if normal and spec.get("attributes", {}).get("normal", {}).get("convention") != normal:
+            warnings.append(f"normal convention differs ({normal} requested)")
+        needs_regions = required.get("regions")
+        if needs_regions and not spec.get("regions"):
+            warnings.append("regions requested but the asset has none")
+        return {"compatible": not problems, "problems": problems, "warnings": warnings,
+                "representation": spec.get("representation"), "gaussian_count": spec.get("gaussian_count")}
+
+    # ------------------------------------------------------------ IO-07
+    def describe_asset_file(self, path) -> Dict[str, Any]:
+        """Read what a file contains without loading it into the session."""
+        p = Path(path)
+        if not p.exists():
+            raise GSBlenderError(f"asset not found: {p}", code="not_found")
+        spec_path = p.with_suffix(".spec.json")
+        if p.suffix.lower() == ".json":
+            # a spec / annotation file describes itself
+            return json.loads(p.read_text(encoding="utf-8"))
+        if spec_path.exists():
+            return json.loads(spec_path.read_text(encoding="utf-8"))
+        if p.suffix.lower() == ".ply":
+            data = ply_io.read_ply(p)
+            vertex = next(iter(data.values()))
+            props = list(vertex.dtype.names or [])
+            rest = len([k for k in props if k.startswith("f_rest_")])
+            return {"format": "ply", "gaussian_count": int(len(vertex)), "sh_degree": _sh_degree(rest // 3),
+                    "2dgs": ("scale_0" in props and "normal_0" in props), "properties": len(props)}
+        if p.suffix.lower() == ".splat":
+            size = p.stat().st_size
+            return {"format": "splat", "gaussian_count": size // SPLAT_RECORD,
+                    "record_bytes": SPLAT_RECORD, "sh_degree": 0}
+        return {"format": p.suffix.lstrip("."), "bytes": p.stat().st_size}
+
+
+def _sh_degree(rest_triplets: int) -> int:
+    return {0: 0, 3: 1, 8: 2, 15: 3}.get(int(rest_triplets), -1)

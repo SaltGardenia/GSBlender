@@ -54,6 +54,18 @@ class SurfaceGraph:
 
     def components(self, min_size: int = 1) -> List[np.ndarray]:
         n = self.n
+        from gsblender.core import gpu as _gpu
+
+        src = np.repeat(np.arange(n, dtype=np.int64), np.diff(self.indptr))
+        lab = _gpu.components(n, src, self.indices)
+        uniq, inv, counts = np.unique(lab, return_inverse=True, return_counts=True)
+        order = np.argsort(inv, kind="stable")
+        starts = np.cumsum(np.concatenate([[0], counts]))
+        groups = [order[starts[i]: starts[i + 1]] for i in range(len(counts)) if counts[i] >= min_size]
+        return sorted(groups, key=len, reverse=True)
+
+    def _components_python(self, min_size: int = 1) -> List[np.ndarray]:
+        n = self.n
         parent = np.arange(n, dtype=np.int64)
 
         def find(a: int) -> int:
@@ -79,6 +91,17 @@ def _pca_normals(pos: np.ndarray, g, session, k: int = 12) -> np.ndarray:
     n = len(pos)
     if n < 4:
         return np.tile([0.0, 0.0, 1.0], (n, 1))
+    from gsblender.core import gpu as _gpu
+
+    pair = _gpu.knn_to_device(pos, pos, min(k + 1, n))
+    if pair is not None:
+        nrm = _gpu.pca_normals_dev(pos, pair[0][:, 1:])
+        if nrm is not None:
+            nrm = _gpu.to_numpy(nrm)
+            out = pos - pos.mean(0)
+            flip = (nrm * out).sum(1) < 0
+            nrm[flip] *= -1.0
+            return normalize(nrm)
     idx, _ = _nearest(pos, pos, min(k + 1, n))
     idx = idx[:, 1:]
     safe = np.where(idx >= 0, idx, 0)
@@ -99,35 +122,77 @@ def open_multiplicative_budget(n: int, trials: int) -> bool:
 
 
 def _nearest(points: np.ndarray, queries: np.ndarray, k: int):
-    points = np.asarray(points, dtype=np.float64)
-    queries = np.asarray(queries, dtype=np.float64).reshape(-1, 3)
-    k = int(min(max(k, 1), max(len(points), 1)))
-    nq = len(queries)
-    if len(points) == 0 or nq == 0:
-        return np.full((nq, k), -1, np.int64), np.full((nq, k), np.inf)
-    blocked = k * nq > 2_000_000           # keep the fallback memory bounded
-    if not blocked:
-        try:
-            from scipy.spatial import cKDTree
+    """Exact KNN through the GPU backend when one is available."""
+    from gsblender.core import gpu
 
-            dist, idx = cKDTree(points).query(queries, k=k)
-            return (np.asarray(idx, np.int64).reshape(nq, k),
-                    np.asarray(dist, np.float64).reshape(nq, k))
-        except (ImportError, TypeError):   # old scipy in Blender, or scipy absent
-            pass
-    # exact, streaming fallback (no quadratic temporaries)
-    out_idx = np.empty((nq, k), np.int64)
-    out_d = np.empty((nq, k), np.float64)
-    chunk = max(1, 2_000_000 // max(len(points), 1))
-    for start in range(0, nq, chunk):
-        q = queries[start: start + chunk]
-        d = np.sqrt(((q[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-        order = np.argpartition(d, min(k - 1, d.shape[1] - 1), axis=1)[:, :k]
-        dd = np.take_along_axis(d, order, axis=1)
-        sort = np.argsort(dd, axis=1)
-        out_idx[start: start + len(q)] = np.take_along_axis(order, sort, axis=1)
-        out_d[start: start + len(q)] = np.take_along_axis(dd, sort, axis=1)
-    return out_idx, out_d
+    return gpu.knn(points, queries, k)
+
+
+def _graph_on_device(engine, g, rows, pos, nrm, kk, pair, tang_cos, normal_cos):
+    """The adjacency rules of the CPU path, evaluated on the device.
+
+    Only the accepted edges come back to the host, so a 100k-point asset
+    transfers a few tens of MB instead of several GB of candidate arrays.
+    """
+    from gsblender.core import gpu as _gpu
+
+    cupy = _gpu.backend_name() == "cupy"
+    xp = _gpu._xp if cupy else _gpu._torch
+    idx_d, _dist_d = pair
+    if cupy:
+        pos_d = xp.asarray(pos)
+        nrm_d = xp.asarray(nrm)
+    else:
+        dev = _gpu._torch_device()
+        pos_d = xp.as_tensor(pos, dtype=xp.float64, device=dev)
+        nrm_d = xp.as_tensor(nrm, dtype=xp.float64, device=dev)
+    idx_d = idx_d[:, 1:]
+    off = pos_d[idx_d] - pos_d[:, None, :]
+    d = (xp.linalg.norm(off, dim=2).clamp(min=1e-12) if not cupy
+         else xp.maximum(xp.linalg.norm(off, axis=2), 1e-12))   # (N, k)
+    along = xp.abs((off * nrm_d[:, None, :]).sum(-1)) / d
+    sq = (1.0 - along ** 2).clamp(min=0.0) if not cupy else xp.maximum(0.0, 1.0 - along ** 2)
+    tang_ok = xp.sqrt(sq) >= float(np.sqrt(max(0.0, 1 - tang_cos ** 2)))
+    align = (nrm_d[idx_d] * nrm_d[:, None, :]).sum(-1)
+    normal_ok = align >= -float(normal_cos)
+    to_nb = off / d[..., None]
+    back = (to_nb * nrm_d[:, None, :]).sum(-1)
+    side = xp.abs((off * nrm_d[idx_d]).sum(-1)) / d
+    level_ok = (back < 0.35) & (side < 0.35)
+    # (a bare tensor.median() returns a namedtuple in some torch builds, so keep
+    # the plain median: d is (N, k) and the reach is compared per candidate)
+    local = xp.median(d, axis=1, keepdims=True) if cupy else d.median(dim=1, keepdim=True).values
+    reach_ok = d <= (2.5 * local).clamp(min=1e-9) if not cupy else d <= xp.maximum(2.5 * local, 1e-9)
+    keep = (idx_d >= 0) & tang_ok & normal_ok & reach_ok & level_ok
+    if cupy:
+        nz = xp.nonzero(keep)
+        a_np, j_np = _gpu.to_numpy(nz[0]), _gpu.to_numpy(nz[1])
+    else:
+        # torch returns one (2, N) tensor, not a tuple of arrays; as_tuple()
+        # gives the cupy-compatible pair of 1-D index arrays
+        nz = xp.nonzero(keep, as_tuple=True)
+        a_np, j_np = _gpu.to_numpy(nz[0]), _gpu.to_numpy(nz[1])
+    idx_np = _gpu.to_numpy(idx_d)
+    b_np = idx_np[a_np, j_np]
+    if cupy:
+        dist_sel = _gpu.to_numpy(d.reshape(-1)[a_np * d.shape[1] + j_np])
+    else:
+        dist_sel = _gpu.to_numpy(d.reshape(-1)[a_np * d.shape[1] + j_np])
+    n = len(rows)
+    keys = a_np.astype(np.int64) * n + b_np.astype(np.int64)
+    uniq, first = np.unique(keys, return_index=True)
+    src_u, dst_u = uniq // n, uniq % n
+    w_u = 1.0 / (1.0 + dist_sel[first])
+    src = np.concatenate([src_u, dst_u])
+    dst = np.concatenate([dst_u, src_u])
+    w = np.concatenate([w_u, w_u])
+    order = np.argsort(src, kind="stable")
+    src, dst, w = src[order], dst[order], w[order]
+    indptr = np.zeros(n + 1, dtype=np.int64)
+    if len(src):
+        indptr[1:] = np.cumsum(np.bincount(src, minlength=n))
+    return SurfaceGraph(g.name, engine.session.version, kk, n, indptr, dst, w,
+                        float(tang_cos), float(normal_cos), {"rows": rows})
 
 
 class SurfaceEngine:
@@ -197,6 +262,19 @@ class SurfaceEngine:
         pos = g.position[rows].astype(np.float64)
         nrm = self._normals(g)[rows]
         kk = int(k or self._default_k(len(rows), float(np.median(g.scale[rows]))))
+        from gsblender.core import gpu as _gpu
+
+        pair = _gpu.knn_to_device(pos, pos, kk + 1)
+        if pair is not None and not use_visibility:
+            graph = _graph_on_device(self, g, rows, pos, nrm, kk, pair, tang_cos, normal_cos)
+            self._cache[key] = graph
+            self._cache[f"{g.name}|*"] = graph
+            self.session.last_graph_key[g.name] = key
+            comps = graph.components()
+            return {"object": g.name, "nodes": graph.n, "edges": graph.n_edges(), "k": kk,
+                    "components": len(comps), "largest_component": int(len(comps[0])) if comps else 0,
+                    "tang_cos": tang_cos, "normal_cos": normal_cos, "visibility": use_visibility,
+                    "cached": False, "device": _gpu.backend_name()}
         idx, dist = _nearest(pos, pos, kk + 1)
         idx, dist = idx[:, 1:], dist[:, 1:]                # drop self
         # an offset that lies in the tangent plane is *perpendicular* to the
