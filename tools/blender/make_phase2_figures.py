@@ -115,34 +115,58 @@ def load(asset: str, tag: str):
     return sdk, g
 
 
-#: These reconstructions stand on their z axis with the opening at z-min (the
-#: body is a downward-narrowing cone), so world -Z is the "up" a viewer expects.
+#: Nine of the ten reconstructions are stored with their opening (the wide end)
+#: at z-min; ``GaussianObject`` keeps the world frame, so a viewer expects +Z to
+#: point up. The pistol is the exception — its wide end is the grip, so z-max is
+#: its top — and it is the only asset that has to be drawn the other way up.
 #: ``place_spherical`` lifts the camera towards +Z, so the elevation is mirrored.
 UP = (0.0, 0.0, -1.0)
+UP_FLIPPED = (0.0, 0.0, 1.0)
+
+
+def up_for(g) -> tuple[float, float, float]:
+    """The ``up`` a figure camera should use for this asset.
+
+    Decided from the geometry, not the folder name: the end band at z-max wins
+    (that is the pistol's grip; for every other asset it is the foot).
+    """
+    pts = np.asarray(g.position, dtype=np.float64)
+    lo, hi = np.percentile(pts[:, 2], [2, 98])
+    span = max(hi - lo, 1e-9)
+    low = pts[(pts[:, 2] - lo) <= 0.10 * span]
+    high = pts[(hi - pts[:, 2]) <= 0.10 * span]
+    w_low = float(np.ptp(low[:, 0]) + np.ptp(low[:, 1]))
+    w_high = float(np.ptp(high[:, 0]) + np.ptp(high[:, 1]))
+    return UP if w_low > w_high else UP_FLIPPED
 
 
 def upright_camera(sdk, g, size: int) -> Camera:
     """The session's framing camera, turned so the asset stands upright.
 
-    ``focus_object`` frames from the +Z side; these reconstructions open
-    towards -Z, so the camera is mirrored in Z and its up vector follows.
+    ``focus_object`` frames from the +Z side; most reconstructions open towards
+    -Z, so the camera is mirrored in Z and its up vector follows. The pistol,
+    stored the other way up, keeps the framing direction.
     """
+    up = up_for(g)
     sdk.focus_object()
     cam = sdk.session.views.get_camera()
-    cam.up = list(UP)
+    cam.up = list(up)
     sp = cam.spherical()
-    cam.place_spherical(sp["azimuth"], -abs(sp["elevation"]), sp["radius"], pivot=list(g.center()), up=UP)
+    sign = -1.0 if up == UP else 1.0
+    cam.place_spherical(sp["azimuth"], sign * abs(sp["elevation"]), sp["radius"], pivot=list(g.center()), up=up)
     cam.width = cam.height = size
     sdk.session.cameras[cam.name] = cam
     return cam
 
 
 def camera_for(g, size: int, azimuth: float = -60.0, elevation: float = 12.0) -> Camera:
+    up = up_for(g)
     cam = Camera(name=f"fig_{int(azimuth)}_{int(elevation)}", width=size, height=size, fov_x_deg=42)
-    cam.up = list(UP)
+    cam.up = list(up)
     cam.frame_bounds(g.bounds())
     r = float(np.linalg.norm(np.asarray(cam.position) - np.asarray(cam.target)))
-    return cam.place_spherical(azimuth, -elevation, r, pivot=list(g.center()), up=UP)
+    sign = -1.0 if up == UP else 1.0
+    return cam.place_spherical(azimuth, sign * elevation, r, pivot=list(g.center()), up=up)
 
 
 def view_rgb(sdk, g, cam) -> np.ndarray:
@@ -321,7 +345,7 @@ def fig_surface(sdk, g, out: Path, size: int) -> None:
     view_dir = nrm + 0.35 * np.asarray([0.0, -1.0, 0.25])
     view_dir /= np.linalg.norm(view_dir)
     cam = Camera(name="fig_closeup", width=size, height=size, fov_x_deg=30)
-    cam.up = list(UP)
+    cam.up = list(up_for(g))
     cam.position = [float(v) for v in centre + view_dir * (reach / np.tan(np.deg2rad(15.0)))]
     cam.target = [float(v) for v in centre]
     rgb = view_rgb(sdk, g, cam)
@@ -511,8 +535,10 @@ def fig_active(sdk, g, out: Path, size: int) -> None:
 
     sp = cam.spherical()
     cam2 = Camera(name="fig_view2", width=size, height=size, fov_x_deg=cam.fov_x_deg)
-    cam2.place_spherical(sp["azimuth"] + 100.0, min(sp["elevation"], -8.0), sp["radius"],
-                         pivot=list(g.center()), up=UP)
+    up = up_for(g)
+    low = -8.0 if up == UP else 8.0
+    cam2.place_spherical(sp["azimuth"] + 100.0, low if sp["elevation"] > low else sp["elevation"],
+                         sp["radius"], pivot=list(g.center()), up=up)
     cam2.up = list(cam.up)
     sdk.session.cameras[cam2.name] = cam2
     sdk.capture_targeted_view(camera_id=cam2.name)
