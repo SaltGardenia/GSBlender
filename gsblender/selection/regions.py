@@ -1,0 +1,514 @@
+"""Material / component regions (GS-16 ... GS-25).
+
+Two independent label spaces are kept per object, as the plan requires:
+
+- **component** labels (``Component Region``): parts; a part may contain
+  several material zones,
+- **material** labels (``Material Region``): zones with one material; several
+  parts may share one.
+
+Each region carries a boolean mask, a hierarchy (``parent``), a semantic
+description (``albedo/roughness/metallic`` targets once edited) and its
+material status (``unobserved`` gaussians are gaussians whose label came from
+propagation rather than from any observed pixel).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from gsblender.core.pointcloud import SpatialHash
+from gsblender.core.results import GSBlenderError
+
+MATERIAL = "material"
+COMPONENT = "component"
+
+
+@dataclass
+class Region:
+    name: str
+    kind: str = MATERIAL
+    parent: Optional[str] = None
+    mask: Optional[np.ndarray] = None
+    confidence: Optional[np.ndarray] = None
+    observed: Optional[np.ndarray] = None
+    description: str = ""
+    tags: Dict[str, Any] = field(default_factory=dict)
+    material_target: Dict[str, Any] = field(default_factory=dict)
+
+    def stats(self, g) -> Dict[str, Any]:
+        m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
+        mat = g.material
+        out = {
+            "name": self.name,
+            "kind": self.kind,
+            "parent": self.parent,
+            "count": int(m.sum()),
+            "ratio": float(m.sum() / max(g.count, 1)),
+            "description": self.description,
+            "tags": self.tags,
+            "material_target": self.material_target,
+            "bounds": [g.position[m].min(0).tolist(), g.position[m].max(0).tolist()] if m.any() else None,
+            "centroid": g.position[m].mean(0).tolist() if m.any() else None,
+            "material": {
+                "albedo_mean": mat.albedo[m].mean(0).tolist() if m.any() else None,
+                "roughness_mean": float(mat.roughness[m].mean()) if m.any() else None,
+                "metallic_mean": float(mat.metallic[m].mean()) if m.any() else None,
+            },
+        }
+        if self.observed is not None:
+            out["observed_count"] = int((m & self.observed).sum())
+        if self.confidence is not None and m.any():
+            out["mean_confidence"] = float(self.confidence[m].mean())
+        return out
+
+
+class RegionSet:
+    """All regions of one object."""
+
+    def __init__(self, session, object_id: str):
+        self.session = session
+        self.object_id = object_id
+        self.material: Dict[str, Region] = {}
+        self.component: Dict[str, Region] = {}
+
+    # ------------------------------------------------------------ plumbing
+    @property
+    def g(self):
+        return self.session.get(self.object_id)
+
+    def _space(self, kind: str) -> Dict[str, Region]:
+        return self.material if kind == MATERIAL else self.component
+
+    def get(self, name: str, kind: Optional[str] = None) -> Region:
+        if kind:
+            sp = self._space(kind)
+            if name not in sp:
+                raise GSBlenderError(f"region {name!r} not found in {kind} space", code="not_found")
+            return sp[name]
+        for sp in (self.material, self.component):
+            if name in sp:
+                return sp[name]
+        raise GSBlenderError(f"region {name!r} not found", code="not_found")
+
+    def exists(self, name: str) -> bool:
+        return name in self.material or name in self.component
+
+    @property
+    def labels(self) -> List[str]:
+        return list(self.material) + [f"{k} (component)" for k in self.component]
+
+    def masks(self) -> Dict[str, np.ndarray]:
+        out = {k: r.mask for k, r in self.material.items() if r.mask is not None}
+        return out
+
+    def mask(self, name: str) -> np.ndarray:
+        r = self.get(name)
+        if r.mask is None:
+            return np.zeros(self.g.count, dtype=bool)
+        return r.mask
+
+    def unobserved(self, name: str) -> np.ndarray:
+        r = self.get(name)
+        m = self.mask(name)
+        if r.observed is None:
+            return np.zeros_like(m)
+        return m & ~r.observed
+
+    def by_id(self) -> Dict[str, int]:
+        return {name: i for i, name in enumerate(self.material)}
+
+    def gaussian_labels(self) -> np.ndarray:
+        """Integer material label per gaussian (-1 = none, background 0)."""
+        lab = np.full(self.g.count, -1, dtype=np.int64)
+        for i, (name, r) in enumerate(self.material.items(), start=1):
+            if r.mask is not None:
+                lab[r.mask & (lab < 0)] = i
+        return lab
+
+    def to_dict(self) -> Dict[str, Any]:
+        def ser(sp):
+            return {k: {"name": r.name, "kind": r.kind, "parent": r.parent, "description": r.description,
+                        "tags": r.tags, "material_target": r.material_target,
+                        "mask": None if r.mask is None else np.nonzero(r.mask)[0],
+                        "confidence": r.confidence, "observed": r.observed}
+                    for k, r in sp.items()}
+
+        return {"object": self.object_id, "material": ser(self.material), "component": ser(self.component)}
+
+    @classmethod
+    def from_dict(cls, session, object_id: str, d: Dict[str, Any]) -> "RegionSet":
+        rs = cls(session, object_id)
+        for space in (MATERIAL, COMPONENT):
+            for k, v in d.get(space, {}).items():
+                n = session.get(object_id).count
+                mask = None
+                if v.get("mask") is not None:
+                    mask = np.zeros(n, dtype=bool)
+                    mask[np.asarray(v["mask"])] = True
+                rs._space(space)[k] = Region(
+                    name=k, kind=space, parent=v.get("parent"), mask=mask,
+                    confidence=v.get("confidence"), observed=v.get("observed"),
+                    description=v.get("description", ""), tags=v.get("tags", {}),
+                    material_target=v.get("material_target", {}),
+                )
+        return rs
+
+
+class RegionManager:
+    def __init__(self, session):
+        self.session = session
+
+    # ------------------------------------------------------------ GS-16
+    def set_for(self, object_id: Optional[str] = None) -> RegionSet:
+        g = self.session.get(object_id)
+        if g.name not in self.session.regions:
+            self.session.regions[g.name] = RegionSet(self.session, g.name)
+        return self.session.regions[g.name]
+
+    def create_region(self, name: str, indices=None, mask=None, object_id: Optional[str] = None,
+                      kind: str = MATERIAL, parent: Optional[str] = None, description: str = "",
+                      confidence=None, observed=None, tags: Optional[Dict[str, Any]] = None,
+                      material_target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GS-16: define a region from indices / a mask (or the current selection)."""
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        if kind not in (MATERIAL, COMPONENT):
+            raise GSBlenderError(f"kind must be {MATERIAL!r} or {COMPONENT!r}", code="bad_kind")
+        if name in rs.material or name in rs.component:
+            raise GSBlenderError(f"region {name!r} already exists (GS-20 renames, GS-17 merges)", code="exists")
+        if parent is not None and not rs.exists(parent):
+            raise GSBlenderError(f"parent region {parent!r} does not exist", code="not_found")
+        m = np.zeros(g.count, dtype=bool)
+        if mask is not None:
+            m = np.asarray(mask, dtype=bool).copy()
+        if indices is not None:
+            m[np.asarray(indices, dtype=np.int64)] = True
+        if mask is None and indices is None:
+            m = self.session.selection.get_selection(g.name).copy()
+        reg = Region(
+            name=name, kind=kind, parent=parent, mask=m, confidence=confidence, observed=observed,
+            description=description, tags=dict(tags or {}), material_target=dict(material_target or {}),
+        )
+        rs._space(kind)[name] = reg
+        self.session._bump()
+        return reg.stats(g)
+
+    # ------------------------------------------------------------ GS-17
+    def merge_regions(self, names: Sequence[str], new_name: Optional[str] = None,
+                      delete_sources: bool = True, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """GS-17: union of several regions."""
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        regs = [rs.get(n) for n in names]
+        kinds = {r.kind for r in regs}
+        if len(kinds) != 1:
+            raise GSBlenderError("cannot merge regions of different kinds (component vs material)", code="bad_kind")
+        m = np.zeros(g.count, dtype=bool)
+        for r in regs:
+            m |= rs.mask(r.name)
+        name = new_name or "+".join(names)
+        reg = Region(name=name, kind=regs[0].kind, parent=regs[0].parent, mask=m)
+        if delete_sources:
+            for r in regs:
+                rs._space(r.kind).pop(r.name, None)
+        rs._space(reg.kind)[name] = reg
+        self.session._bump()
+        return reg.stats(g)
+
+    # ------------------------------------------------------------ GS-18
+    def split_region(self, name: str, split_method: str = "connectivity", num_parts: Optional[int] = None,
+                     k: int = 2, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """GS-18: split a region by surface connectivity or k-means in material space."""
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        reg = rs.get(name)
+        m = rs.mask(name)
+        idx = np.nonzero(m)[0]
+        if idx.size < 2:
+            raise GSBlenderError("region too small to split", code="too_small")
+        if split_method == "connectivity":
+            parts = _connected_components(g, np.nonzero(m)[0])
+            parts = [p for p in parts if len(p) > 0]
+        elif split_method == "material":
+            parts = _kmeans_parts(g, idx, int(num_parts or k))
+        elif split_method == "position":
+            parts = _axis_split(g, idx, int(num_parts or k))
+        else:
+            raise GSBlenderError(f"unknown split method {split_method!r}", code="bad_method")
+        parts = sorted(parts, key=len, reverse=True)
+        created = []
+        for i, p in enumerate(parts):
+            sub = Region(name=f"{name}.{i + 1}", kind=reg.kind, parent=name,
+                         mask=np.isin(np.arange(g.count), p), description=reg.description)
+            rs._space(reg.kind)[sub.name] = sub
+            created.append(sub.name)
+        rs._space(reg.kind).pop(name, None)
+        self.session._bump()
+        return {"split": name, "created": created, "sizes": [int(len(p)) for p in parts]}
+
+    # ------------------------------------------------------------ GS-19
+    def delete_region(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        reg = rs.get(name)
+        rs._space(reg.kind).pop(name, None)
+        self.session._bump()
+        return {"deleted": name, "remaining": rs.labels}
+
+    # ------------------------------------------------------------ GS-20
+    def rename_region(self, name: str, new_name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        reg = rs.get(name)
+        if rs.exists(new_name):
+            raise GSBlenderError(f"region {new_name!r} already exists", code="exists")
+        sp = rs._space(reg.kind)
+        del sp[name]
+        reg.name = new_name
+        sp[new_name] = reg
+        for r in sp.values():
+            if r.parent == name:
+                r.parent = new_name
+        self.session._bump()
+        return {"renamed": {"from": name, "to": new_name}, "regions": rs.labels}
+
+    # ------------------------------------------------------------ GS-21
+    def get_region_info(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        reg = rs.get(name)
+        info = reg.stats(g)
+        info["children"] = [r.name for r in rs.material.values() if r.parent == name] + [
+            r.name for r in rs.component.values() if r.parent == name]
+        info["siblings"] = [r.name for r in rs.material.values() if r.parent == reg.parent and r.name != name]
+        info["gaussian_indices"] = np.nonzero(rs.mask(name))[0][:100].tolist()
+        return info
+
+    # ------------------------------------------------------------ GS-22
+    def get_region_statistics(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        m = rs.mask(name)
+        from gsblender.core.scene_understanding import _stats
+
+        mat = g.material
+        nrm = g.ensure_normal()
+        return {
+            "region": name,
+            "object": g.name,
+            "count": int(m.sum()),
+            "position": [_stats(g.position[m, i]) for i in range(3)],
+            "scale": [_stats(g.scale[m, i]) for i in range(3)],
+            "opacity": _stats(g.opacity[m]),
+            "albedo": [_stats(mat.albedo[m, i]) for i in range(3)],
+            "roughness": _stats(mat.roughness[m]),
+            "metallic": _stats(mat.metallic[m]),
+            "normal_mean": nrm[m].mean(0) if m.any() else None,
+            "normal_consistency": float(np.linalg.norm(nrm[m].mean(0))) if m.any() else 0.0,
+            "sh_degree": int(g.sh_degree),
+        }
+
+    # ------------------------------------------------------------ GS-23
+    def get_region_neighbors(self, name: str, object_id: Optional[str] = None, radius_scale: float = 2.0,
+                             limit: int = 5) -> Dict[str, Any]:
+        """GS-23: regions that touch this region in space."""
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        m = rs.mask(name)
+        if not m.any():
+            return {"region": name, "neighbors": []}
+        pts = g.position[m]
+        r = max(float(np.median(g.scale[m].max(axis=1))) * radius_scale * 3.0, 1e-3)
+        bb1 = np.stack([pts.min(0), pts.max(0)])
+        neighbors = []
+        for name2, reg2 in rs.material.items():
+            if name2 == name or reg2.mask is None or not reg2.mask.any():
+                continue
+            p2 = g.position[reg2.mask]
+            bb2 = np.stack([p2.min(0), p2.max(0)])
+            if np.any(bb1[0] - r > bb2[1]) or np.any(bb2[0] - r > bb1[1]):
+                continue
+            small, big = (pts, p2) if len(pts) <= len(p2) else (p2, pts)
+            sh = SpatialHash(big)
+            probe = small[:: max(1, len(small) // 2000)]
+            hits = sum(len(ni) for _, ni, _ in sh.radius(probe, r))
+            if hits:
+                neighbors.append({"region": name2, "proximity_hits": int(hits)})
+        neighbors.sort(key=lambda d: -d["proximity_hits"])
+        return {"region": name, "radius": r, "neighbors": neighbors[:limit]}
+
+    # ------------------------------------------------------------ GS-24
+    def get_region_boundary(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """GS-24: boundary gaussians (members that have at least one non-member neighbour)."""
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        idx = np.nonzero(rs.mask(name))[0]
+        if idx.size == 0:
+            return {"region": name, "boundary_count": 0}
+        nb, _ = _region_knn(g, idx, k=8)
+        is_boundary = np.any(nb >= 0, axis=1)
+        boundary = idx[is_boundary]
+        return {
+            "region": name,
+            "boundary_count": int(len(boundary)),
+            "boundary_ratio": float(len(boundary) / max(len(idx), 1)),
+            "boundary_sample": boundary[:50].tolist(),
+            "boundary_centroid": g.position[boundary].mean(0) if len(boundary) else None,
+            "mean_boundary_normal": g.ensure_normal()[boundary].mean(0) if len(boundary) else None,
+        }
+
+    # ------------------------------------------------------------ GS-25
+    def propagate_region_multiview(self, name: str, object_id: Optional[str] = None, num_views: int = 12,
+                                   growth: float = 0.15, smooth_iterations: int = 2) -> Dict[str, Any]:
+        """GS-25: grow/refine a region label from multi-view renders.
+
+        Pixels covered by the region's current gaussians are rendered from a
+        turntable; gaussians that land on those pixels but are not yet labelled
+        receive a label with a confidence equal to their splat weight.  A short
+        surface-aware diffusion then smooths the label over connected geometry.
+        """
+        g = self.session.get(object_id)
+        rs = self.set_for(g.name)
+        reg = rs.get(name)
+        m = rs.mask(name).copy()
+        cam_mgr = self.session.views.cameras
+        cams = cam_mgr.generate_turntable_views(g.name, num_frames=num_views)
+        from gsblender.perception.gaussian_raster import rasterize
+
+        added = np.zeros(g.count)
+        for cam in cams:
+            r = rasterize(g, cam.viewmatrix, cam.projection, int(cam.width), int(cam.height))
+            idm = r.gaussian_id
+            sel = np.isin(idm, np.nonzero(m)[0])
+            if not sel.any():
+                continue
+            # dilate the region footprint by `growth` fraction of the image
+            rad = max(1, int(round(growth * min(idm.shape))))
+            from gsblender.core.mathutils import box_filter
+
+            grown = box_filter(sel.astype(np.float64), rad) > 0.0
+            new_ids = idm[grown & (idm >= 0) & ~m[idm]]
+            new_ids = new_ids[new_ids >= 0]
+            if len(new_ids):
+                np.add.at(added, new_ids, 1)
+        new_mask = m.copy()
+        cand = (added > 0) & ~m
+        if cand.any():
+            new_mask[cand] = True
+        # surface-aware smoothing of the label set
+        from gsblender.core.pointcloud import build_graph
+
+        idx = np.nonzero(new_mask)[0]
+        # remove isolated fragments for the final label
+        if smooth_iterations and idx.size:
+            e = build_graph(g.position[idx], g.ensure_normal()[idx], k=6, max_angle_deg=80)
+            deg = np.bincount(e.src, minlength=len(idx))
+            keep = deg > 0
+            new_mask[idx[~keep]] = False
+        conf = np.zeros(g.count)
+        conf[new_mask] = 1.0
+        conf[cand] = 1.0
+        reg.mask = new_mask
+        reg.confidence = conf
+        reg.observed = m | (added > 0)
+        self.session._bump()
+        return {
+            "region": name,
+            "previous_count": int(m.sum()),
+            "new_count": int(new_mask.sum()),
+            "added": int(new_mask.sum() - m.sum()),
+            "views": len(cams),
+        }
+
+
+# ------------------------------------------------------------------ helpers
+def _region_knn(g, idx: np.ndarray, k: int = 8) -> Tuple[np.ndarray, np.ndarray]:
+    """k nearest *outside* gaussians for every index in ``idx`` (cached)."""
+    from gsblender.core.pointcloud import knn
+
+    key_id = id(g)
+    cache = getattr(_region_knn, "_cache", {})
+    cached = cache.get((key_id, g.count))
+    if cached is not None and np.array_equal(cached[0], idx):
+        return cached[1], cached[2]
+    nb, nd = knn(g.position, g.position[idx], k + 1)
+    nb = nb[:, 1:]
+    nd = nd[:, 1:]
+    outside = np.zeros_like(nb, dtype=bool)
+    # neighbour is outside if its index is not in idx
+    member = np.zeros(g.count, dtype=bool)
+    member[idx] = True
+    outside = nb >= 0
+    outside[outside] = ~member[nb[outside]]
+    nb = np.where(outside, nb, -1)
+    cache[(key_id, g.count)] = (idx.copy(), nb, nd)
+    _region_knn._cache = cache
+    return nb, nd
+
+
+def _connected_components(g, idx: np.ndarray, k: int = 6) -> List[np.ndarray]:
+    n = len(idx)
+    if n == 0:
+        return []
+    nb, nd = _region_knn(g, idx, k=k)
+    pos = {int(v): i for i, v in enumerate(idx)}
+    parent = list(range(n))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n):
+        for j, is_out in zip(nb[i], nb[i] < 0):
+            if is_out or j < 0:
+                continue
+            o = pos.get(int(j))
+            if o is not None:
+                union(i, o)
+    comps: Dict[int, List[int]] = {}
+    for i in range(n):
+        comps.setdefault(find(i), []).append(i)
+    return [np.array(idx[c]) for c in comps.values()]
+
+
+def _kmeans_parts(g, idx: np.ndarray, k: int, iters: int = 12) -> List[np.ndarray]:
+    mat = g.material
+    feat = np.concatenate([mat.albedo[idx], mat.roughness[idx][:, None], mat.metallic[idx][:, None]], axis=1)
+    mu = feat.mean(0)
+    sd = feat.std(0) + 1e-6
+    f = (feat - mu) / sd
+    rng = np.random.default_rng(0)
+    centers = f[rng.choice(len(f), size=min(k, len(f)), replace=False)]
+    for _ in range(iters):
+        d = ((f[:, None, :] - centers[None]) ** 2).sum(-1)
+        lab = d.argmin(1)
+        for c in range(len(centers)):
+            if (lab == c).any():
+                centers[c] = f[lab == c].mean(0)
+    return [idx[lab == c] for c in range(len(centers)) if (lab == c).any()]
+
+
+def _axis_split(g, idx: np.ndarray, k: int) -> List[np.ndarray]:
+    from gsblender.core.pointcloud import principal_axes
+
+    pts = g.position[idx]
+    center, axes = principal_axes(pts)
+    proj = (pts - center) @ axes[:, 0]
+    qs = np.quantile(proj, np.linspace(0, 1, k + 1))
+    parts = []
+    for i in range(k):
+        lo, hi = qs[i], qs[i + 1]
+        sel = (proj >= lo) & (proj <= hi) if i < k - 1 else (proj >= lo)
+        parts.append(idx[sel])
+    return parts

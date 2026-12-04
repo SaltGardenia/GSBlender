@@ -1,0 +1,831 @@
+"""PBR material editing (ME-01 ... ME-34).
+
+Three operation granularities are accepted everywhere, either explicitly as
+``indices``/``target`` or implicitly as the current selection:
+
+- a single gaussian (``indices=[i]``),
+- a gaussian set (``indices=[...]`` / ``target="selection"``),
+- a whole material region (``region_id="metal_handle"``).
+
+All mutating tools record before/after snapshots in the action log through
+:meth:`MaterialEngine._edit`, so undo / redo / checkpoints apply unchanged.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from gsblender.core.gaussian import GaussianObject
+from gsblender.core.pointcloud import build_graph, knn
+from gsblender.core.results import GSBlenderError, TargetNotFound
+
+
+def _as_rgb(value) -> np.ndarray:
+    a = np.asarray(value, dtype=np.float64).reshape(-1)
+    if a.size == 3:
+        return a
+    if a.size == 1:
+        return np.repeat(a, 3)
+    raise GSBlenderError(f"albedo must be [r, g, b] or a scalar, got {value}", code="bad_albedo")
+
+
+class MaterialEngine:
+    def __init__(self, session):
+        self.session = session
+        self.brdf_name = "metallic_ggx"
+
+    # ------------------------------------------------------------ plumbing
+    def _resolve(self, object_id: Optional[str], region_id: Optional[str], indices) -> Tuple[GaussianObject, np.ndarray]:
+        g = self.session.get(object_id)
+        if region_id is not None:
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise TargetNotFound(f"object {g.name!r} has no regions", code="no_regions")
+            return g, np.nonzero(rs.mask(region_id))[0]
+        return g, self.session.selection.indices(g.name, indices)
+
+    def _edit(self, action: str, target: str, details: Dict[str, Any], fn) -> Dict[str, Any]:
+        """Run ``fn`` inside the action log (snapshot -> mutate -> commit)."""
+        before = self.session.actions.snapshot()
+        try:
+            out = fn()
+        except Exception:
+            for oid, snap in before.items():
+                gg = self.session.objects.get(oid)
+                if gg is None:
+                    continue
+                from gsblender.history.actions import _set_field
+
+                for f, v in snap.items():
+                    if v is not None:
+                        _set_field(gg, f, v.copy())
+            raise
+        idx = np.asarray(details.get("indices", []), dtype=np.int64) if "indices" in details else None
+        rec = self.session.actions.commit(action, target, details, before, indices=idx)
+        out["action_id"] = rec.action_id
+        out["state_version"] = self.session.version
+        return out
+
+    def _region_key(self, region_id: Optional[str], oid: str) -> str:
+        return f"{oid}:{region_id}" if region_id else oid
+
+    def _region_target(self, oid: str, region_id: Optional[str]) -> str:
+        return region_id or oid
+
+    def _baseline(self, g: GaussianObject, field: str) -> Dict[str, np.ndarray]:
+        store = g.metadata.setdefault("region_baseline", {})
+        if field not in store:
+            store[field] = getattr(g, field).copy() if field != "albedo" else g.albedo.copy()
+        return store
+
+    # ------------------------------------------------------- ME-01 .. ME-08
+    def get_material(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-01."""
+        g, idx = self._resolve(object_id, region_id, None)
+        mat = g.material
+        return {
+            "object": g.name,
+            "region": region_id,
+            "gaussian_count": int(len(idx)),
+            "albedo": mat.albedo[idx].mean(0) if len(idx) else None,
+            "roughness": float(mat.roughness[idx].mean()) if len(idx) else None,
+            "metallic": float(mat.metallic[idx].mean()) if len(idx) else None,
+            "brdf": self.brdf_name,
+        }
+
+    def get_albedo(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-02: mean albedo (linear) per region."""
+        g, idx = self._resolve(object_id, region_id, None)
+        a = g.albedo[idx]
+        return {
+            "object": g.name, "region": region_id, "count": int(len(idx)),
+            "mean_linear_rgb": a.mean(0) if len(idx) else None,
+            "srgb": _srgb8(a.mean(0)) if len(idx) else None,
+            "median_linear_rgb": np.median(a, axis=0) if len(idx) else None,
+        }
+
+    def get_roughness(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-03."""
+        g, idx = self._resolve(object_id, region_id, None)
+        r = g.roughness[idx]
+        return {"object": g.name, "region": region_id, "count": int(len(idx)),
+                "mean": float(r.mean()) if len(idx) else None,
+                "median": float(np.median(r)) if len(idx) else None,
+                "sample": r[:20].tolist()}
+
+    def get_metallic(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-04."""
+        g, idx = self._resolve(object_id, region_id, None)
+        m = g.metallic[idx]
+        return {"object": g.name, "region": region_id, "count": int(len(idx)),
+                "mean": float(m.mean()) if len(idx) else None,
+                "median": float(np.median(m)) if len(idx) else None,
+                "high_metallic_ratio": float((m > 0.6).mean()) if len(idx) else None}
+
+    def get_brdf_type(self) -> Dict[str, Any]:
+        """ME-05."""
+        from gsblender.renderer.brdf import ADAPTERS
+
+        return {"active": self.brdf_name, "available": sorted(ADAPTERS),
+                "description": ADAPTERS[self.brdf_name]().describe()}
+
+    def get_material_distribution(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-06: material parameter distribution inside a region (albedo clusters + maps)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) == 0:
+            return {"object": g.name, "region": region_id, "count": 0}
+        a = g.albedo[idx]
+        lum = a @ np.array([0.2126, 0.7152, 0.0722])
+        return {
+            "object": g.name, "region": region_id, "count": int(len(idx)),
+            "albedo_luminance": _hist(lum),
+            "roughness": _hist(g.roughness[idx]),
+            "metallic": _hist(g.metallic[idx]),
+            "albedo_chroma": _hist(a.max(1) - a.min(1)),
+            "spatial_extent": [g.position[idx].min(0).tolist(), g.position[idx].max(0).tolist()],
+        }
+
+    def get_material_histogram(self, field: str = "roughness", bins: int = 32,
+                               object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-07."""
+        g, idx = self._resolve(object_id, region_id, None)
+        mat = g.material
+        if field in ("albedo", "albedo_luminance", "luminance"):
+            v = mat.albedo[idx] @ np.array([0.2126, 0.7152, 0.0722])
+        elif field in ("roughness", "metallic", "opacity"):
+            v = getattr(mat, field, None) if field != "opacity" else g.opacity[idx]
+        else:
+            raise GSBlenderError(f"unknown field {field!r}", code="bad_field")
+        return {"object": g.name, "region": region_id, "field": field, **_hist(v, bins=bins)}
+
+    def get_material_uncertainty(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-08: material parameter uncertainty (from reconstruction confidence)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        conf = g.metadata.get("material_confidence")
+        if conf is None:
+            raise GSBlenderError(
+                "no material confidence available yet; run reconstruct_material / estimate_* first",
+                code="no_confidence",
+            )
+        c = np.asarray(conf)[idx]
+        return {
+            "object": g.name, "region": region_id, "count": int(len(idx)),
+            "mean_confidence": float(c.mean()) if len(c) else None,
+            "low_confidence_ratio": float((c < 0.5).mean()) if len(c) else None,
+            "uncertainty_roughness": _hist(1.0 - c),
+        }
+
+    # ------------------------------------------------------- ME-09 .. ME-18
+    def set_albedo(self, albedo, indices=None, object_id: Optional[str] = None,
+                   region_id: Optional[str] = None, scale: float = 1.0) -> Dict[str, Any]:
+        """ME-09: set base colour; ``scale`` multiplies the per-gaussian albedo."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        rgb = _as_rgb(albedo)
+        if region_id:
+            self._baseline(g, "albedo")
+
+        def fn():
+            a = np.array(g.albedo)
+            if scale != 1.0:
+                a[idx] = np.clip(a[idx] * float(scale), 0.0, 1.0)
+                rgb_eff = a[idx].mean(0)
+            else:
+                a[idx] = rgb
+                rgb_eff = rgb
+            g.albedo = a
+            g.metadata["albedo_source"] = "edited"
+            g.metadata["material_status"] = "edited"
+            return {"updated": int(len(idx)), "albedo": np.asarray(rgb_eff).tolist(), "scale": scale}
+
+        return self._edit("set_albedo", self._region_target(g.name, region_id), {"indices": idx, "albedo": rgb}, fn)
+
+    def set_roughness(self, roughness, indices=None, object_id: Optional[str] = None,
+                      region_id: Optional[str] = None, scale: float = 1.0) -> Dict[str, Any]:
+        """ME-10: set roughness; ``scale`` multiplies the per-gaussian value."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        if region_id:
+            self._baseline(g, "roughness")
+
+        def fn():
+            r = np.array(g.roughness)
+            r[idx] = np.clip(r[idx] * float(scale) if scale != 1.0 else float(roughness), 0.0, 1.0)
+            g.roughness = r
+            g.metadata["material_status"] = "edited"
+            return {"updated": int(len(idx)), "roughness": float(r[idx].mean()), "scale": scale}
+
+        return self._edit("set_roughness", self._region_target(g.name, region_id), {"indices": idx, "roughness": roughness}, fn)
+
+    def set_metallic(self, metallic, indices=None, object_id: Optional[str] = None,
+                     region_id: Optional[str] = None, scale: float = 1.0) -> Dict[str, Any]:
+        """ME-11: set metallic; ``scale`` multiplies the per-gaussian value."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        if region_id:
+            self._baseline(g, "metallic")
+
+        def fn():
+            m = np.array(g.metallic)
+            m[idx] = np.clip(m[idx] * float(scale) if scale != 1.0 else float(metallic), 0.0, 1.0)
+            g.metallic = m
+            g.metadata["material_status"] = "edited"
+            return {"updated": int(len(idx)), "metallic": float(m[idx].mean()), "scale": scale}
+
+        return self._edit("set_metallic", self._region_target(g.name, region_id), {"indices": idx, "metallic": metallic}, fn)
+
+    def set_material(self, target: str = "region", region_id: Optional[str] = None, albedo=None,
+                     roughness=None, metallic=None, indices=None, object_id: Optional[str] = None,
+                     preserve_boundary: bool = True, albedo_scale: Optional[float] = None,
+                     roughness_scale: Optional[float] = None, metallic_scale: Optional[float] = None) -> Dict[str, Any]:
+        """ME-12: set a complete material in one call (target: region | selection | gaussian | indices)."""
+        if target == "gaussian" and indices is not None:
+            g, idx = self._resolve(object_id, None, np.atleast_1d(indices))
+        elif target == "selection":
+            g, idx = self._resolve(object_id, None, None)
+        elif indices is not None:
+            g, idx = self._resolve(object_id, region_id, indices)
+        else:
+            g, idx = self._resolve(object_id, region_id, None)
+        if region_id:
+            for f in ("albedo", "roughness", "metallic"):
+                if (f == "albedo" and albedo is not None) or (f == "roughness" and roughness is not None) or (
+                        f == "metallic" and metallic is not None):
+                    self._baseline(g, f)
+        def fn():
+            if albedo is not None:
+                a = np.array(g.albedo)
+                a[idx] = _as_rgb(albedo)
+                g.albedo = a
+            elif albedo_scale is not None:
+                a = np.array(g.albedo)
+                a[idx] = np.clip(a[idx] * float(albedo_scale), 0, 1)
+                g.albedo = a
+            if roughness is not None:
+                r = np.array(g.roughness)
+                r[idx] = np.clip(roughness, 0, 1)
+                g.roughness = r
+            elif roughness_scale is not None:
+                r = np.array(g.roughness)
+                r[idx] = np.clip(r[idx] * float(roughness_scale), 0, 1)
+                g.roughness = r
+            if metallic is not None:
+                m = np.array(g.metallic)
+                m[idx] = np.clip(metallic, 0, 1)
+                g.metallic = m
+            elif metallic_scale is not None:
+                m = np.array(g.metallic)
+                m[idx] = np.clip(m[idx] * float(metallic_scale), 0, 1)
+                g.metallic = m
+            g.metadata["material_status"] = "edited"
+            if region_id and preserve_boundary:
+                g.metadata.setdefault("edited_regions", {})
+                g.metadata["edited_regions"][region_id] = {
+                    "albedo": None if albedo is None else _as_rgb(albedo).tolist(),
+                    "roughness": roughness, "metallic": metallic,
+                }
+            return {"updated": int(len(idx)), "target": target, "region": region_id,
+                    "albedo": None if albedo is None else _as_rgb(albedo).tolist(),
+                    "roughness": roughness, "metallic": metallic}
+
+        before = self.session.actions.snapshot()
+        out = fn()
+        rec = self.session.actions.commit(
+            "set_material", self._region_target(g.name, region_id), {"indices": idx, "target": target}, before, indices=idx)
+        out["action_id"] = rec.action_id
+        out["state_version"] = self.session.version
+        return out
+
+    def set_material_range(self, field: str, low: float, high: float, indices=None,
+                           object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-13: rescale a parameter into a target range."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        vals = np.asarray(getattr(g, field))[idx]
+        if len(idx) == 0:
+            return {"updated": 0}
+        vmin, vmax = float(vals.min()), float(vals.max())
+        norm = (vals - vmin) / max(vmax - vmin, 1e-9)
+        new = low + norm * (high - low)
+
+        def fn():
+            arr = np.array(getattr(g, field))
+            arr[idx] = np.clip(new, 0, 1) if field in ("roughness", "metallic") else new
+            setattr(g, field, arr)
+            return {"updated": int(len(idx)), "field": field, "range": [low, high]}
+
+        return self._edit("set_material_range", self._region_target(g.name, region_id), {"indices": idx, "field": field}, fn)
+
+    def adjust_material(self, field: str = "roughness", delta: float = 0.0, scale: float = 1.0,
+                        indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-14: relative change ``v -> clamp(v * scale + delta)``."""
+        g, idx = self._resolve(object_id, region_id, indices)
+
+        def fn():
+            arr = np.array(getattr(g, field))
+            arr[idx] = np.clip(arr[idx] * scale + delta, 0, 1)
+            setattr(g, field, arr)
+            return {"updated": int(len(idx)), "field": field, "scale": scale, "delta": delta}
+
+        return self._edit("adjust_material", self._region_target(g.name, region_id), {"indices": idx, "field": field}, fn)
+
+    def copy_material(self, source_region_id: Optional[str] = None, target_region_id: Optional[str] = None,
+                      source_indices=None, target_indices=None, object_id: Optional[str] = None,
+                      source_object_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-15: copy albedo/roughness/metallic from one region to another."""
+        g_src, idx_src = self._resolve(source_object_id or object_id, source_region_id, source_indices)
+        g_dst, idx_dst = self._resolve(object_id, target_region_id, target_indices)
+        mat = {"albedo": np.median(g_src.albedo[idx_src], axis=0) if len(idx_src) else np.array([0.5, 0.5, 0.5]),
+               "roughness": float(np.median(g_src.roughness[idx_src])) if len(idx_src) else 0.5,
+               "metallic": float(np.median(g_src.metallic[idx_src])) if len(idx_src) else 0.0}
+
+        def fn():
+            a = np.array(g_dst.albedo)
+            a[idx_dst] = mat["albedo"]
+            g_dst.albedo = a
+            r = np.array(g_dst.roughness)
+            r[idx_dst] = mat["roughness"]
+            g_dst.roughness = r
+            m = np.array(g_dst.metallic)
+            m[idx_dst] = mat["metallic"]
+            g_dst.metallic = m
+            return {"updated": int(len(idx_dst)), "material": mat}
+
+        return self._edit("copy_material", self._region_target(g_dst.name, target_region_id),
+                          {"indices": idx_dst, "source": source_region_id}, fn)
+
+    def assign_material(self, material: Dict[str, Any], region_id: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-16: assign a named material dict to a region."""
+        return self.set_material(target="region", region_id=region_id, object_id=object_id, **material)
+
+    def interpolate_material(self, a_region: str, b_region: str, t: float = 0.5,
+                             object_id: Optional[str] = None, indices=None) -> Dict[str, Any]:
+        """ME-17: interpolate between two region materials over the given gaussians."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise TargetNotFound("no regions", code="no_regions")
+        ma, mb = rs.mask(a_region), rs.mask(b_region)
+        ma_vals = {"albedo": g.albedo[ma].mean(0), "roughness": g.roughness[ma].mean(), "metallic": g.metallic[ma].mean()}
+        mb_vals = {"albedo": g.albedo[mb].mean(0), "roughness": g.roughness[mb].mean(), "metallic": g.metallic[mb].mean()}
+        idx = self.session.selection.indices(g.name, indices)
+
+        def fn():
+            mix = {k: (1 - t) * np.asarray(ma_vals[k]) + t * np.asarray(mb_vals[k]) for k in ma_vals}
+            a = np.array(g.albedo)
+            a[idx] = mix["albedo"]
+            g.albedo = a
+            r = np.array(g.roughness)
+            r[idx] = mix["roughness"]
+            g.roughness = r
+            m = np.array(g.metallic)
+            m[idx] = mix["metallic"]
+            g.metallic = m
+            return {"updated": int(len(idx)), "t": t, "material": {k: np.asarray(v).tolist() for k, v in mix.items()}}
+
+        return self._edit("interpolate_material", g.name, {"indices": idx, "t": t}, fn)
+
+    def normalize_material(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                           target_range=(0.0, 1.0)) -> Dict[str, Any]:
+        """ME-18: clamp / rescale parameters to the physically valid range."""
+        g, idx = self._resolve(object_id, region_id, indices)
+
+        def fn():
+            a = np.clip(g.albedo, 0.0, 1.0)
+            r = np.clip(g.roughness, 0.02, 1.0)
+            m = np.clip(g.metallic, 0.0, 1.0)
+            g.albedo = a
+            g.roughness = r
+            g.metallic = m
+            return {"normalized": int(len(idx)), "range": target_range}
+
+        return self._edit("normalize_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    # ------------------------------------------------------- ME-19 .. ME-26
+    def set_material_prior(self, albedo=None, roughness: Optional[float] = None, metallic: Optional[float] = None,
+                           region_id: Optional[str] = None, object_id: Optional[str] = None,
+                           strength: float = 1.0) -> Dict[str, Any]:
+        """ME-19: store a region material prior (used by consistency / reconstruction)."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        reg = rs.get(region_id) if (rs is not None and region_id) else None
+        prior = {"albedo": None if albedo is None else _as_rgb(albedo).tolist(),
+                 "roughness": roughness, "metallic": metallic, "strength": strength}
+        g.metadata.setdefault("material_prior", {})[region_id or "*"] = prior
+        if reg is not None:
+            reg.material_target = dict(prior)
+        return {"region": region_id, "prior": prior}
+
+    def set_parameter_constraint(self, field: str = "roughness", low: float = 0.0, high: float = 1.0,
+                                 region_id: Optional[str] = None, object_id: Optional[str] = None,
+                                 apply: bool = True) -> Dict[str, Any]:
+        """ME-20: constrain a parameter to a range (stored + optionally applied now)."""
+        g = self.session.get(object_id)
+        c = g.metadata.setdefault("constraints", {}).setdefault(region_id or "*", {})
+        c[field] = [float(low), float(high)]
+        out = {"region": region_id, "field": field, "range": [low, high]}
+        if apply:
+            g2, idx = self._resolve(g.name, region_id, None)
+
+            def fn():
+                arr = np.array(getattr(g2, field))
+                arr[idx] = np.clip(arr[idx], low, high)
+                setattr(g2, field, arr)
+                return {"clamped": int(len(idx))}
+
+            out.update(self._edit("set_parameter_constraint", region_id or g.name, {"indices": idx, "field": field}, fn))
+        return out
+
+    def smooth_material(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                        strength: float = 0.5, iterations: int = 2, k: int = 8,
+                        max_angle_deg: float = 60.0, fields=("albedo", "roughness", "metallic"),
+                        include_unobserved_only: bool = False) -> Dict[str, Any]:
+        """ME-21: surface-aware material smoothing.
+
+        Minimises sum_ij w_ij ||M_i - M_j||^2 with ``w_ij`` combining distance,
+        normal agreement and region labels, so a handle is never averaged into
+        the shell behind it.  Implemented as Jacobi iterations of
+        ``M <- (1-s) M + s * (W M / W 1)`` over the graph.
+        """
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if region_id is not None:
+            if rs is None:
+                raise TargetNotFound("no regions", code="no_regions")
+            idx = np.nonzero(rs.mask(region_id))[0]
+        else:
+            idx = self.session.selection.indices(g.name, None)
+        if idx.size < 2:
+            return {"updated": int(idx.size), "iterations": 0}
+        labels = None
+        if rs is not None and region_id is None:
+            labels = rs.gaussian_labels()
+            sel_labels = labels[idx]
+        else:
+            sel_labels = None
+        e = build_graph(g.position[idx], g.ensure_normal()[idx], k=k, max_angle_deg=max_angle_deg,
+                        labels=sel_labels, exclude_labels=sel_labels is not None)
+        if len(e) == 0:
+            return {"updated": 0, "iterations": 0}
+        # edges are the only place smoothing propagates
+        before = self.session.actions.snapshot()
+
+        def fn():
+            changed = {}
+            for field in fields:
+                vals = np.array(getattr(g, field), dtype=np.float64)
+                cur = vals[idx]
+                w2 = e.weight[:, None] if cur.ndim == 2 else e.weight
+                for _ in range(iterations):
+                    acc = np.zeros_like(cur)
+                    np.add.at(acc, e.src, w2 * cur[e.dst])
+                    np.add.at(acc, e.dst, w2 * cur[e.src])
+                    wsum = np.zeros(len(idx))
+                    np.add.at(wsum, e.src, e.weight)
+                    np.add.at(wsum, e.dst, e.weight)
+                    avg = acc / np.maximum(wsum[:, None] if cur.ndim == 2 else wsum, 1e-9)
+                    upd = wsum > 0
+                    cur = cur.copy()
+                    cur[upd] = (1 - strength) * cur[upd] + strength * avg[upd]
+                vals[idx] = np.clip(cur, 0, 1) if field != "albedo" else cur
+                setattr(g, field, vals)
+                changed[field] = float(np.abs(vals[idx] - np.asarray(before[g.name][field])[idx]).mean())
+            return {"updated": int(len(idx)), "iterations": iterations, "strength": strength,
+                    "edges": int(len(e)), "mean_change": changed, "fields": list(fields)}
+
+        return self._edit("smooth_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def preserve_boundary(self, region_id: str, erode: int = 1, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-22: lock the region's boundary band so later edits cannot bleed across it."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise TargetNotFound("no regions", code="no_regions")
+        m = rs.mask(region_id)
+        from gsblender.core.selection_util import boundary_band
+
+        band = boundary_band(g, m, erode)
+        locked = g.metadata.setdefault("boundary_locked", {})
+        locked[region_id] = np.nonzero(band)[0]
+        return {"region": region_id, "locked_gaussians": int(band.sum())}
+
+    def enforce_region_consistency(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                                   fields=("albedo", "roughness", "metallic"), max_std: float = 0.05,
+                                   mode: str = "pull_to_median") -> Dict[str, Any]:
+        """ME-23: reduce parameter variance inside a region towards its robust median."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) < 2:
+            return {"region": region_id, "updated": int(len(idx))}
+        def fn():
+            report = {}
+            for f in fields:
+                v = np.array(getattr(g, f), dtype=np.float64)
+                med = np.median(v[idx], axis=0)
+                std = float(np.mean(np.std(v[idx] - med, axis=0)))
+                for _ in range(6):
+                    v[idx] = 0.5 * v[idx] + 0.5 * med
+                setattr(g, f, np.clip(v, 0, 1) if f != "albedo" else v)
+                report[f] = {"std_before": std, "std_after": float(np.mean(np.std(np.asarray(getattr(g, f))[idx] - med, axis=0)))}
+            return {"region": region_id, "updated": int(len(idx)), "fields": report}
+
+        return self._edit("enforce_region_consistency", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def detect_material_outliers(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                                 sigma: float = 3.0, fields=("roughness", "metallic", "albedo")) -> Dict[str, Any]:
+        """ME-24: robust outlier detection (median absolute deviation)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        out = {"region": region_id, "gaussians": len(idx), "outliers": {}}
+        total = np.zeros(len(idx), dtype=bool)
+        for f in fields:
+            v = np.asarray(getattr(g, f))[idx]
+            med = np.median(v, axis=0)
+            mad = np.median(np.abs(v - med), axis=0) * 1.4826 + 1e-6
+            z = np.abs(v - med) / mad
+            flag = np.any(z > sigma, axis=-1) if v.ndim > 1 else z > sigma
+            total |= flag
+            out["outliers"][f] = {"count": int(flag.sum()), "ratio": float(flag.mean()) if len(idx) else 0.0}
+        out["outliers"]["any"] = {"count": int(total.sum()), "indices_sample": idx[total][:50].tolist()}
+        return out
+
+    def restore_material_region(self, region_id: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-25: restore a region to the material it had before its first edit."""
+        g = self.session.get(object_id)
+        base = g.metadata.get("region_baseline", {})
+        if not base:
+            raise GSBlenderError("no baseline stored for this object", code="no_baseline")
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise TargetNotFound("no regions", code="no_regions")
+        idx = np.nonzero(rs.mask(region_id))[0]
+
+        def fn():
+            restored = []
+            for f, arr in base.items():
+                cur = np.array(getattr(g, f))
+                cur[idx] = np.asarray(arr)[idx]
+                setattr(g, f, cur)
+                restored.append(f)
+            return {"region": region_id, "restored_fields": restored, "updated": int(len(idx))}
+
+        return self._edit("restore_material_region", region_id, {"indices": idx}, fn)
+
+    def compare_material_versions(self, checkpoint_a: Optional[str] = None, checkpoint_b: Optional[str] = None,
+                                  object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-26: compare material parameters between two checkpoints."""
+        if checkpoint_a and checkpoint_b:
+            diff = self.session.actions.compare_checkpoints(checkpoint_a, checkpoint_b)
+            return {"checkpoints": [checkpoint_a, checkpoint_b], "comparison": diff}
+        g, idx = self._resolve(object_id, region_id, None)
+        recs = self.session.actions.records
+        if len(recs) < 2:
+            raise GSBlenderError("need at least two recorded material actions", code="empty_history")
+        return {"recent": [recs[-2].summary(), recs[-1].summary()], "metrics_after": recs[-1].metrics_after}
+
+    # ------------------------------------------------------- ME-27 .. ME-34
+    def classify_material(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                          heuristic: bool = True) -> Dict[str, Any]:
+        """ME-27: material class of a region (metal / plastic / ceramic / ...)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) == 0:
+            return {"region": region_id, "class": "unknown"}
+        mat = g.material
+        a = mat.albedo[idx]
+        m = float(mat.metallic[idx].mean())
+        r = float(mat.roughness[idx].mean())
+        chroma = float(np.mean(a.max(1) - a.min(1)))
+        lum = float(np.mean(a @ np.array([0.2126, 0.7152, 0.0722])))
+        if m > 0.6:
+            cls = "metal" if r < 0.45 else "brushed_metal"
+        elif lum > 0.6 and r > 0.55:
+            cls = "ceramic"
+        elif r < 0.15 and chroma < 0.08:
+            cls = "glass_or_glossy_plastic"
+        elif chroma > 0.25:
+            cls = "painted_wood_or_plastic"
+        else:
+            cls = "plastic_or_matte"
+        conf = g.metadata.get("material_confidence")
+        return {
+            "region": region_id,
+            "class": cls,
+            "evidence": {"metallic": m, "roughness": r, "chroma": chroma, "luminance": lum},
+            "confidence": float(np.asarray(conf)[idx].mean()) if conf is not None else None,
+            "method": "physical heuristic" if heuristic else "model",
+        }
+
+    def estimate_albedo(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                        views: Optional[int] = None, remove_specular: bool = True) -> Dict[str, Any]:
+        """ME-28: albedo estimation - remove the view-dependent SH (specular) component."""
+        g, idx = self._resolve(object_id, region_id, None)
+        def fn():
+            a = np.array(g.albedo, dtype=np.float64)
+            # view-independent base = SH DC; view-dependent residual is specular
+            dc_rgb = np.clip(0.28209479177387814 * g.sh_dc + 0.5, 0, 1)
+            vd = np.zeros_like(a)
+            if g.sh_rest.size and remove_specular:
+                vd = np.abs(g.sh_rest).reshape(len(g), 3, -1).mean(axis=2)
+                vd = vd / (vd.max(axis=1, keepdims=True) + 1e-6)
+            a[idx] = np.clip(dc_rgb[idx] - 0.15 * vd[idx], 0, 1)
+            g.albedo = a
+            g.metadata["albedo_source"] = "estimated_multiview"
+            g.metadata.setdefault("material_confidence", np.ones(g.count, dtype=np.float32))
+            g.metadata["material_confidence"] = np.clip(np.asarray(g.metadata["material_confidence"]) - 0.0, 0, 1)
+            return {"updated": int(len(idx)), "method": "sh_dc minus view-dependent residual"}
+
+        return self._edit("estimate_albedo", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def estimate_roughness(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
+                           k: int = 8) -> Dict[str, Any]:
+        """ME-29: roughness from local albedo residual (texture) + specular variance of SH."""
+        g, idx = self._resolve(object_id, region_id, None)
+        def fn():
+            info = _roughness_estimate(g, idx, k=k)
+            r = np.array(g.roughness)
+            r[idx] = info["roughness"]
+            g.roughness = r
+            g.metadata["roughness_source"] = "estimated"
+            return {"updated": int(len(idx)), "mean": float(info["roughness"].mean()), "method": info["method"]}
+
+        return self._edit("estimate_roughness", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def estimate_metallic(self, region_id: Optional[str] = None, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """ME-30: metallic from spectral flatness and brightness."""
+        g, idx = self._resolve(object_id, region_id, None)
+        def fn():
+            a = g.albedo[idx]
+            mx = a.max(1)
+            chroma = (mx - a.min(1)) / np.maximum(mx, 1e-6)
+            est = np.clip((0.35 - chroma) / 0.25, 0, 1) * np.clip((mx - 0.35) / 0.3, 0, 1)
+            m = np.array(g.metallic)
+            m[idx] = est.astype(np.float32)
+            g.metallic = m
+            g.metadata["metallic_source"] = "estimated"
+            return {"updated": int(len(idx)), "mean": float(est.mean()), "high_ratio": float((est > 0.6).mean())}
+
+        return self._edit("estimate_metallic", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def reconstruct_material(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                             use_prior: bool = True, iterations: int = 2, smooth: bool = True) -> Dict[str, Any]:
+        """ME-31: full per-gaussian material reconstruction (albedo, roughness, metallic, confidence)."""
+        g = self.session.get(object_id)
+        g, idx = self._resolve(g.name, region_id, None)
+        prior = g.metadata.get("material_prior", {}).get(region_id or "*")
+        def fn():
+            self.estimate_albedo(region_id, g.name)
+            self.estimate_roughness(region_id, g.name)
+            self.estimate_metallic(region_id, g.name)
+            if use_prior and prior:
+                a = np.array(g.albedo)
+                if prior.get("albedo") is not None:
+                    a[idx] = np.asarray(prior["albedo"])
+                g.albedo = a
+                if prior.get("roughness") is not None:
+                    r = np.array(g.roughness)
+                    r[idx] = prior["roughness"]
+                    g.roughness = r
+                if prior.get("metallic") is not None:
+                    m = np.array(g.metallic)
+                    m[idx] = prior["metallic"]
+                    g.metallic = m
+            if smooth:
+                self.smooth_material(region_id, g.name, strength=0.5, iterations=iterations)
+            conf = np.asarray(g.metadata.get("material_confidence", np.ones(g.count)))
+            g.metadata["material_confidence"] = np.clip(conf * 0.9, 0, 1)
+            g.metadata["material_status"] = "reconstructed"
+            return {
+                "region": region_id, "gaussians": int(len(idx)),
+                "mean_albedo": g.albedo[idx].mean(0).tolist() if len(idx) else None,
+                "mean_roughness": float(g.roughness[idx].mean()) if len(idx) else None,
+                "mean_metallic": float(g.metallic[idx].mean()) if len(idx) else None,
+                "steps": ["estimate_albedo", "estimate_roughness", "estimate_metallic"] + (["smooth"] if smooth else []),
+            }
+
+        return self._edit("reconstruct_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def reconstruct_region_material(self, region_id: str, object_id: Optional[str] = None,
+                                    use_prior: bool = True) -> Dict[str, Any]:
+        """ME-32: region-level reconstruction using neighbourhood statistics."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise TargetNotFound("no regions", code="no_regions")
+        m = rs.mask(region_id)
+        unobserved = rs.unobserved(region_id)
+        out = self.reconstruct_material(g.name, region_id, use_prior=use_prior)
+        filled = 0
+        if unobserved.any() and m.sum() > unobserved.sum():
+            src = np.nonzero(m & ~unobserved)[0]
+            nn, _ = knn(g.position[src], g.position[np.nonzero(unobserved)[0]], 1)
+            dst = np.nonzero(unobserved)[0]
+            ok = nn[:, 0] >= 0
+            for f in ("albedo", "roughness", "metallic"):
+                arr = np.array(getattr(g, f))
+                arr[dst[ok]] = np.asarray(getattr(g, f))[src[nn[ok, 0]]]
+                setattr(g, f, arr)
+            filled = int(ok.sum())
+        out["filled_unobserved"] = filled
+        return out
+
+    def fuse_multiview_material(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                num_views: int = 12, threshold: float = 0.5) -> Dict[str, Any]:
+        """ME-33: multi-view fusion - keep parameters consistent across all rendered views."""
+        g = self.session.get(object_id)
+        idx = self._resolve(g.name, region_id, None)[1]
+        cam_mgr = self.session.views.cameras
+        cams = cam_mgr.generate_turntable_views(g.name, num_frames=num_views)
+        from gsblender.perception.gaussian_raster import rasterize
+
+        counts = np.zeros(g.count)
+        for cam in cams:
+            r = rasterize(g, cam.viewmatrix, cam.projection, int(cam.width), int(cam.height))
+            vis = r.visible_counts > 0
+            counts += vis
+        base = g.albedo[idx].mean(0) if len(idx) else np.array([0.5, 0.5, 0.5])
+        r_med = float(np.median(g.roughness[idx])) if len(idx) else 0.5
+        m_med = float(np.median(g.metallic[idx])) if len(idx) else 0.0
+
+        def fn():
+            a = np.array(g.albedo)
+            a[idx] = base
+            g.albedo = a
+            r = np.array(g.roughness)
+            r[idx] = r_med
+            g.roughness = r
+            m = np.array(g.metallic)
+            m[idx] = m_med
+            g.metallic = m
+            conf = np.full(g.count, threshold, dtype=np.float32)
+            conf[idx] = np.clip(counts[idx] / max(num_views, 1), 0, 1).astype(np.float32)
+            g.metadata["material_confidence"] = conf
+            g.metadata["material_status"] = "fused_multiview"
+            return {"region": region_id, "views": num_views, "fused_gaussians": int(len(idx)),
+                    "views_per_gaussian_median": float(np.median(counts[idx])) if len(idx) else 0.0}
+
+        return self._edit("fuse_multiview_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def estimate_material_confidence(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                     num_views: int = 12) -> Dict[str, Any]:
+        """ME-34: confidence per gaussian from view coverage and parameter plausibility."""
+        g = self.session.get(object_id)
+        idx = self._resolve(g.name, region_id, None)[1]
+        cams = self.session.views.cameras.generate_turntable_views(g.name, num_frames=num_views)
+        from gsblender.perception.gaussian_raster import rasterize
+
+        cov = np.zeros(g.count)
+        for cam in cams:
+            r = rasterize(g, cam.viewmatrix, cam.projection, int(cam.width), int(cam.height))
+            cov += r.visible_counts > 0
+        coverage = np.clip((cov / max(num_views, 1)) ** 0.5, 0, 1)
+        conf = coverage
+        if g.name in self.session.regions:
+            rs = self.session.regions[g.name]
+            unobserved = np.zeros(g.count, dtype=bool)
+            for name in rs.material:
+                unobserved |= rs.unobserved(name)
+            conf = np.where(unobserved, conf * 0.5, conf)
+        g.metadata["material_confidence"] = conf.astype(np.float32)
+        return {
+            "region": region_id, "views": num_views,
+            "mean_confidence": float(conf[idx].mean()) if len(idx) else 0.0,
+            "low_confidence_ratio": float((conf[idx] < 0.5).mean()) if len(idx) else 0.0,
+        }
+
+
+# ------------------------------------------------------------------ helpers
+def _hist(v: np.ndarray, bins: int = 16) -> Dict[str, Any]:
+    v = np.asarray(v, dtype=np.float64).reshape(-1)
+    if v.size == 0:
+        return {"counts": [], "edges": []}
+    if v.min() >= 0 and v.max() <= 1:
+        h, edges = np.histogram(v, bins=bins, range=(0, 1))
+    else:
+        h, edges = np.histogram(v, bins=bins)
+    return {"counts": h.tolist(), "edges": edges.tolist(), "mean": float(v.mean()), "std": float(v.std())}
+
+
+def _srgb8(rgb: np.ndarray) -> List[int]:
+    from gsblender.perception.image_io import linear_to_srgb
+
+    return [int(round(c * 255)) for c in linear_to_srgb(np.clip(rgb, 0, 1))]
+
+
+def _roughness_estimate(g: GaussianObject, idx: np.ndarray, k: int = 8) -> Dict[str, Any]:
+    """Local albedo residual + SH view-dependent variance -> roughness in [0.05, 1]."""
+    pts = g.position[idx]
+    if len(idx) < k + 2:
+        return {"roughness": np.clip(g.roughness[idx], 0, 1), "method": "fallback"}
+    nn, nd = knn(pts, pts, min(k, len(pts) - 1))
+    alb = g.albedo[idx].astype(np.float64)
+    valid = nn >= 0
+    acc = np.zeros_like(alb)
+    cnt = np.zeros(len(idx))
+    rows = np.repeat(np.arange(len(idx)), valid.sum(1))
+    cols = nn[valid]
+    acc[rows] += alb[cols]
+    cnt[rows] += 1
+    mean = acc / np.maximum(cnt[:, None], 1)
+    resid = np.linalg.norm(alb - mean, axis=1)
+    scale = np.median(nd[valid]) if valid.any() else 1.0
+    rough = np.clip(0.15 + 0.85 * (resid / max(scale, 1e-6)), 0.05, 1.0)
+    if g.sh_rest.size:
+        vd = np.abs(g.sh_rest[idx]).reshape(len(idx), 3, -1).mean(axis=2).mean(axis=1)
+        rough = np.clip(0.7 * rough + 0.3 * np.clip(vd / max(float(np.median(vd)), 1e-6) * 0.6, 0, 1), 0.05, 1.0)
+    return {"roughness": rough.astype(np.float32), "method": "albedo_residual + sh_variance"}

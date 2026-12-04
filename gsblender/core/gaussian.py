@@ -1,0 +1,615 @@
+"""Unified Gaussian asset abstraction (3DGS and 2DGS).
+
+The plan asks for one interface regardless of representation::
+
+    class GaussianObject:  geometry / appearance / material / visibility / metadata
+    class GaussianGeometry: position / rotation / scale / opacity / normal
+    class GaussianMaterial: albedo / roughness / metallic
+
+:class:`GaussianObject` owns *raw* arrays exactly as stored in the PLY
+(log-scales, logit opacity, ``f_dc``/``f_rest`` SH coefficients) plus a small
+set of derived, semantic ones:
+
+- ``albedo``     — RGB reflectance, i.e. what the Gaussian looks like under an
+  ideal Lambertian white light estimate.  Initialised from SH DC and refreshed
+  by material reconstruction (ME-28).
+- ``roughness``  — physical roughness, initialised from multi-view albedo
+  residual statistics (``estimate``).
+- ``metallic``   — physical metallic, initialised with a chroma heuristic.
+- ``sh_*``       — view dependent appearance.
+
+A :class:`GaussianMaterial` view groups the physical fields so that editing code
+never touches raw tensors.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+
+from gsblender.core import ply_io
+from gsblender.core.mathutils import normalize, sigmoid
+from gsblender.core.results import GSBlenderError
+
+SH_C0 = 0.28209479177387814
+SH_BANDS = {0: 0, 1: 3, 2: 8, 3: 15}
+
+#: Attributes that may be written by editing APIs.
+SEMANTIC_FIELDS = (
+    "position", "rotation", "scale", "opacity",
+    "albedo", "roughness", "metallic", "normal",
+)
+
+
+def sh_degree_from_rest(n_rest: int) -> int:
+    if n_rest <= 0:
+        return 0
+    for deg, need in SH_BANDS.items():
+        if n_rest == need:
+            return deg
+    raise GSBlenderError(f"unsupported SH coefficient count: {n_rest}", code="bad_sh")
+
+
+def rgb_to_sh_dc(rgb: np.ndarray) -> np.ndarray:
+    return (np.asarray(rgb, dtype=np.float32) - 0.5) / SH_C0
+
+
+def sh_dc_to_rgb(dc: np.ndarray) -> np.ndarray:
+    return np.clip(SH_C0 * np.asarray(dc, dtype=np.float64) + 0.5, 0.0, 1.0)
+
+
+@dataclass
+class GaussianGeometry:
+    position: np.ndarray          # (N, 3) world space, metres
+    rotation: np.ndarray          # (N, 4) quaternion wxyz (3DGS convention)
+    scale: np.ndarray             # (N, 3) linear (exp of stored log-scale)
+    opacity: np.ndarray           # (N,) in [0, 1]
+    normal: Optional[np.ndarray]  # (N, 3) unit normals (estimated if not stored)
+
+
+@dataclass
+class GaussianMaterial:
+    albedo: np.ndarray            # (N, 3) linear RGB reflectance
+    roughness: np.ndarray         # (N,)
+    metallic: np.ndarray          # (N,)
+    specular: Optional[np.ndarray] = None  # dielectric F0 multiplier (N,)
+
+
+@dataclass
+class VisibilityStats:
+    visible_ratio: Optional[np.ndarray] = None   # per-gaussian visible frame ratio
+    views_total: int = 0
+    mean_coverage: float = 0.0
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class GaussianObject:
+    """A single Gaussian splatting asset (3DGS, 2DGS or hybrid)."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        representation: str = "3DGS",
+        position: np.ndarray,
+        rotation: np.ndarray,
+        scale: np.ndarray,
+        opacity: np.ndarray,
+        sh_dc: np.ndarray,
+        sh_rest: Optional[np.ndarray] = None,
+        normal: Optional[np.ndarray] = None,
+        albedo: Optional[np.ndarray] = None,
+        roughness: Optional[np.ndarray] = None,
+        metallic: Optional[np.ndarray] = None,
+        disk_normal: Optional[np.ndarray] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        source_path: Optional[str] = None,
+        extra_properties: Optional[Dict[str, np.ndarray]] = None,
+    ):
+        rep = representation.upper()
+        if rep not in ("3DGS", "2DGS"):
+            raise GSBlenderError(f"unknown representation {representation!r}", code="bad_representation")
+        self.name = name
+        self.representation = rep
+        self.position = np.ascontiguousarray(position, dtype=np.float32).reshape(-1, 3)
+        n = len(self.position)
+        self.rotation = np.ascontiguousarray(rotation, dtype=np.float32).reshape(n, 4)
+        self.scale = np.ascontiguousarray(scale, dtype=np.float32).reshape(n, 3)
+        self.opacity = np.ascontiguousarray(opacity, dtype=np.float32).reshape(n)
+        self.sh_dc = np.ascontiguousarray(sh_dc, dtype=np.float32).reshape(n, 3)
+        if sh_rest is not None and sh_rest.size:
+            self.sh_rest = np.ascontiguousarray(sh_rest, dtype=np.float32).reshape(n, -1)
+        else:
+            self.sh_rest = np.zeros((n, 0), dtype=np.float32)
+        self.sh_degree = sh_degree_from_rest(self.sh_rest.shape[1] // 3)
+        self.sh_bands = self.sh_degree
+        # normals (per-gaussian surface normal; for 3DGS the thinnest axis)
+        if normal is not None:
+            self.normal = np.ascontiguousarray(normal, dtype=np.float32).reshape(n, 3)
+            self.normal_estimated = False
+        else:
+            self.normal = None  # lazily estimated
+            self.normal_estimated = True
+        self.disk_normal = disk_normal if disk_normal is not None else None
+        # material
+        self._albedo = albedo
+        self._roughness = roughness
+        self._metallic = metallic
+        self.deleted = np.zeros(n, dtype=bool)
+        self.metadata: Dict[str, Any] = dict(metadata or {})
+        self.source_path = source_path
+        self.extra_properties = dict(extra_properties or {})
+        self.covariance_scale = np.ones(n, dtype=np.float64)
+        self.render_service = None  # set by the session (screen-space frame cache)
+
+    # ------------------------------------------------------------------ io
+    @classmethod
+    def from_ply(cls, path: str | Path, name: Optional[str] = None) -> "GaussianObject":
+        path = Path(path)
+        elems = ply_io.read_ply(path, elements=["vertex"])
+        if "vertex" not in elems:
+            raise GSBlenderError(f"{path} has no vertex element", code="bad_ply")
+        v = elems["vertex"].data
+        required = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+        missing = [r for r in required if r not in v]
+        if missing:
+            raise GSBlenderError(f"{path} is not a gaussian PLY, missing {missing}", code="bad_ply")
+        pos = np.stack([v["x"], v["y"], v["z"]], axis=1)
+        scale = np.exp(np.stack([v["scale_0"], v["scale_1"], v["scale_2"]], axis=1))
+        rot = np.stack([v["rot_0"], v["rot_1"], v["rot_2"], v["rot_3"]], axis=1)
+        opac = sigmoid(v["opacity"])
+        sh_dc = np.stack([v["f_dc_0"], v["f_dc_1"], v["f_dc_2"]], axis=1)
+        rest_keys = sorted([k for k in v if k.startswith("f_rest_")], key=lambda s: int(s.split("_")[-1]))
+        if rest_keys:
+            # 3DGS stores channel-major: [R..., G..., B...]
+            rest = np.stack([v[k] for k in rest_keys], axis=1)
+            per = rest.shape[1] // 3
+            rest = np.concatenate([rest[:, :per], rest[:, per:2 * per], rest[:, 2 * per:3 * per]], axis=1)
+        else:
+            rest = None
+        normal = None
+        if "nx" in v and "ny" in v and "nz" in v:
+            nrm = np.stack([v["nx"], v["ny"], v["nz"]], axis=1)
+            # Some reconstructions store unnormalised / degenerate normals.
+            lens = np.linalg.norm(nrm, axis=1)
+            valid = lens > 0.2
+            if valid.mean() > 0.9 and (lens[valid] < 1.5).all():
+                nrm[valid] /= lens[valid, None]
+                nrm[~valid] = 0.0
+                normal = nrm
+        scale_ratio = scale.max(axis=1) / np.maximum(scale.min(axis=1), 1e-12)
+        rep = "2DGS" if np.median(scale_ratio) > 20 else "3DGS"
+        extra = {k: arr for k, arr in v.items() if k not in required and not k.startswith(("f_rest_", "nx", "ny", "nz"))}
+        obj = cls(
+            name or path.stem,
+            representation=rep,
+            position=pos, rotation=rot, scale=scale, opacity=opac,
+            sh_dc=sh_dc, sh_rest=rest, normal=normal, source_path=str(path),
+            extra_properties=extra,
+        )
+        obj.metadata["ply_header_properties"] = [p for p, _ in elems["vertex"].properties]
+        obj.metadata["loaded_from"] = str(path)
+        obj.compute_covariance_scale()
+        return obj
+
+    def to_ply_columns(self) -> Dict[str, np.ndarray]:
+        cols: Dict[str, np.ndarray] = {
+            "x": self.position[:, 0], "y": self.position[:, 1], "z": self.position[:, 2],
+        }
+        if self.normal is not None:
+            cols.update({"nx": self.normal[:, 0], "ny": self.normal[:, 1], "nz": self.normal[:, 2]})
+        cols.update({"f_dc_0": self.sh_dc[:, 0], "f_dc_1": self.sh_dc[:, 1], "f_dc_2": self.sh_dc[:, 2]})
+        if self.sh_rest.size:
+            per = self.sh_rest.shape[1] // 3
+            for c in range(3):
+                for i in range(per):
+                    cols[f"f_rest_{c * per + i}"] = self.sh_rest[:, c * per + i]
+        safe_op = np.clip(self.opacity, 1e-6, 1 - 1e-6)
+        cols["opacity"] = np.log(safe_op / (1 - safe_op)).astype(np.float32)
+        ls = np.log(np.maximum(self.scale, 1e-12)).astype(np.float32)
+        cols.update({"scale_0": ls[:, 0], "scale_1": ls[:, 1], "scale_2": ls[:, 2]})
+        q = self.rotation / np.maximum(np.linalg.norm(self.rotation, axis=1, keepdims=True), 1e-12)
+        cols.update({"rot_0": q[:, 0], "rot_1": q[:, 1], "rot_2": q[:, 2], "rot_3": q[:, 3]})
+        return cols
+
+    def save(self, path: str | Path) -> Path:
+        path = Path(path)
+        if path.suffix == ".npz":
+            np.savez_compressed(
+                path, position=self.position, rotation=self.rotation, scale=self.scale,
+                opacity=self.opacity, sh_dc=self.sh_dc, sh_rest=self.sh_rest,
+                normal=self.normal if self.normal is not None else np.zeros((0, 3)),
+                albedo=self._albedo if self._albedo is not None else np.zeros((0, 3)),
+                roughness=self._roughness if self._roughness is not None else np.zeros(0),
+                metallic=self._metallic if self._metallic is not None else np.zeros(0),
+                deleted=self.deleted, representation=self.representation,
+                name=self.name, metadata=json.dumps(self.metadata),
+            )
+            return path
+        return ply_io.write_gaussian_ply(path, self)
+
+    @classmethod
+    def from_table(cls, table, name: str = "asset", *, representation: str = "3DGS") -> "GaussianObject":
+        """Build gaussians from a plain ``.npz`` table (``position`` + optional
+        ``color``/``albedo``, ``roughness``, ``metallic``, ``opacity``).
+
+        Exported reconstruction tables (see ``tools/blender/export_gaussians.py``)
+        have no scales / rotations: they get an isotropic radius from the point
+        spacing, which is enough for selection, material work and the rasterizer.
+        """
+        import json
+
+        pos = np.asarray(table["position"], dtype=np.float32)
+        n = len(pos)
+        color = None
+        for key in ("albedo", "color"):
+            if key in table:
+                color = np.asarray(table[key], dtype=np.float32)
+                break
+        if color is None:
+            color = np.full((n, 3), 0.5, dtype=np.float32)
+        extent = float(np.linalg.norm(pos.max(0) - pos.min(0))) if n else 1.0
+        radius = float(table["radius"]) if "radius" in table else max(extent / max(n ** (1.0 / 3.0), 1.0) * 0.6, 1e-4)
+        opacity = np.asarray(table["opacity"], np.float32) if "opacity" in table else np.full(n, 0.9, np.float32)
+        rot = np.zeros((n, 4), np.float32)
+        rot[:, 3] = 1.0
+        metadata = {}
+        if "metadata" in table:
+            try:
+                metadata = json.loads(str(table["metadata"]))
+            except Exception:
+                metadata = {}
+        metadata.setdefault("source", "table")
+        obj = cls(
+            name, representation=representation, position=pos, rotation=rot,
+            scale=np.full((n, 3), radius, np.float32), opacity=np.clip(opacity, 0.02, 0.999),
+            sh_dc=rgb_to_sh_dc(color), albedo=color,
+            roughness=np.asarray(table["roughness"], np.float32) if "roughness" in table else None,
+            metallic=np.asarray(table["metallic"], np.float32) if "metallic" in table else None,
+            metadata=metadata,
+        )
+        return obj
+
+    @classmethod
+    def load(cls, path: str | Path, name: Optional[str] = None) -> "GaussianObject":
+        path = Path(path)
+        if path.suffix == ".npz":
+            z = np.load(path, allow_pickle=False)
+            if "name" not in z.files:
+                # derived table (e.g. exported from a Blender reconstruction)
+                return cls.from_table(z, name=name or path.stem.replace("_gaussians", ""))
+            obj = cls(
+                str(z["name"]), representation=str(z["representation"]),
+                position=z["position"], rotation=z["rotation"], scale=z["scale"],
+                opacity=z["opacity"], sh_dc=z["sh_dc"],
+                sh_rest=z["sh_rest"] if z["sh_rest"].size else None,
+                normal=z["normal"] if z["normal"].size else None,
+                albedo=z["albedo"] if z["albedo"].size else None,
+                roughness=z["roughness"] if z["roughness"].size else None,
+                metallic=z["metallic"] if z["metallic"].size else None,
+            )
+            obj.deleted = z["deleted"]
+            obj.metadata = json.loads(str(z["metadata"]))
+            obj.compute_covariance_scale()
+            return obj
+        return cls.from_ply(path)
+
+    # ------------------------------------------------------------ material
+    @property
+    def albedo(self) -> np.ndarray:
+        if self._albedo is None:
+            self._albedo = sh_dc_to_rgb(self.sh_dc).astype(np.float32)
+            self.metadata.setdefault("albedo_source", "initial_sh_dc")
+        return self._albedo
+
+    @albedo.setter
+    def albedo(self, v):
+        self._albedo = np.asarray(v, dtype=np.float32)
+
+    def _heuristic_metallic(self) -> np.ndarray:
+        """Chroma / brightness heuristic: achromatic + bright + low variance -> metal."""
+        a = self.albedo
+        mx = a.max(axis=1)
+        mn = a.min(axis=1)
+        chroma = (mx - mn) / np.maximum(mx, 1e-6)
+        m = np.clip((0.35 - chroma) / 0.25, 0, 1) * np.clip((mx - 0.35) / 0.3, 0, 1)
+        return (0.15 + 0.55 * m).astype(np.float32)
+
+    @property
+    def metallic(self) -> np.ndarray:
+        if self._metallic is None:
+            self._metallic = self._heuristic_metallic()
+            self.metadata.setdefault("metallic_source", "chroma_heuristic")
+        return self._metallic
+
+    @metallic.setter
+    def metallic(self, v):
+        self._metallic = np.asarray(v, dtype=np.float32)
+
+    @property
+    def roughness(self) -> np.ndarray:
+        if self._roughness is None:
+            self._roughness = self._heuristic_roughness()
+            self.metadata.setdefault("roughness_source", "local_albedo_variance_heuristic")
+        return self._roughness
+
+    @roughness.setter
+    def roughness(self, v):
+        self._roughness = np.asarray(v, dtype=np.float32)
+
+    def _heuristic_roughness(self) -> np.ndarray:
+        """High local colour variance -> rough; smooth surfaces -> low roughness."""
+        a = self.albedo
+        if len(a) < 2:
+            return np.full(len(a), 0.5, dtype=np.float32)
+        step = max(1, len(a) // 200000)
+        idx = np.arange(0, len(a), step)
+        pos = self.position[idx]
+        # pick a coarse grid for a cheap neighbourhood variance
+        cell = np.floor((pos - pos.min(0)) / max(1e-6, float((pos.max(0) - pos.min(0)).max()) / 64)).astype(np.int64)
+        key = cell[:, 0] * 1000000 + cell[:, 1] * 1000 + cell[:, 2]
+        _, inv, counts = np.unique(key, return_inverse=True, return_counts=True)
+        mean = np.zeros((counts.shape[0], 3))
+        np.add.at(mean, inv, a[idx])
+        mean /= counts[:, None]
+        var = np.zeros(counts.shape[0])
+        np.add.at(var, inv, np.sum((a[idx] - mean[inv]) ** 2, axis=1))
+        var /= np.maximum(counts, 1)
+        rough = 0.15 + 0.75 * np.clip(np.sqrt(var) / 0.25, 0, 1)
+        out = np.empty(len(a), dtype=np.float32)
+        out[idx] = rough[inv]
+        if step > 1:
+            out[:] = np.interp(np.arange(len(a)), idx, rough[inv])
+        return out.astype(np.float32)
+
+    @property
+    def material(self) -> GaussianMaterial:
+        return GaussianMaterial(albedo=self.albedo, roughness=self.roughness, metallic=self.metallic)
+
+    @property
+    def geometry(self) -> GaussianGeometry:
+        return GaussianGeometry(
+            position=self.position, rotation=self.rotation, scale=self.scale,
+            opacity=self.opacity, normal=self.normal,
+        )
+
+    # ------------------------------------------------------------ geometry
+    @property
+    def count(self) -> int:
+        return len(self.position)
+
+    @property
+    def active_mask(self) -> np.ndarray:
+        return ~self.deleted
+
+    def ensure_normal(self) -> np.ndarray:
+        if self.normal is None:
+            self.normal = self.estimate_normal()
+            self.normal_estimated = True
+        return self.normal
+
+    def rotation_matrices(self) -> np.ndarray:
+        base = rodrigues_to_mat_batch(self.rotation)
+        return base
+
+    def estimate_normal(self) -> np.ndarray:
+        """Per-gaussian normal = normalised thinnest axis of the gaussian."""
+        Rs = rodrigues_to_mat_batch(self.rotation)
+        thinnest = np.argmin(self.scale, axis=1)  # (N,)
+        # columns of R are the local axes
+        n = Rs[np.arange(len(Rs)), :, thinnest]
+        return normalize(n).astype(np.float32)
+
+    def compute_covariance_scale(self) -> None:
+        """Per-gaussian global scale factor (median linear scale), used for distance culling."""
+        self.covariance_scale = np.median(self.scale, axis=1).astype(np.float64)
+
+    def compute_covariance(self) -> np.ndarray:
+        """Full 3D covariance matrices (N, 3, 3)."""
+        Rs = rodrigues_to_mat_batch(self.rotation)
+        S = self.scale.astype(np.float64)
+        M = Rs * S[:, None, :]
+        return M @ np.transpose(M, (0, 2, 1))
+
+    def covariance_cached(self) -> np.ndarray:
+        """Full covariance matrices, memoised until the geometry changes."""
+        key = (self.rotation.shape, float(self.rotation.sum()), self.position.shape,
+               float(self.scale.sum()), float(self.rotation.std()), float(self.scale.std()))
+        cache = getattr(self, "_cov_cache", None)
+        if cache is None:
+            cache = {"key": key, "value": None}
+            self._cov_cache = cache
+        if cache["value"] is None or cache["key"] != key:
+            cache["value"] = self.compute_covariance()
+            cache["key"] = key
+        return cache["value"]
+
+    def bounds(self) -> np.ndarray:
+        """Axis-aligned bbox taking gaussian extent into account -> (2, 3)."""
+        ext = self.scale.max(axis=1)
+        lo = (self.position - ext[:, None]).min(0)
+        hi = (self.position + ext[:, None]).max(0)
+        return np.stack([lo, hi]).astype(np.float64)
+
+    def center(self) -> np.ndarray:
+        lo, hi = self.bounds()
+        return (lo + hi) * 0.5
+
+    def radius(self) -> float:
+        lo, hi = self.bounds()
+        return float(np.linalg.norm(hi - lo)) * 0.5
+
+    # ------------------------------------------------------------- editing
+    def apply_transform(self, matrix4: np.ndarray, indices: Optional[np.ndarray] = None) -> None:
+        """Apply a 4x4 rigid-ish transform to positions and (optionally) rotate gaussians."""
+        from gsblender.core.mathutils import normalize as _n
+        M = np.asarray(matrix4, dtype=np.float64)
+        idx = np.arange(self.count) if indices is None else np.asarray(indices)
+        R = M[:3, :3]
+        t = M[:3, 3]
+        self.position[idx] = (self.position[idx].astype(np.float64) @ R.T + t).astype(np.float32)
+        # rotate normals / quaternions
+        Rs = rodrigues_to_mat_batch(self.rotation[idx])
+        det = float(np.linalg.det(R))
+        if abs(det) > 1e-9:
+            Rn = mat_to_quat_batch(R @ Rs)
+            self.rotation[idx] = Rn.astype(np.float32)
+        if self.normal is not None:
+            self.normal[idx] = _n(self.normal[idx].astype(np.float64) @ R.T).astype(np.float32)
+        s = float(np.cbrt(abs(det))) if abs(det) > 1e-9 else 1.0
+        if abs(det - 1.0) > 1e-6 and abs(det) > 1e-9:
+            self.scale[idx] = (self.scale[idx] * s).astype(np.float32)
+
+    def delete(self, indices) -> int:
+        idx = np.asarray(indices)
+        self.deleted[idx] = True
+        self.metadata["deleted_total"] = int(self.deleted.sum())
+        return int(idx.size)
+
+    def compact(self) -> None:
+        """Drop deleted gaussians in place (renumbers ids)."""
+        keep = ~self.deleted
+        if keep.all():
+            return
+        self.position = self.position[keep]
+        self.rotation = self.rotation[keep]
+        self.scale = self.scale[keep]
+        self.opacity = self.opacity[keep]
+        self.sh_dc = self.sh_dc[keep]
+        if self.sh_rest.size:
+            self.sh_rest = self.sh_rest[keep]
+        if self._albedo is not None:
+            self._albedo = self._albedo[keep]
+        if self._roughness is not None:
+            self._roughness = self._roughness[keep]
+        if self._metallic is not None:
+            self._metallic = self._metallic[keep]
+        if self.normal is not None:
+            self.normal = self.normal[keep]
+        if self.disk_normal is not None:
+            self.disk_normal = self.disk_normal[keep]
+        self.deleted = np.zeros(self.count, dtype=bool)
+        self.compute_covariance_scale()
+
+    def subset(self, indices, name: Optional[str] = None) -> "GaussianObject":
+        idx = np.asarray(indices)
+        return GaussianObject(
+            name or f"{self.name}_subset", representation=self.representation,
+            position=self.position[idx], rotation=self.rotation[idx], scale=self.scale[idx],
+            opacity=self.opacity[idx], sh_dc=self.sh_dc[idx],
+            sh_rest=self.sh_rest[idx] if self.sh_rest.size else None,
+            normal=self.normal[idx] if self.normal is not None else None,
+            albedo=self._albedo[idx] if self._albedo is not None else None,
+            roughness=self._roughness[idx] if self._roughness is not None else None,
+            metallic=self._metallic[idx] if self._metallic is not None else None,
+            metadata={"subset_of": self.name},
+        )
+
+    def copy(self) -> "GaussianObject":
+        return GaussianObject(
+            self.name, representation=self.representation,
+            position=self.position.copy(), rotation=self.rotation.copy(), scale=self.scale.copy(),
+            opacity=self.opacity.copy(), sh_dc=self.sh_dc.copy(),
+            sh_rest=self.sh_rest.copy() if self.sh_rest.size else None,
+            normal=self.normal.copy() if self.normal is not None else None,
+            albedo=self._albedo.copy() if self._albedo is not None else None,
+            roughness=self._roughness.copy() if self._roughness is not None else None,
+            metallic=self._metallic.copy() if self._metallic is not None else None,
+            metadata=dict(self.metadata), source_path=self.source_path,
+        )
+
+    # ------------------------------------------------------------ summary
+    def attribute_names(self) -> List[str]:
+        names = ["position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "sh"]
+        if self.disk_normal is not None or self.representation == "2DGS":
+            names.append("disk_normal")
+        return names
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "object": self.name,
+            "representation": self.representation,
+            "gaussian_count": int(self.count),
+            "active_count": int(self.active_mask.sum()),
+            "sh_degree": int(self.sh_degree),
+            "attributes": self.attribute_names(),
+            "material_status": self.metadata.get("material_status", "partially_reconstructed"),
+            "bounds": self.bounds(),
+            "center": self.center(),
+            "radius": self.radius(),
+            "metadata": self.metadata,
+        }
+
+
+def rodrigues_to_mat_batch(q: np.ndarray) -> np.ndarray:
+    q = np.asarray(q, dtype=np.float64)
+    q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+    x, y, z, w = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    R = np.empty((len(q), 3, 3))
+    R[:, 0, 0] = 1 - 2 * (y * y + z * z)
+    R[:, 0, 1] = 2 * (x * y - z * w)
+    R[:, 0, 2] = 2 * (x * z + y * w)
+    R[:, 1, 0] = 2 * (x * y + z * w)
+    R[:, 1, 1] = 1 - 2 * (x * x + z * z)
+    R[:, 1, 2] = 2 * (y * z - x * w)
+    R[:, 2, 0] = 2 * (x * z - y * w)
+    R[:, 2, 1] = 2 * (y * z + x * w)
+    R[:, 2, 2] = 1 - 2 * (x * x + y * y)
+    return R
+
+
+def mat_to_quat_batch(R: np.ndarray) -> np.ndarray:
+    """Matrix (N,3,3) -> quaternion (N,4) in wxyz order (Shepperd's method)."""
+    R = np.asarray(R, dtype=np.float64)
+    n = len(R)
+    q = np.zeros((n, 4))
+    m00, m01, m02 = R[:, 0, 0], R[:, 0, 1], R[:, 0, 2]
+    m10, m11, m12 = R[:, 1, 0], R[:, 1, 1], R[:, 1, 2]
+    m20, m21, m22 = R[:, 2, 0], R[:, 2, 1], R[:, 2, 2]
+    tr = m00 + m11 + m22
+    cond0 = tr > 0
+    s = np.sqrt(np.maximum(tr[cond0] + 1.0, 1e-12)) * 2
+    q[cond0, 3] = 0.25 * s
+    q[cond0, 0] = (m21[cond0] - m12[cond0]) / s
+    q[cond0, 1] = (m02[cond0] - m20[cond0]) / s
+    q[cond0, 2] = (m10[cond0] - m01[cond0]) / s
+    c1 = ~cond0 & (m00 > m11) & (m00 > m22)
+    s = np.sqrt(np.maximum(1.0 + m00[c1] - m11[c1] - m22[c1], 1e-12)) * 2
+    q[c1, 3] = (m21[c1] - m12[c1]) / s
+    q[c1, 0] = 0.25 * s
+    q[c1, 1] = (m01[c1] + m10[c1]) / s
+    q[c1, 2] = (m02[c1] + m20[c1]) / s
+    c2 = ~cond0 & ~c1 & (m11 > m22)
+    s = np.sqrt(np.maximum(1.0 + m11[c2] - m00[c2] - m22[c2], 1e-12)) * 2
+    q[c2, 3] = (m02[c2] - m20[c2]) / s
+    q[c2, 0] = (m01[c2] + m10[c2]) / s
+    q[c2, 1] = 0.25 * s
+    q[c2, 2] = (m12[c2] + m21[c2]) / s
+    c3 = ~cond0 & ~c1 & ~c2
+    s = np.sqrt(np.maximum(1.0 + m22[c3] - m00[c3] - m11[c3], 1e-12)) * 2
+    q[c3, 3] = (m10[c3] - m01[c3]) / s
+    q[c3, 0] = (m02[c3] + m20[c3]) / s
+    q[c3, 1] = (m12[c3] + m21[c3]) / s
+    q[c3, 2] = 0.25 * s
+    q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+    return q
+
+
+def gaussian_from_sh(
+    name: str,
+    position: np.ndarray,
+    sh_dc: np.ndarray,
+    scale: np.ndarray,
+    rotation: np.ndarray,
+    opacity: np.ndarray,
+    sh_rest: Optional[np.ndarray] = None,
+    representation: str = "3DGS",
+) -> GaussianObject:
+    return GaussianObject(
+        name, representation=representation, position=position, rotation=rotation,
+        scale=scale, opacity=opacity, sh_dc=sh_dc, sh_rest=sh_rest,
+    )
