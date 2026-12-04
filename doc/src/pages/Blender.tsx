@@ -1,21 +1,9 @@
 import { Code } from '../components/Code'
 import { H2, H3, Note, Table, Figure } from '../components/doc'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { useI18n } from '../i18n'
 
-export function BlenderPage({ onHeadings }: PageProps) {
+export function BlenderPage() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'bridge', text: t('What the bridge adds') },
-      { id: 'parity', text: t('Parity: same pose, two renderers') },
-      { id: 'write-back', text: t('Write-back semantics') },
-      { id: 'known-limits', text: t('Known limits') },
-      { id: 'running', text: t('Running inside Blender') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

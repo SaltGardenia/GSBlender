@@ -1,23 +1,9 @@
 import { Code } from '../components/Code'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { to } from '../lib/router'
 import { useI18n } from '../i18n'
 
-export function Quickstart({ onHeadings }: PageProps) {
+export function Quickstart() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'install', text: t('Install') },
-      { id: 'load', text: t('Load and look') },
-      { id: 'observe', text: t('Observe like an agent') },
-      { id: 'edit', text: t('Select, name, edit') },
-      { id: 'check', text: t('Check, undo, report') },
-      { id: 'transports', text: t('The other three transports') },
-      { id: 'next', text: t('Where to go next') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

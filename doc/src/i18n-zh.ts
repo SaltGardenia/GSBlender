@@ -14,8 +14,8 @@ export const zh: Record<string, string> = {
   ') and': '）以及',
   '.': '。',
   'Filter tools': '筛选工具',
-  'Every public tool, with required arguments inline and the full parameter list on expand. Deep-link any tool with':
-    '全部公开工具：行内给出必填参数，展开可见完整参数表。任何工具都可用',
+  'Every public tool with its description, signature and full parameter list. Deep-link any tool with':
+    '全部公开工具，逐一给出说明、调用签名和完整参数表。任何工具都可用',
   'Read the evaluation chapter for which tool returns which family, and what it refuses to claim without GT.':
     '阅读评价章节，了解哪个工具返回哪一类指标，以及没有真值时它拒绝声称什么。',
   'The package exposes a console script (': '安装后会提供命令行入口（',
@@ -116,6 +116,7 @@ export const zh: Record<string, string> = {
     '使用方声明自己的需求（表示形式、SH 阶数、法线约定），validate_asset_compatibility 会依据 spec 回答，而不是靠猜测。',
 // ---------------------------------------------------------------- chrome --
   'Search tools and pages': '搜索工具与页面',
+  Search: '搜索',
   'Search ({mod} K)': '搜索（{mod} K）',
   'Search tools, modules and concepts…': '搜索工具、模块与概念…',
   'Search documentation': '搜索文档',
@@ -127,7 +128,11 @@ export const zh: Record<string, string> = {
   '↵ open': '↵ 打开',
   'esc close': 'esc 关闭',
   'Open navigation': '打开导航',
+  'Toggle navigation': '显示/隐藏导航',
+  'Switch to {language}': '切换到{language}',
   'Close navigation': '关闭导航',
+  'Collapse navigation': '收起导航',
+  'You are here: {page}': '当前位置：{page}',
   'Repository on GitHub': 'GitHub 仓库',
   Theme: '外观',
   Light: '浅色',
@@ -311,8 +316,8 @@ export const zh: Record<string, string> = {
   // perception chapter
   'Cameras are first-class: get_camera_info() returns intrinsics and extrinsics, and the same pose drives the rasteriser, the physical renderer and the Cycles bridge. View generation covers rings, turntables with elevation, sphere sampling and adaptive sampling of what is still unobserved.':
     '相机是一等公民：get_camera_info() 返回内参与外参，同一机位同时驱动光栅化器、物理渲染器与 Cycles 桥接层。视角生成覆盖环拍、带俯仰的转台、球面采样，以及对仍未观察区域的补采。',
-  'Left: SH colour from the rasteriser. Right: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.':
-    '左：光栅化器算出的 SH 颜色。右：整数 Gaussian-ID 图——每个像素都标出所属高斯，这正是屏幕选择能够精确的原因。',
+  'Right: SH colour from the rasteriser. Left: the integer Gaussian-ID map — every pixel names the gaussian that owns it, which is what makes screen selections exact.':
+    '右：光栅化器算出的 SH 颜色。左：整数 Gaussian-ID 图——每个像素都标出所属高斯，这正是屏幕选择能够精确的原因。',
 
   // selection chapter
   'Rule-based selection (position, bounds, normal, opacity, scale, visibility) and visual selection (polygon, brush, mask, region id) share one mask; regions are the durable form. Two label spaces are kept apart on purpose: component regions (parts) and material regions (surface zones) — a part can hold several material zones and a material can span parts.':
@@ -321,8 +326,8 @@ export const zh: Record<string, string> = {
   // material chapter
   'Material is read, constrained, smoothed, estimated and reconstructed. Set it on one gaussian, a set, or a region; smoothing weights distance by normal agreement and region label so a handle is never averaged into the shell behind it.':
     '材质可以被读取、约束、平滑、估计与重建。可以在单个高斯、一组高斯或一个区域上设置；平滑会按法线一致性与区域标签加权，所以把手永远不会被平均进它背后的壶身。',
-  'Albedo, roughness and metallic for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.':
-    '同一机位下的 albedo、粗糙度与金属度。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。',
+  'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel. Metallic is stored as a scalar and reads as a dark surface on purpose: its value is the outline, not the colour.':
+    '同一机位下的金属度、粗糙度与 albedo（从右到左）。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。金属度是标量，画面偏暗是刻意的：它的数值靠轮廓体现，而不是颜色。',
 
   // geometry chapter
   'Geometry editing stays local: move/rotate/scale, region transforms, deletion, duplication and repair. For 2DGS the disk normal and tangent frame are explicit, and normal estimates can be refitted and repaired.':
@@ -334,8 +339,8 @@ export const zh: Record<string, string> = {
   // rendering chapter
   'The physical path is an adapter, not a shader graph: a Metallic-GGX BRDF plus environment lighting produces direct / indirect / diffuse / specular components, and the result is what the relighting metrics run on.':
     '物理路径是一个适配器，而不是着色器节点图：Metallic-GGX BRDF 加上环境光照，产出直接 / 间接 / 漫反射 / 镜面分量，重光照指标正是基于它计算。',
-  'One pose, four renders: studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.':
-    '同一机位，四张渲染：棚拍（完整）、仅镜面分量、室外、室内。几何相同、光照不同——所以重光照结果单独报告。',
+  'One pose, four renders (right to left): studio (full), specular component only, outdoor, indoor. Same geometry, different light — which is why relighting results are reported separately.':
+    '同一机位，四张渲染（从右到左）：棚拍（完整）、仅镜面分量、室外、室内。几何相同、光照不同——所以重光照结果单独报告。',
 
   // evaluation chapter
   'Three metric families, never mixed: appearance (fit to a reference image), material accuracy (needs material GT), and physical consistency (cross-view and relighting behaviour). diagnose_scene() turns them into issues with severity and suggested actions.':
@@ -599,6 +604,62 @@ export const zh: Record<string, string> = {
   '— sessions, the two render paths and the return protocol.': '——会话、两条渲染路径与返回协议。',
   '— smoothing that respects seams, reconstructions and confidence.': '——尊重接缝、重建与置信度的平滑。',
   '— Cycles renders that match the raster poses.': '——与光栅机位一致的 Cycles 渲染。',
+  'A region across an edit, a deletion and a compaction: the row order changes, the ids do not (3000 of 3000 kept).':
+    '同一区域经历材质编辑、删除与压缩：行号完全变了，稳定 id 没有变（3000/3000 全部保留）。',
+  'Close-up: the 6 nearest gaussians in space include 6 across the gap (red); the 6 surface neighbours (green) stay on the same sheet, and the geodesic distance confirms it.':
+    '近景：空间上最近的 6 个高斯都跨过了间隙（红色）；表面邻居（绿色）留在同一张面上，测地距离也印证了这一点。',
+  'Changing metallic and roughness on one band: the two changed panels and the pixels that moved, with nothing else touched.':
+    '只改一条带上的金属度与粗糙度：上方是改动前后，下方是真正发生变化的像素，其余位置没有被碰到。',
+  'The declared scope in blue; after the edit only that scope changed, while a whole-asset edit was refused by the size cap.':
+    '蓝色是声明的操作范围；编辑后只有这个范围变了，整资产范围的改动被影响占比上限拒绝。',
+  'One view observes about a fifth of the surface; the suggested next view raises it to 22% at a lower uncertainty.':
+    '一次视角只观察到约五分之一的表面；推荐的下一视角把它提升到 22%，同时降低了不确定性。',
+  'The same asset, grounded by a 3D point (surface-grown patch), a pixel and a 2D box on the camera.':
+    '同一资产分别用三维点（沿表面生长的邻域）、像素与相机上的二维包围盒定位。',
+  'Four BRDF states of one surface: the highlight moves with the light, widens with roughness and shrinks on a dielectric. Each difference is what the diagnosis measures.':
+    '同一表面的四种 BRDF 状态：高光随光源移动、随粗糙度变宽、在电介质上变小——这些差异正是诊断所测量的内容。',
+  'The imported reconstruction, the same asset after an edit, and the asset after export to PLY and re-import.':
+    '导入的重建资产、编辑后的同一资产，以及导出为 PLY 再重新导入后的资产。',
+  'What it can do, shown on a real asset':
+    '它能做什么：直接在真实资产上展示',
+  'Not a feature list: each picture is the output of the tools on a reconstruction from data/, before and after an edit where that is the point.':
+    '这不是功能列表：每张图都是工具在 data/ 中真实重建资产上的输出，凡是以“改动”为重点的都给出了前后对比。',
+  'Select by what you say, point at or frame':
+    '用一句话、一个点或一个框选中它想选的部位',
+  'Text, a 3D point, a pixel or a 2D box all resolve to the same region, so an agent never has to hand-pick indices.':
+    '文本、三维点、像素或相机上的二维框，最终都落到同一个区域，Agent 不需要手工挑索引。',
+  'Edit material, then see exactly what changed':
+    '改材质，然后精确看到改了什么',
+  'Albedo, roughness and metallic on one band; the diff shows which pixels moved and that nothing outside the region did.':
+    '在一条带上改 albedo、粗糙度与金属度；差异图给出哪些像素发生变化，并证明区域之外没有被碰到。',
+  'Render a physically based material response':
+    '渲染物理正确的材质响应',
+  'Metallic-GGX BRDF with environment lighting: the highlight follows the light, widens with roughness and shrinks on a dielectric.':
+    '带环境光的 Metallic-GGX BRDF：高光随光源移动、随粗糙度变宽、在电介质上变小。',
+  'Constrain an edit to a declared scope':
+    '把编辑约束在声明的范围内',
+  'Protected regions, parameter ranges and a size cap: a whole-asset edit is refused, the scoped one is applied and verified.':
+    '保护区域、参数范围与影响上限：整资产的改动被拒绝，范围内的一次被应用并复查。',
+  'Keep regions through edits, deletions and compaction':
+    '编辑、删除与压缩之后，区域依然指向同一块表面',
+  'Row order changes on every structural edit; stable ids do not, so a named handle still names the same surface afterwards.':
+    '每次结构性编辑都会改变行号，稳定 id 不会；所以叫“把手”的区域事后仍然指向同一块表面。',
+  'Know which surface is which, not just what is near':
+    '知道哪块是哪块表面，而不只是谁离得近',
+  'Surface adjacency, components, paths and geodesic distance; neighbours across a gap are rejected instead of bridged.':
+    '表面邻接、连通分量、路径与测地距离；跨过间隙的邻居会被拒绝，而不是被桥接。',
+  'Decide where to look next':
+    '自己决定下一步该看哪里',
+  'Uncertainty per gaussian and a suggested next view: one view observes ~19% of the surface, a second raises it to ~26%.':
+    '逐高斯的不确定性与建议的下一视角：一次视角只观察到约 19% 的表面，第二次提升到约 26%。',
+  'Move the asset between tools without losing it':
+    '换工具时资产不丢信息',
+  'PLY, SPLAT and NPZ with a versioned spec; export, re-import and the edit — material and regions — survive the round trip.':
+    'PLY、SPLAT、NPZ 以及版本化的 spec；导出再导入后，材质与区域的改动都还在。',
+  'The same asset selected four ways: by point, by pixel, by a 2D box, and as loaded':
+    '同一个资产用四种方式定位：三维点、像素、相机上的二维框，以及资产本身',
+  'One reconstruction, four ways to address it: a point on the surface, a pixel, a 2D box on the camera, and the asset itself.':
+    '同一份重建，四种指出位置的方式：表面上的一个点、一个像素、相机上的一个二维框，以及资产本身。',
 }
 
 /**

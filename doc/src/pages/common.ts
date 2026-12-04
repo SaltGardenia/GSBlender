@@ -1,10 +1,6 @@
 import type { LayerMeta, ToolDoc } from '../types'
 import { LAYERS } from '../lib/catalog'
 
-export interface CommonProps {
-  onHeadings: (h: { id: string; text: string; depth: 2 | 3 }[]) => void
-}
-
 /** Compact, copy-pasteable call form: required arguments first, then an ellipsis. */
 export function callSignature(tool: ToolDoc): string {
   const required = tool.params.filter((p) => p.required)

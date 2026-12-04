@@ -25,11 +25,14 @@ walk(join(root, 'src'))
 
 const used = new Set()
 const callRe = /\bt\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g
+// figure captions are source strings too: `caption: '...'` fields
+const fieldRe = /\b(?:caption|alt)\s*:\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g
 for (const file of files) {
   if (file.endsWith('i18n-zh.ts') || file.endsWith('tools-cn.ts') || file.endsWith('i18n.tsx')) continue
   const src = readFileSync(file, 'utf8')
   let m
   while ((m = callRe.exec(src))) used.add(m[2].replace(/\\'/g, "'"))
+  while ((m = fieldRe.exec(src))) used.add(m[2].replace(/\\'/g, "'"))
 }
 
 const translated = new Set()

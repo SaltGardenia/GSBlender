@@ -23,10 +23,33 @@ const Auto = () => (
     <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none" opacity="0.35" />
   </svg>
 )
-const Globe = () => (
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
-    <circle cx="12" cy="12" r="8.5" />
-    <path d="M3.5 12h17M12 3.5c2.4 2.4 2.4 14.6 0 17M12 3.5c-2.4 2.4-2.4 14.6 0 17" />
+/**
+ * One drawing, 24×24: a globe with the script in use sealed on its lower
+ * corner — 文 for Chinese, a serif A for English. Globe and seal are in the
+ * same box, so the seal can never drift out of the button.
+ */
+const LangGlyph = ({ lang }: { lang: 'en' | 'zh' }) => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <g className="lang-btn__globe" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <circle cx="8.75" cy="8.75" r="7.25" />
+      <path d="M1.5 8.75h14.5" />
+      <path d="M8.75 1.5c2.1 2.1 2.1 12.4 0 14.5M8.75 1.5c-2.1 2.1-2.1 12.4 0 14.5" />
+    </g>
+    {/* the ring is the capsule's own colour: it lifts the seal off the lines */}
+    <circle className="lang-btn__badge" cx="17.4" cy="17.4" r="6.3" />
+    {lang === 'zh' ? (
+      <g className="lang-btn__mark" strokeWidth="1.2" strokeLinecap="round">
+        <path d="M17.4 13.9v1.3" />
+        <path d="M14.4 15.4h6" />
+        <path d="M18.9 16.6c-.4 1.8-1.7 3.2-3.3 3.9" />
+        <path d="M15.9 16.6c.5 1.8 1.7 3.1 3.2 3.9" />
+      </g>
+    ) : (
+      <g className="lang-btn__mark" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14.8 20.3 17.4 14.1l2.6 6.2" />
+        <path d="M15.8 18.3h3.2" />
+      </g>
+    )}
   </svg>
 )
 
@@ -48,11 +71,14 @@ function Menu({
   trigger,
   options,
   onChoose,
+  placement = 'down',
 }: {
   label: string
   trigger: React.ReactNode
   options: Option[]
   onChoose: (id: string) => void
+  /** 'up' opens above the trigger: the rail's footer sits at the window edge */
+  placement?: 'down' | 'up'
 }) {
   const reduced = useReducedMotionQuery()
   const [open, setOpen] = useState(false)
@@ -93,6 +119,7 @@ function Menu({
           <motion.ul
             id={menuId}
             className="menu__panel"
+            data-placement={placement}
             role="menu"
             aria-label={label}
             initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
@@ -130,12 +157,13 @@ function Menu({
 /* --------------------------------------------------------------- toggles -- */
 
 /** Light / dark / follow the system; the trigger shows the active mode. */
-export function ThemeToggle() {
+export function ThemeToggle({ placement }: { placement?: 'down' | 'up' }) {
   const { choice, setChoice } = useTheme()
   const { t } = useI18n()
   return (
     <Menu
-      label={t('Theme')}
+      placement={placement}
+      label={t('Appearance')}
       trigger={choice === 'system' ? <Auto /> : choice === 'light' ? <Sun /> : <Moon />}
       options={[
         { id: 'system', label: t('Match system'), icon: <Auto />, current: choice === 'system' },
@@ -148,25 +176,22 @@ export function ThemeToggle() {
 }
 
 /**
- * English / 中文. The trigger names the language in use ("EN" / "中") so the
- * button reflects the current state, matching the appearance trigger.
+ * English / 中文 as one press: the seal names the script in use, and the
+ * button swaps to the other one. No menu, no word in the bar.
  */
 export function LangToggle() {
   const { lang, setLang, t } = useI18n()
+  const next = lang === 'zh' ? 'en' : 'zh'
+  const label = t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })
   return (
-    <Menu
-      label={t('Language')}
-      trigger={
-        <span className="menu__lang">
-          <Globe />
-          <b lang={lang === 'zh' ? 'zh-CN' : 'en'}>{lang === 'zh' ? '中' : 'EN'}</b>
-        </span>
-      }
-      options={[
-        { id: 'en', label: t('English'), current: lang === 'en' },
-        { id: 'zh', label: '中文', current: lang === 'zh' },
-      ]}
-      onChoose={(id) => setLang(id as 'en' | 'zh')}
-    />
+    <button
+      type="button"
+      className="icon-btn lang-btn"
+      aria-label={label}
+      title={label}
+      onClick={() => setLang(next)}
+    >
+      <LangGlyph lang={lang} />
+    </button>
   )
 }

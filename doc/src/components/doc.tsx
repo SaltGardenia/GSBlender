@@ -167,15 +167,13 @@ export function Figure({ src, alt, caption }: { src: string; alt: string; captio
 
 /* ------------------------------------------------------------------- tools -- */
 
-/** One tool row; expands in place and is deep-linkable through `#tool_name`. */
-export function ToolRow({ tool, defaultOpen = false }: { tool: ToolDoc; defaultOpen?: boolean }) {
+/** One tool card: always open, deep-linkable through `#tool_name`. */
+export function ToolRow({ tool }: { tool: ToolDoc }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(defaultOpen)
 
   useEffect(() => {
     const check = () => {
       if (location.hash === `#${tool.name}`) {
-        setOpen(true)
         const el = document.getElementById(tool.name)
         el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         el?.classList.add('flash')
@@ -194,19 +192,11 @@ export function ToolRow({ tool, defaultOpen = false }: { tool: ToolDoc; defaultO
 
   return (
     <div className="tool" id={tool.name} data-hue={layerMeta(tool.layer).hue}>
-      <button
-        className="tool__head"
-        aria-expanded={open}
-        aria-controls={`${tool.name}-panel`}
-        onClick={() => setOpen((v) => !v)}
-      >
+      <div className="tool__head" role="presentation">
         <span className="tool__id">{tool.id}</span>
         <span className="tool__name">{tool.name}</span>
-        <span className="tool__chev" aria-hidden>
-          {open ? '−' : '+'}
-        </span>
-      </button>
-      <div className="tool__fold" id={`${tool.name}-panel`} data-open={open}>
+      </div>
+      <div className="tool__fold" id={`${tool.name}-panel`}>
         <div className="tool__body">
           <p className="tool__desc">{t(tool.description)}</p>
           <pre className="tool__sig">{callSignature(tool)}</pre>
