@@ -39,6 +39,8 @@ class MaterialEngine:
     # ------------------------------------------------------------ plumbing
     def _resolve(self, object_id: Optional[str], region_id: Optional[str], indices) -> Tuple[GaussianObject, np.ndarray]:
         g = self.session.get(object_id)
+        # what this edit targets, for the safety layer in ``_edit``
+        self._last_target = {"region_id": region_id, "object_id": g.name}
         if region_id is not None:
             rs = self.session.regions.get(g.name)
             if rs is None:
@@ -48,6 +50,20 @@ class MaterialEngine:
 
     def _edit(self, action: str, target: str, details: Dict[str, Any], fn) -> Dict[str, Any]:
         """Run ``fn`` inside the action log (snapshot -> mutate -> commit)."""
+        # only the value actually written goes to the range check: editors pass
+        # the raw argument, which may be a relative ``scale``
+        guard = {"indices": details.get("indices")}
+        rid = getattr(self, "_last_target", {}).get("region_id")
+        if rid:
+            guard["region_id"] = rid
+        for key in ("albedo", "roughness", "metallic"):
+            if key in details and details.get("scale", 1.0) == 1.0:
+                value = details[key]
+                try:
+                    guard[key] = float(value)
+                except (TypeError, ValueError):
+                    guard[key] = value
+        self.session.safety.guard(action, guard)
         before = self.session.actions.snapshot()
         try:
             out = fn()
@@ -195,6 +211,14 @@ class MaterialEngine:
                 a[idx] = rgb
                 rgb_eff = rgb
             g.albedo = a
+            # albedo *is* the view-independent appearance: keep the SH DC term
+            # (what any renderer shows) in step with it, otherwise a material
+            # edit would be invisible in every render
+            from gsblender.core.gaussian import rgb_to_sh_dc
+
+            sh = g.sh_dc.copy()
+            sh[idx] = rgb_to_sh_dc(a[idx])
+            g.sh_dc = sh
             g.metadata["albedo_source"] = "edited"
             g.metadata["material_status"] = "edited"
             return {"updated": int(len(idx)), "albedo": np.asarray(rgb_eff).tolist(), "scale": scale}

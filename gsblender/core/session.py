@@ -53,6 +53,8 @@ class Session:
         self.session_dir = Path(self.config.workdir) / self.session_id
         self.session_dir.mkdir(parents=True, exist_ok=True)
         self._renderers: Dict[str, Any] = {}
+        #: last graph key per object, so region graphs can be looked up again
+        self.last_graph_key: Dict[str, str] = {}
         from gsblender.history.control import TaskControl
 
         self.control = TaskControl(self)
@@ -86,6 +88,18 @@ class Session:
         from gsblender.perception.render_aov import PerceptionRenderer
 
         self.perception = PerceptionRenderer(self)
+        from gsblender.identity.identity_engine import IdentityEngine
+
+        self.identity = IdentityEngine(self)
+        from gsblender.surface.surface_graph import SurfaceEngine
+
+        self.surface = SurfaceEngine(self)
+        from gsblender.diff.asset_diff import DiffEngine
+
+        self.diff = DiffEngine(self)
+        from gsblender.safety.safety import SafetyEngine
+
+        self.safety = SafetyEngine(self)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):

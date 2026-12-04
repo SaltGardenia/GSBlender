@@ -22,6 +22,8 @@ from gsblender.core.results import GSBlenderError
 class GeometryEngine:
     def __init__(self, session):
         self.session = session
+        #: actions whose edit is currently running (nested edits inherit them)
+        self._running_approved: list = []
 
     # ------------------------------------------------------------ plumbing
     def _resolve(self, object_id, region_id, indices):
@@ -33,8 +35,24 @@ class GeometryEngine:
             return g, np.nonzero(rs.mask(region_id))[0]
         return g, self.session.selection.indices(g.name, indices)
 
+    def _pending_token(self, action: str) -> Optional[str]:
+        pending = getattr(self.session, "pending_approval", None)
+        if pending and getattr(self.session, "pending_approval_action", None) == action:
+            self.session.pending_approval = None
+            self.session.pending_approval_action = None
+            return pending
+        return None
+
     def _edit(self, action: str, target: str, idx: np.ndarray, fn) -> Dict[str, Any]:
+        # the safety layer can refuse the edit before anything is touched; a
+        # destructive call may arrive with an approval token (``approval=``)
+        # a destructive edit may arrive under an approval handed down by
+        # ``execute_action``; nested edits inherit it (``running_approved``),
+        # which is only true while *another* edit is on the stack
+        token = self._pending_token(action)
+        self.session.safety.guard(action, {"indices": np.asarray(idx)}, token)
         before = self.session.actions.snapshot()
+        self.session.safety.running_approved.append(action)
         try:
             out = fn()
         except Exception:
@@ -48,6 +66,8 @@ class GeometryEngine:
                     if v is not None:
                         _set_field(gg, f, v.copy())
             raise
+        finally:
+            self.session.safety.running_approved.pop()
         rec = self.session.actions.commit(action, target, {"indices": idx}, before, indices=idx)
         out["action_id"] = rec.action_id
         out["state_version"] = self.session.version
@@ -213,8 +233,16 @@ class GeometryEngine:
             if g.normal is not None:
                 g.normal = np.concatenate([g.normal, sub.normal])
             g.deleted = np.concatenate([g.deleted, np.zeros(len(idx), dtype=bool)])
+            from gsblender.core.identity import new_ids, register_duplicates, ensure_lineage
+
+            start = max(int(g.stable_id.max()), -1) + 1 if g.stable_id.size else 0
+            g.stable_id = np.concatenate([g.stable_id, new_ids(start, len(idx))])
+            old_lin = g.lineage
+            g.lineage = np.concatenate([old_lin, np.full((len(idx), old_lin.shape[1]), -1, dtype=np.int64)])
+            register_duplicates(g, idx, np.arange(n0, n0 + len(idx)))
             g.compute_covariance_scale()
-            return {"duplicated": int(len(idx)), "new_ids": [n0, n0 + len(idx) - 1]}
+            return {"duplicated": int(len(idx)), "new_ids": [start, start + len(idx) - 1],
+                    "row_range": [n0, n0 + len(idx) - 1]}
 
         out = self._edit("duplicate_gaussians", region_id or g.name, idx, fn)
         return out

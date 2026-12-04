@@ -1,0 +1,468 @@
+"""Action safety for autonomous agents (plan 2, #4 · SF-01 .. SF-07).
+
+The dangerous failure mode is not an action that errors — it is an action that
+succeeds while touching the wrong gaussians.  The safety layer therefore
+
+* classifies every tool (read-only / reversible / destructive / external),
+* predicts, *before* running anything, which gaussians a call would touch and
+  how far the change reaches (``preview_action`` / ``estimate_action_impact``),
+* refuses calls that leave their declared scope (``validate_action_scope``),
+* keeps protected regions immutable and parameter ranges enforced
+  (``set_protected_regions`` / ``set_operation_constraints``),
+* gates destructive calls behind an explicit approval token
+  (``request_action_approval``),
+* and re-checks post-conditions on the committed state (``verify_postconditions``).
+
+All of it is advisory by default: ``set_operation_constraints(strict=True)``
+turns violations into errors so a long-running agent cannot drift.
+"""
+
+from __future__ import annotations
+
+import inspect
+import time
+import uuid
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+
+from gsblender.core.results import GSBlenderError, ValidationError
+
+READ_ONLY = "read_only"
+REVERSIBLE = "reversible"
+DESTRUCTIVE = "destructive"
+EXTERNAL = "external"
+
+#: tools that remove or rebuild data, by design
+DESTRUCTIVE_TOOLS = {
+    "delete_gaussians", "delete_region", "repair_gaussians", "reconstruct_material",
+    "reconstruct_region_material", "restore_checkpoint", "rollback_iteration", "stop_task",
+    "delete_protected_region",
+}
+#: tools that touch the file system / another application / a network service
+EXTERNAL_TOOLS = {
+    "load_asset", "save_asset", "import_gaussian_asset", "export_gaussian_asset",
+    "export_material_metadata", "export_region_annotations", "export_operation_log",
+    "generate_asset_change_report", "generate_diagnostic_report", "save_region_annotations",
+}
+
+
+class SafetyEngine:
+    """SF-01 .. SF-07: preview, scope, protection, constraints, approval, postconditions."""
+
+    def __init__(self, session):
+        self.session = session
+        self.protected: Dict[str, Dict[str, Any]] = {}
+        self.constraints: Dict[str, Any] = {
+            "forbidden_tools": set(),
+            "max_affected_ratio": None,
+            "param_ranges": {},
+            "strict": False,
+            "require_approval": False,
+        }
+        self._approvals: Dict[str, Dict[str, Any]] = {}
+        self._pending: Dict[str, Dict[str, Any]] = {}
+        #: actions whose outer entry point already spent its approval
+        self.approval_actions: set = set()
+        #: running approved calls (nested tools inherit the approval)
+        self.running_approved: List[str] = []
+        self.approved = False
+        self.log: List[Dict[str, Any]] = []
+
+    # ------------------------------------------------------------ plumbing
+    def _spec(self, action: str) -> Dict[str, Any]:
+        from gsblender.agent_interface.python_sdk import TOOL_SPECS
+
+        if action not in TOOL_SPECS:
+            raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
+        return TOOL_SPECS[action]
+
+    def classify(self, action: str) -> str:
+        """read_only / reversible / destructive / external for one tool."""
+        if action in EXTERNAL_TOOLS:
+            return EXTERNAL
+        spec = self._spec(action)
+        if action in DESTRUCTIVE_TOOLS:
+            return DESTRUCTIVE
+        if spec.get("mutates"):
+            return REVERSIBLE
+        return READ_ONLY
+
+    def _resolve_rows(self, args: Dict[str, Any]) -> np.ndarray:
+        """Rows an action would touch, from the same arguments it accepts."""
+        g = self.session.get(args.get("object_id"))
+        idx = args.get("indices")
+        region_id = args.get("region_id") or args.get("name") or args.get("region")
+        if idx is not None:
+            arr = np.asarray(idx)
+            if arr.dtype == bool:
+                return np.nonzero(arr & ~g.deleted)[0]
+            return np.asarray(arr, dtype=np.int64)
+        if isinstance(region_id, str) and region_id.startswith("region:"):
+            region_id = region_id.split(":", 1)[1]
+        if "region_id" not in args and getattr(self.session, "last_material_region", None):
+            region_id = region_id or self.session.last_material_region
+        if isinstance(region_id, str):
+            rs = self.session.regions.get(g.name)
+            if rs is not None and rs.exists(region_id):
+                return np.nonzero(rs.mask(region_id) & ~g.deleted)[0]
+        mask = args.get("mask")
+        if mask is not None:
+            return np.nonzero(np.asarray(mask, dtype=bool) & ~g.deleted)[0]
+        return np.nonzero(self.session.selection.get_selection(g.name))[0]
+
+    def _protected_overlap(self, g, rows: np.ndarray) -> List[str]:
+        hits = []
+        for name, spec in self.protected.items():
+            if spec.get("object_id") not in (None, g.name):
+                continue
+            ids = spec.get("indices", [])
+            if len(ids) and len(rows):
+                inter = np.intersect1d(rows, np.asarray(ids, dtype=np.int64))
+                if len(inter):
+                    hits.append(name)
+            elif spec.get("whole_object"):
+                if len(rows):
+                    hits.append(name)
+        return hits
+
+    # ------------------------------------------------------------ SF-01
+    def preview_action(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """What a call would touch, without running it."""
+        args = dict(args or {})
+        g = self.session.get(args.get("object_id"))
+        kind = self.classify(action)
+        out: Dict[str, Any] = {"action": action, "kind": kind, "object": g.name,
+                               "state_version": self.session.version}
+        if kind == READ_ONLY:
+            out.update({"mutates": False, "affected": 0, "ratio": 0.0})
+            return out
+        rows = self._resolve_rows(args)
+        affected = int(len(rows))
+        bbox = None
+        if affected:
+            p = g.position[rows]
+            bbox = [p.min(0).round(6).tolist(), p.max(0).round(6).tolist()]
+        out.update({
+            "mutates": True,
+            "affected": affected,
+            "ratio": float(affected / max(int((~g.deleted).sum()), 1)),
+            "bounds": bbox,
+            "protected_overlap": self._protected_overlap(g, rows),
+            "reversible": kind == REVERSIBLE,
+            "requires_approval": kind == DESTRUCTIVE,
+            "missing_arguments": self._missing(action, args),
+            "sample": [int(r) for r in rows[:16]],
+        })
+        self._pending[action] = out
+        return out
+
+    def _missing(self, action: str, args: Dict[str, Any]) -> List[str]:
+        from gsblender.agent_interface.python_sdk import GSBlender
+
+        fn = getattr(GSBlender, action, None)
+        if fn is None:
+            return ["unknown action"]
+        missing = []
+        for name, p in inspect.signature(fn).parameters.items():
+            if name == "self" or p.default is not inspect.Parameter.empty:
+                continue
+            if name not in args:
+                missing.append(name)
+        return missing
+
+    # ------------------------------------------------------------ SF-02
+    def estimate_action_impact(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """A prediction of how far the change will reach, with a risk score."""
+        prev = self.preview_action(action, args)
+        args = dict(args or {})
+        g = self.session.get(args.get("object_id"))
+        hits = self.session.actions.records
+        similar = [r for r in hits if r.action == action]
+        out = dict(prev)
+        out["history"] = {
+            "seen": len(similar),
+            "mean_affected": float(np.mean([len(r.details.get("indices", [])) for r in similar])) if similar else 0.0,
+        }
+        # risk: share of the asset touched, protection, irreversibility, scope
+        risk = prev["ratio"] * 50.0
+        if prev.get("protected_overlap"):
+            risk += 30.0
+        if prev["kind"] == DESTRUCTIVE:
+            risk += 20.0
+        if prev["kind"] == EXTERNAL:
+            risk += 10.0
+        if prev.get("missing_arguments"):
+            risk += 25.0
+        neighbours = 0
+        try:
+            gr = self.session.surface._cache.get(self.session.last_graph_key.get(g.name, ""))
+            if gr is not None and len(prev.get("sample", [])):
+                rows = np.asarray(prev["sample"])
+                neighbours = int(sum(len(gr.neighbors(int(r))) for r in rows))
+        except Exception:  # graph is optional here
+            neighbours = 0
+        out["neighbour_exposure"] = neighbours
+        out["risk"] = round(min(risk, 100.0), 1)
+        out["verdict"] = ("low" if risk < 15 else "medium" if risk < 45 else "high")
+        out["recommendation"] = (
+            "proceed" if risk < 15 else
+            "dry run: validate_action_scope, then execute_action with verify_action" if risk < 45 else
+            "checkpoint first, trim the scope, then request_action_approval")
+        return out
+
+    # ------------------------------------------------------------ SF-03
+    def validate_action_scope(self, action: str, args: Optional[Dict[str, Any]] = None,
+                              allowed_region: Optional[str] = None,
+                              allowed_indices: Optional[Sequence[int]] = None,
+                              raise_on_violation: Optional[bool] = None) -> Dict[str, Any]:
+        """Is the action confined to the declared region / index set?"""
+        args = dict(args or {})
+        prev = self.preview_action(action, args)
+        problems: List[str] = []
+        rows = self._resolve_rows(args) if prev["mutates"] else np.array([], dtype=np.int64)
+        declared: Optional[np.ndarray] = None
+        if allowed_region is not None:
+            rs = self.session.regions.get(self.session.get(args.get("object_id")).name)
+            if rs is None or not rs.exists(allowed_region):
+                raise GSBlenderError(f"declared region {allowed_region!r} does not exist", code="not_found")
+            declared = np.nonzero(rs.mask(allowed_region))[0]
+        if allowed_indices is not None:
+            d = np.asarray(allowed_indices, dtype=np.int64)
+            declared = d if declared is None else np.intersect1d(declared, d)
+        outside = 0
+        if declared is not None and len(rows):
+            outside = int(len(np.setdiff1d(rows, declared, assume_unique=False)))
+            if outside:
+                problems.append(f"{outside} gaussians outside the declared scope")
+        if prev.get("protected_overlap") and prev["kind"] != READ_ONLY:
+            problems.append("touches protected region(s): " + ", ".join(prev["protected_overlap"]))
+        if prev.get("missing_arguments"):
+            problems.append("missing arguments: " + ", ".join(prev["missing_arguments"]))
+        cap = self.constraints.get("max_affected_ratio")
+        if cap is not None and prev["ratio"] > cap:
+            problems.append(f"affects {prev['ratio']:.1%}, above the {cap:.0%} cap")
+        if action in self.constraints.get("forbidden_tools", set()):
+            problems.append("tool is forbidden by the current constraints")
+        strict = self.constraints.get("strict") if raise_on_violation is None else raise_on_violation
+        out = {"action": action, "valid": not problems, "problems": problems,
+               "affected": prev["affected"], "outside_scope": outside, "risk": prev.get("risk")}
+        if problems and strict:
+            raise ValidationError("; ".join(problems), code="scope_violation")
+        return out
+
+    # ------------------------------------------------------------ SF-04
+    def set_protected_regions(self, regions: Optional[Sequence[str]] = None, object_id: Optional[str] = None,
+                              whole_object: bool = False, reason: str = "",
+                              clear: bool = False) -> Dict[str, Any]:
+        """Make regions (or a whole object) immutable for mutating actions."""
+        if clear:
+            self.protected.clear()
+            return {"protected": []}
+        g = self.session.get(object_id)
+        regions = list(regions or [])
+        if whole_object:
+            self.protected[g.name] = {"object_id": g.name, "whole_object": True, "reason": reason}
+        rs = self.session.region_manager.set_for(g.name)
+        for name in regions:
+            if not rs.exists(name):
+                raise GSBlenderError(f"region {name!r} does not exist", code="not_found")
+            rows = np.nonzero(rs.mask(name))[0]
+            self.protected[name] = {"object_id": g.name, "indices": rows.tolist(), "reason": reason}
+        return {"protected": sorted(self.protected),
+                "gaussians": int(sum(len(v.get("indices", [])) for v in self.protected.values()))}
+
+    # ------------------------------------------------------------ SF-05
+    def set_operation_constraints(self, forbidden_tools: Optional[Sequence[str]] = None,
+                                  max_affected_ratio: Optional[float] = None,
+                                  param_ranges: Optional[Dict[str, Sequence[float]]] = None,
+                                  strict: Optional[bool] = None,
+                                  require_approval: Optional[bool] = None,
+                                  reset: bool = False) -> Dict[str, Any]:
+        """Declare limits the safety layer enforces on every call.
+
+        ``require_approval`` turns destructive tools into blocked ones: they
+        only run with a token from ``request_action_approval(approve=True)``.
+        """
+        if reset:
+            self.constraints = {"forbidden_tools": set(), "max_affected_ratio": None,
+                                "param_ranges": {}, "strict": False, "require_approval": False}
+        if require_approval is not None:
+            self.constraints["require_approval"] = bool(require_approval)
+        if forbidden_tools is not None:
+            self.constraints["forbidden_tools"] = set(forbidden_tools)
+        if max_affected_ratio is not None:
+            if not 0.0 < float(max_affected_ratio) <= 1.0:
+                raise ValidationError("max_affected_ratio must be in (0, 1]", code="bad_argument")
+            self.constraints["max_affected_ratio"] = float(max_affected_ratio)
+        if param_ranges is not None:
+            for key, rng in param_ranges.items():
+                rng = [float(x) for x in rng]
+                if len(rng) != 2 or rng[0] > rng[1]:
+                    raise ValidationError(f"range for {key!r} must be [low, high]", code="bad_argument")
+                self.constraints["param_ranges"][key] = rng
+        if strict is not None:
+            self.constraints["strict"] = bool(strict)
+        return self.get_constraints()
+
+    def get_constraints(self) -> Dict[str, Any]:
+        c = dict(self.constraints)
+        c["forbidden_tools"] = sorted(c["forbidden_tools"])
+        return c
+
+    def check_parameters(self, args: Dict[str, Any]) -> List[str]:
+        """Range check for constrained parameters (roughness, metallic, ...)."""
+        problems = []
+        for key, (lo, hi) in self.constraints.get("param_ranges", {}).items():
+            value = args.get(key)
+            if value is None:
+                continue
+            vals = np.asarray(value, dtype=np.float64).reshape(-1)
+            if (vals < lo).any() or (vals > hi).any():
+                problems.append(f"{key}={vals.tolist()} outside [{lo}, {hi}]")
+        return problems
+
+    # ------------------------------------------------------------ SF-06
+    def request_action_approval(self, action: str, args: Optional[Dict[str, Any]] = None,
+                                reason: str = "", approve: bool = False,
+                                token: Optional[str] = None) -> Dict[str, Any]:
+        """Request (and, with ``approve=True``, grant) a one-shot approval token."""
+        prev = self.estimate_action_impact(action, args) if self.classify(action) != READ_ONLY             else self.preview_action(action, args)
+        if approve:
+            tok = str(uuid.uuid4())[:8]
+            self._approvals[tok] = {"action": action, "args": args or {}, "granted_at": time.time(),
+                                    "used": False}
+            return {"action": action, "approved": True, "token": tok, "risk": prev["risk"],
+                    "affected": prev["affected"], "reason": reason}
+        out = {"action": action, "approved": False, "risk": prev.get("risk", 0.0),
+               "affected": prev["affected"], "reason": reason,
+               "message": "call again with approve=True to grant a token, then pass token= to the action"}
+        return out
+
+    def consume_approval(self, token: str, action: str) -> bool:
+        rec = self._approvals.get(token)
+        if rec is None or rec["used"] or rec["action"] != action:
+            return False
+        rec["used"] = True
+        return True
+
+    def running_with_approval(self, fn, action: str, args: Dict[str, Any], token: Optional[str]) -> Any:
+        """Execute ``fn(**args)`` if a destructive action is approved."""
+        kind = self.classify(action)
+        if kind == DESTRUCTIVE and not self.consume_approval(token or "", action):
+            raise ValidationError(
+                f"{action} is destructive; request_action_approval(approve=True) first",
+                code="approval_required")
+        return fn(**args)
+
+    # ------------------------------------------------------------ SF-07
+    def verify_postconditions(self, action: str, after: Optional[Dict[str, Any]] = None,
+                              args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Check the committed state against the declared scope / protections."""
+        args = dict(args or {})
+        rec = self.session.actions.records[-1] if self.session.actions.records else None
+        checks: Dict[str, Any] = {}
+        ok = True
+        if rec is None:
+            return {"ok": False, "checks": {"history": "no recorded action"}}
+        if after is not None and "action" in after and after["action"] != action:
+            checks["last_action"] = f"last recorded action is {after['action']!r}, expected {action!r}"
+            ok = False
+        # undo must be possible unless the action was read-only
+        checks["undoable"] = action in [r.action for r in self.session.actions.undo_stack] or \
+            self.classify(action) == READ_ONLY
+        ok &= bool(checks["undoable"])
+        # protected regions must not appear in what the action changed
+        target = self.session.get(args.get("object_id"))
+        after_snap = rec.after.get(target.name, {})
+        # the action log stores, per field, only the rows it changed: those row
+        # positions are exactly what the action wrote
+        written: set = set()
+        idx = rec.details.get("indices")
+        if isinstance(idx, np.ndarray):
+            written.update(int(r) for r in idx.tolist())
+        elif idx is not None:
+            written.update(int(r) for r in np.asarray(idx).reshape(-1).tolist())
+        for name, spec in self.protected.items():
+            rows = set(int(r) for r in spec.get("indices", []))
+            if not rows:
+                continue
+            overlap = len(rows & written)
+            checks[f"protected:{name}"] = {"rows": len(rows), "written_rows": len(written)}
+            if overlap:
+                checks[f"protected:{name}"]["violation"] = overlap
+                ok = False
+        changed = rec.after.get(self.session.get(args.get("object_id")).name, {})
+        touched = sum(len(np.asarray(v)) for v in changed.values() if isinstance(v, np.ndarray))
+        checks["changed_fields"] = int(touched)
+        if args:
+            prev = self.preview_action(action, args)
+            problems = []
+            if prev.get("protected_overlap"):
+                problems.append("touches protected region(s): " + ", ".join(prev["protected_overlap"]))
+            checks["scope"] = {"valid": not problems, "problems": problems,
+                               "affected": prev.get("affected"), "ratio": prev.get("ratio")}
+            ok &= not problems
+        else:
+            checks["scope"] = {"valid": True, "problems": []}
+        out = {"ok": bool(ok), "action": action, "action_id": rec.action_id, "checks": checks}
+        self.log.append({"action": action, "ok": out["ok"], "at": time.time()})
+        return out
+
+    # ------------------------------------------------------------ agent guard
+    def guard(self, action: str, args: Dict[str, Any], token: Optional[str] = None) -> None:
+        """Raise before a mutating call that breaks the standing rules.
+
+        * parameter ranges apply to every mutating call,
+        * forbidden tools, protected regions and scope caps apply as soon as the
+          agent declares them,
+        * a destructive tool needs an approval token, and that token is spent by
+          the call that uses it (``execute_action(..., approval=token)``).
+
+        An edit started by a tool that is itself already running under an
+        approval (``repair_gaussians`` deletes rows internally) inherits it.
+        """
+        problems = self.check_parameters(args)
+        if problems:
+            raise ValidationError("; ".join(problems), code="param_out_of_range")
+        kind = self.classify(action)
+        if kind == READ_ONLY:
+            return
+        if action in self.constraints.get("forbidden_tools", set()):
+            raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
+        if self.running_approved:
+            # nested inside an approved call: the outer approval covers it
+            return
+        if action in self.approval_actions:
+            # the outer entry point already checked this exact call
+            self.approval_actions.discard(action)
+            self.approved = True
+            return
+        prev = self.preview_action(action, args)
+        if prev.get("protected_overlap"):
+            raise ValidationError("touches protected region(s): " + ", ".join(prev["protected_overlap"]),
+                                  code="protected")
+        cap = self.constraints.get("max_affected_ratio")
+        if cap is not None and prev["ratio"] > cap:
+            raise ValidationError(f"affects {prev['ratio']:.1%}, above the {cap:.0%} cap",
+                                  code="scope_violation")
+        if kind != DESTRUCTIVE:
+            return
+        if not self.consume_approval(token or "", action):
+            raise ValidationError(f"{action} is destructive; request_action_approval(approve=True) first",
+                                  code="approval_required")
+        self.approved = True
+
+    def begin_call(self, action: str, token: Optional[str]) -> bool:
+        """Outer entry point (execute_action): spend a token, remember the call."""
+        if token and self.classify(action) == DESTRUCTIVE:
+            if not self.consume_approval(token, action):
+                raise ValidationError(
+                    f"{action} is destructive; request_action_approval(approve=True) first",
+                    code="approval_required")
+            self.approval_actions.add(action)
+            return True
+        return False
+
+    def audit_log(self, limit: int = 100) -> Dict[str, Any]:
+        return {"entries": self.log[-limit:], "count": len(self.log)}

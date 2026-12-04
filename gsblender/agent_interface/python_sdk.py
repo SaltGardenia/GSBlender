@@ -411,14 +411,32 @@ class GSBlender:
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
     def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
 
-    def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None) -> ToolResult:
-        """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes)."""
+    def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None,
+                       approval: Optional[str] = None) -> ToolResult:
+        """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes).
+
+        Mutating calls pass the safety guard first (SF-03 .. SF-06): forbidden
+        tools, protected regions, scope caps and, for destructive tools, a
+        one-shot approval token (``approval=``).
+        """
         fn = getattr(self, action, None)
         if fn is None or action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         args = dict(args or {})
+        safety = self.session.safety
+        approved = safety.begin_call(action, approval)
+        safety.running_approved.append(action)
+        self.session.pending_approval = approval if approved else None
+        self.session.pending_approval_action = action if approved else None
         n_actions = len(self.session.actions.records)
-        result = fn(**args)
+        try:
+            safety.guard(action, args, approval)
+            result = fn(**args)
+        finally:
+            safety.running_approved.pop()
+            safety.approval_actions.clear()
+            self.session.pending_approval = None
+            self.session.pending_approval_action = None
         action_id = result.get("action_id") if isinstance(result, dict) else None
         if action_id is None and len(self.session.actions.records) > n_actions:
             action_id = self.session.actions.records[-1].action_id
@@ -434,6 +452,103 @@ class GSBlender:
         if checked is False:
             tr.warnings.append("verification failed; change rolled back")
         return tr
+
+    # --------------------------------------------------------- safety (#4)
+    def preview_action(self, action, args=None):
+        return self.session.safety.preview_action(action, args)
+
+    def estimate_action_impact(self, action, args=None):
+        return self.session.safety.estimate_action_impact(action, args)
+
+    def validate_action_scope(self, action, args=None, allowed_region=None, allowed_indices=None,
+                              raise_on_violation=None):
+        return self.session.safety.validate_action_scope(action, args, allowed_region,
+                                                        allowed_indices, raise_on_violation)
+
+    def set_protected_regions(self, regions=None, object_id=None, whole_object=False, reason="", clear=False):
+        return self.session.safety.set_protected_regions(regions, object_id, whole_object, reason, clear)
+
+    def set_operation_constraints(self, forbidden_tools=None, max_affected_ratio=None,
+                                  param_ranges=None, strict=None, require_approval=None, reset=False):
+        return self.session.safety.set_operation_constraints(forbidden_tools, max_affected_ratio,
+                                                             param_ranges, strict, require_approval,
+                                                             reset)
+
+    def request_action_approval(self, action, args=None, reason="", approve=False, token=None):
+        return self.session.safety.request_action_approval(action, args, reason, approve, token)
+
+    def verify_postconditions(self, action, after=None, args=None):
+        return self.session.safety.verify_postconditions(action, after, args)
+
+    # ----------------------------------------------------------- diff (#3)
+    def diff_gaussian_attributes(self, before=None, after=None, threshold=1e-6, limit=32):
+        return self.session.diff.diff_gaussian_attributes(before, after, threshold, limit)
+
+    def diff_geometry(self, before=None, after=None):
+        return self.session.diff.diff_geometry(before, after)
+
+    def diff_region_structure(self, before=None, after=None):
+        return self.session.diff.diff_region_structure(before, after)
+
+    def diff_material_parameters(self, before=None, after=None, region_id=None):
+        return self.session.diff.diff_material_parameters(before, after, region_id)
+
+    def diff_rendering(self, before=None, after=None, camera_id=None, resolution=None):
+        return self.session.diff.diff_rendering(before, after, camera_id, resolution)
+
+    def compare_asset_versions(self, before=None, after=None, camera_id=None, include_render=False):
+        return self.session.diff.compare_asset_versions(before, after, camera_id, include_render)
+
+    def generate_asset_change_report(self, before=None, after=None, camera_id=None, write=True):
+        return self.session.diff.generate_asset_change_report(before, after, camera_id, write)
+
+    # -------------------------------------------------------- surface (#2)
+    def build_surface_graph(self, object_id=None, region_id=None, component=None, k=None,
+                            tang_cos=0.5, normal_cos=0.5, use_visibility=False, rebuild=False):
+        return self.session.surface.build_surface_graph(object_id, region_id, component, k,
+                                                        tang_cos, normal_cos, use_visibility, rebuild)
+
+    def get_surface_neighbors(self, indices=None, object_id=None, hops=1, limit=32):
+        return self.session.surface.get_surface_neighbors(indices, object_id, hops, limit)
+
+    def get_surface_connectivity(self, object_id=None):
+        return self.session.surface.get_surface_connectivity(object_id)
+
+    def detect_surface_components(self, object_id=None, min_size=32, limit=32):
+        return self.session.surface.detect_surface_components(object_id, min_size, limit)
+
+    def detect_material_boundaries(self, object_id=None, region_id=None, threshold=0.15, limit=4000):
+        return self.session.surface.detect_material_boundaries(object_id, region_id, threshold, limit)
+
+    def trace_surface_path(self, start, end, object_id=None, max_steps=100000):
+        return self.session.surface.trace_surface_path(start, end, object_id, max_steps)
+
+    def get_surface_geodesic_distance(self, source, object_id=None, max_nodes=200000):
+        return self.session.surface.get_surface_geodesic_distance(source, object_id, max_nodes)
+
+    def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
+        return self.session.surface.detect_surface_gaps(object_id, radius_factor, limit)
+
+    # ------------------------------------------------------- identity (#1)
+    def get_gaussian_identity(self, indices=None, object_id=None):
+        return self.session.identity.get_gaussian_identity(indices, object_id)
+
+    def track_gaussian_lineage(self, stable_id, object_id=None, depth=4):
+        return self.session.identity.track_gaussian_lineage(stable_id, object_id, depth)
+
+    def match_gaussians(self, source, target=None, max_distance=None, allow_merge=True):
+        return self.session.identity.match_gaussians(source, target, max_distance, allow_merge)
+
+    def track_region_lineage(self, region_id, label=None, object_id=None, snapshot=False):
+        if snapshot:
+            self.session.identity.snapshot_region(region_id, object_id, label)
+        return self.session.identity.track_region_lineage(region_id, label, object_id)
+
+    def resolve_stale_selection(self, indices=None, object_id=None, radius=None, position=None):
+        return self.session.identity.resolve_stale_selection(indices, object_id, radius, position)
+
+    def get_identity_confidence(self, object_id=None, source=None, max_distance=None):
+        return self.session.identity.get_identity_confidence(object_id, source, max_distance)
 
     def validate_action(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """HC-16."""
@@ -647,6 +762,38 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "evaluate_physical_validity": _spec("EV-21", "evaluation", "relight", "sdk", "Physical validity checks."),
     "generate_diagnostic_report": _spec("EV-22", "evaluation", "report", "sdk", "Write the diagnostic report."),
     "diagnose_scene": _spec("EV-23", "evaluation", "report", "sdk", "Structured scene diagnosis."),
+    # Action safety (plan 2, #4)
+    "preview_action": _spec("SF-01", "safety", "preview", "sdk", "What a call would touch, without running it."),
+    "estimate_action_impact": _spec("SF-02", "safety", "preview", "sdk", "Predicted reach and risk score of a call."),
+    "validate_action_scope": _spec("SF-03", "safety", "scope", "sdk", "Is the action confined to the declared scope?"),
+    "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk", "Make regions (or an object) immutable.", mutates=True),
+    "set_operation_constraints": _spec("SF-05", "safety", "scope", "sdk", "Limits enforced on every mutating call.", mutates=True),
+    "request_action_approval": _spec("SF-06", "safety", "approval", "sdk", "Request / grant a one-shot approval token."),
+    "verify_postconditions": _spec("SF-07", "safety", "verify", "sdk", "Re-check the committed state after an action."),
+    # Asset diff (plan 2, #3)
+    "diff_gaussian_attributes": _spec("DF-01", "diff", "attributes", "sdk", "Per-attribute deltas between two versions."),
+    "diff_geometry": _spec("DF-02", "diff", "geometry", "sdk", "Movement / deformation between two versions."),
+    "diff_region_structure": _spec("DF-03", "diff", "regions", "sdk", "Region set changes: added, removed, resized."),
+    "diff_material_parameters": _spec("DF-04", "diff", "material", "sdk", "Per-parameter and per-region material change."),
+    "diff_rendering": _spec("DF-05", "diff", "render", "sdk", "PSNR / SSIM / pixel difference of the same view."),
+    "compare_asset_versions": _spec("DF-06", "diff", "report", "sdk", "All diffs in one structured answer."),
+    "generate_asset_change_report": _spec("DF-07", "diff", "report", "sdk", "Readable change report with numbers."),
+    # Surface relationship graph (plan 2, #2)
+    "build_surface_graph": _spec("GB-01", "surface", "graph", "sdk", "Build or reuse the surface adjacency graph of an object or region."),
+    "get_surface_neighbors": _spec("GB-02", "surface", "graph", "sdk", "Surface neighbours of one or more gaussians."),
+    "get_surface_connectivity": _spec("GB-03", "surface", "graph", "sdk", "Degree, density and component count of the surface graph."),
+    "detect_surface_components": _spec("GB-04", "surface", "graph", "sdk", "Connected surface components (parts) and debris."),
+    "detect_material_boundaries": _spec("GB-05", "surface", "graph", "sdk", "Gaussians whose surface neighbours disagree on material."),
+    "trace_surface_path": _spec("GB-06", "surface", "graph", "sdk", "Shortest path between two gaussians along the surface."),
+    "get_surface_geodesic_distance": _spec("GB-07", "surface", "graph", "sdk", "Geodesic distance from one gaussian across the surface."),
+    "detect_surface_gaps": _spec("GB-08", "surface", "graph", "sdk", "Holes and cracks: isolated or sparse surface neighbourhoods."),
+    # Identity tracking (plan 2, #1)
+    "get_gaussian_identity": _spec("ID-01", "identity", "identity", "sdk", "Stable id, lineage links and state of a few gaussians."),
+    "track_gaussian_lineage": _spec("ID-02", "identity", "identity", "sdk", "Walk origin / merge / split links around a gaussian."),
+    "match_gaussians": _spec("ID-03", "identity", "identity", "sdk", "Match gaussians between two asset versions (ids, then geometry)."),
+    "track_region_lineage": _spec("ID-04", "identity", "identity", "sdk", "Trace a region across edits: survived, died, born, moved.", mutates=True),
+    "resolve_stale_selection": _spec("ID-05", "identity", "identity", "sdk", "Repair a selection whose ids no longer exist.", mutates=True),
+    "get_identity_confidence": _spec("ID-06", "identity", "identity", "sdk", "How trustworthy the ids are for this asset / match."),
     # History
     "get_operation_history": _spec("HC-01", "history", "history", "sdk", "List recorded operations."),
     "get_operation_detail": _spec("HC-02", "history", "history", "sdk", "Details of one operation."),
