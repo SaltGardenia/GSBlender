@@ -6,7 +6,8 @@
   "group": "scene",
   "dispatch": "sdk",
   "description": "Summarise the loaded scene (objects, regions, lighting state).",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "list_objects",
@@ -15,7 +16,8 @@
   "group": "scene",
   "dispatch": "sdk",
   "description": "List all objects in the session (and Blender scene if connected).",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_object_info",
@@ -30,7 +32,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_selected_objects",
@@ -39,7 +42,8 @@
   "group": "scene",
   "dispatch": "sdk",
   "description": "Report the current gaussian selection.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_object_hierarchy",
@@ -48,7 +52,8 @@
   "group": "scene",
   "dispatch": "sdk",
   "description": "Parent/child hierarchy of the scene.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_object_bounds",
@@ -63,7 +68,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_object_transform",
@@ -78,7 +84,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_scene_lighting",
@@ -87,7 +94,8 @@
   "group": "scene",
   "dispatch": "sdk",
   "description": "Describe environment and direct lights.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_gaussian_count",
@@ -102,7 +110,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_attributes",
@@ -122,7 +131,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_statistics",
@@ -137,7 +147,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_sh_attributes",
@@ -152,7 +163,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_distribution",
@@ -172,7 +184,8 @@
     "default": 16,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_visibility",
@@ -192,7 +205,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_normal",
@@ -207,7 +221,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_gaussian_material",
@@ -227,7 +242,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_camera_info",
@@ -242,7 +258,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_camera_pose",
@@ -282,7 +299,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "orbit_camera",
@@ -294,12 +312,12 @@
   "params": [
    {
     "name": "delta_azimuth",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "delta_elevation",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
@@ -317,7 +335,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "zoom_camera",
@@ -347,7 +366,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "focus_object",
@@ -372,7 +392,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "focus_region",
@@ -397,7 +418,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_camera_fov",
@@ -417,7 +439,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "save_camera_pose",
@@ -437,7 +460,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "generate_orbit_views",
@@ -459,12 +483,15 @@
    },
    {
     "name": "azimuth_range",
-    "default": "(0, 360)",
+    "default": [
+     0,
+     360
+    ],
     "required": false
    },
    {
     "name": "elevation",
-    "default": 10.0,
+    "default": 10,
     "required": false
    },
    {
@@ -482,7 +509,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "generate_turntable_video",
@@ -491,7 +519,14 @@
   "group": "views",
   "dispatch": "sdk",
   "description": "Render a continuous turntable (frames + video).",
-  "params": []
+  "params": [
+   {
+    "name": "kw",
+    "default": null,
+    "required": true
+   }
+  ],
+  "mutates": false
  },
  {
   "name": "generate_spherical_views",
@@ -521,7 +556,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "generate_local_views",
@@ -556,7 +592,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "adaptive_view_sampling",
@@ -586,7 +623,8 @@
     "default": 0.95,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_view_coverage",
@@ -611,7 +649,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_view_visibility",
@@ -631,7 +670,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_rgb",
@@ -651,7 +691,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_depth",
@@ -671,7 +712,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_normal",
@@ -691,7 +733,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_alpha",
@@ -711,7 +754,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_albedo",
@@ -731,7 +775,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_roughness",
@@ -751,7 +796,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_metallic",
@@ -771,7 +817,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_gaussian_id",
@@ -791,7 +838,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_region_id",
@@ -811,7 +859,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_visibility",
@@ -831,7 +880,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_all_gaussians",
@@ -846,7 +896,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussian_by_id",
@@ -871,7 +922,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussians_by_bounds",
@@ -911,7 +963,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussians_by_position",
@@ -946,7 +999,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussians_by_normal",
@@ -958,12 +1012,16 @@
   "params": [
    {
     "name": "direction",
-    "default": "(0, 0, 1)",
+    "default": [
+     0,
+     0,
+     1
+    ],
     "required": false
    },
    {
     "name": "max_angle_deg",
-    "default": 30.0,
+    "default": 30,
     "required": false
    },
    {
@@ -976,7 +1034,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussians_by_opacity",
@@ -1006,7 +1065,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_gaussians_by_scale",
@@ -1041,7 +1101,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_visible_gaussians",
@@ -1066,7 +1127,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_screen_mask",
@@ -1106,7 +1168,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_polygon",
@@ -1146,7 +1209,8 @@
     "default": "pixel",
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_brush",
@@ -1191,7 +1255,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_region_id",
@@ -1216,7 +1281,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_image_embedding",
@@ -1225,7 +1291,6 @@
   "group": "semantic",
   "dispatch": "sdk",
   "description": "Select using an image/text embedding model.",
-  "requires": "segmentation model",
   "params": [
    {
     "name": "prompt",
@@ -1262,7 +1327,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_text_prompt",
@@ -1271,7 +1337,6 @@
   "group": "semantic",
   "dispatch": "sdk",
   "description": "Select with a natural language prompt.",
-  "requires": "text-promptable segmenter",
   "params": [
    {
     "name": "prompt",
@@ -1308,7 +1373,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "select_by_reference_image",
@@ -1317,7 +1383,6 @@
   "group": "semantic",
   "dispatch": "sdk",
   "description": "Select using a reference image.",
-  "requires": "matching embedder",
   "params": [
    {
     "name": "reference",
@@ -1354,7 +1419,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "create_region",
@@ -1413,8 +1479,14 @@
     "name": "threshold",
     "default": 0.5,
     "required": false
+   },
+   {
+    "name": "kw",
+    "default": null,
+    "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "merge_regions",
@@ -1439,7 +1511,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "split_region",
@@ -1474,7 +1547,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "delete_region",
@@ -1494,7 +1568,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "rename_region",
@@ -1519,7 +1594,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_region_info",
@@ -1539,7 +1615,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_region_statistics",
@@ -1559,7 +1636,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_region_neighbors",
@@ -1579,7 +1657,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_region_boundary",
@@ -1599,7 +1678,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "propagate_region_multiview",
@@ -1629,7 +1709,8 @@
     "default": 0.15,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_material",
@@ -1649,7 +1730,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_albedo",
@@ -1669,7 +1751,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_roughness",
@@ -1689,7 +1772,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_metallic",
@@ -1709,7 +1793,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_brdf_type",
@@ -1718,7 +1803,8 @@
   "group": "read",
   "dispatch": "sdk",
   "description": "Active BRDF adapter.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_material_distribution",
@@ -1738,7 +1824,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_material_histogram",
@@ -1768,7 +1855,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_material_uncertainty",
@@ -1788,7 +1876,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_albedo",
@@ -1797,7 +1886,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set base colour of a region / gaussian set.",
-  "mutates": true,
   "params": [
    {
     "name": "albedo",
@@ -1821,10 +1909,11 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_roughness",
@@ -1833,7 +1922,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set roughness.",
-  "mutates": true,
   "params": [
    {
     "name": "roughness",
@@ -1857,10 +1945,11 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_metallic",
@@ -1869,7 +1958,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set metallic.",
-  "mutates": true,
   "params": [
    {
     "name": "metallic",
@@ -1893,10 +1981,11 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_material",
@@ -1905,7 +1994,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set albedo + roughness + metallic in one transaction.",
-  "mutates": true,
   "params": [
    {
     "name": "target",
@@ -1957,7 +2045,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_material_range",
@@ -1966,7 +2055,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Rescale a parameter into a range.",
-  "mutates": true,
   "params": [
    {
     "name": "field",
@@ -1998,7 +2086,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "adjust_material",
@@ -2007,7 +2096,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Relative adjust (scale + offset).",
-  "mutates": true,
   "params": [
    {
     "name": "field",
@@ -2016,12 +2104,12 @@
    },
    {
     "name": "delta",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -2039,7 +2127,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "copy_material",
@@ -2048,7 +2137,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Copy material between regions.",
-  "mutates": true,
   "params": [
    {
     "name": "source_region_id",
@@ -2070,7 +2158,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "assign_material",
@@ -2079,7 +2168,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Assign a material dict to a region.",
-  "mutates": true,
   "params": [
    {
     "name": "material",
@@ -2096,7 +2184,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "interpolate_material",
@@ -2105,7 +2194,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Interpolate two region materials.",
-  "mutates": true,
   "params": [
    {
     "name": "a_region",
@@ -2127,7 +2215,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "normalize_material",
@@ -2136,7 +2225,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Clamp parameters into physical range.",
-  "mutates": true,
   "params": [
    {
     "name": "indices",
@@ -2153,7 +2241,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_material_prior",
@@ -2162,7 +2251,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Store a region material prior.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2191,10 +2279,11 @@
    },
    {
     "name": "strength",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_parameter_constraint",
@@ -2203,7 +2292,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Constrain a parameter to a range.",
-  "mutates": true,
   "params": [
    {
     "name": "field",
@@ -2212,12 +2300,12 @@
    },
    {
     "name": "low",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "high",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -2230,7 +2318,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "smooth_material",
@@ -2239,7 +2328,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Surface-aware material smoothing.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2266,7 +2354,8 @@
     "default": 8,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "preserve_boundary",
@@ -2275,7 +2364,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Lock region boundary band.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2287,7 +2375,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "enforce_region_consistency",
@@ -2296,7 +2385,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Pull region parameters to their median.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2308,7 +2396,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "detect_material_outliers",
@@ -2317,7 +2406,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Robust outlier detection.",
-  "mutates": false,
   "params": [
    {
     "name": "region_id",
@@ -2329,7 +2417,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "restore_material_region",
@@ -2338,7 +2427,6 @@
   "group": "advanced",
   "dispatch": "sdk",
   "description": "Restore a region to its pre-edit material.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2350,7 +2438,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "compare_material_versions",
@@ -2380,7 +2469,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "classify_material",
@@ -2400,7 +2490,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "estimate_albedo",
@@ -2409,7 +2500,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Estimate albedo (remove specular SH).",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2421,7 +2511,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "estimate_roughness",
@@ -2430,7 +2521,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Estimate roughness.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2442,7 +2532,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "estimate_metallic",
@@ -2451,7 +2542,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Estimate metallic.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2463,7 +2553,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "reconstruct_material",
@@ -2472,7 +2563,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Full material reconstruction.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
@@ -2484,7 +2574,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "reconstruct_region_material",
@@ -2493,7 +2584,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Region material reconstruction incl. unobserved.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2505,7 +2595,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "fuse_multiview_material",
@@ -2514,7 +2605,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Multi-view material fusion.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
@@ -2531,7 +2621,8 @@
     "default": 12,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "estimate_material_confidence",
@@ -2540,7 +2631,6 @@
   "group": "reconstruct",
   "dispatch": "sdk",
   "description": "Per-gaussian material confidence.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
@@ -2557,7 +2647,8 @@
     "default": 12,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_position",
@@ -2566,7 +2657,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Move gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "position",
@@ -2593,7 +2683,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_rotation",
@@ -2602,7 +2693,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Rotate gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "quaternion",
@@ -2634,7 +2724,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_scale",
@@ -2643,7 +2734,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Rescale gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "scale",
@@ -2670,7 +2760,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_opacity",
@@ -2679,7 +2770,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set opacity.",
-  "mutates": true,
   "params": [
    {
     "name": "opacity",
@@ -2706,7 +2796,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "set_normal",
@@ -2715,7 +2806,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Set normals.",
-  "mutates": true,
   "params": [
    {
     "name": "normals",
@@ -2737,7 +2827,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "transform_region",
@@ -2746,7 +2837,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Rigid transform of a region.",
-  "mutates": true,
   "params": [
    {
     "name": "region_id",
@@ -2778,7 +2868,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "delete_gaussians",
@@ -2787,7 +2878,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Delete gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "indices",
@@ -2804,7 +2894,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "duplicate_gaussians",
@@ -2813,7 +2904,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Duplicate gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "indices",
@@ -2832,10 +2922,15 @@
    },
    {
     "name": "offset",
-    "default": "(0, 0, 0)",
+    "default": [
+     0,
+     0,
+     0
+    ],
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "filter_gaussians",
@@ -2844,7 +2939,6 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Rule-based filter (select/delete/hide).",
-  "mutates": true,
   "params": [
    {
     "name": "predicate",
@@ -2876,7 +2970,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "repair_gaussians",
@@ -2885,14 +2980,14 @@
   "group": "edit",
   "dispatch": "sdk",
   "description": "Repair degenerate gaussians.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "get_disk_normal",
@@ -2912,7 +3007,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_disk_normal",
@@ -2921,7 +3017,6 @@
   "group": "2dgs",
   "dispatch": "sdk",
   "description": "Set 2DGS disk normals.",
-  "mutates": true,
   "params": [
    {
     "name": "normals",
@@ -2943,7 +3038,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "get_tangent_frame",
@@ -2968,7 +3064,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "adjust_disk_scale",
@@ -2977,11 +3074,10 @@
   "group": "2dgs",
   "dispatch": "sdk",
   "description": "Resize disk in-plane axes.",
-  "mutates": true,
   "params": [
    {
     "name": "scale_factor",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -2999,7 +3095,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "estimate_surface_normal",
@@ -3008,7 +3105,6 @@
   "group": "2dgs",
   "dispatch": "sdk",
   "description": "Re-estimate normals by local PCA.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
@@ -3025,7 +3121,8 @@
     "default": 12,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "detect_surface_inconsistency",
@@ -3045,7 +3142,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "repair_surface_orientation",
@@ -3054,7 +3152,6 @@
   "group": "2dgs",
   "dispatch": "sdk",
   "description": "Flip wrong-facing normals.",
-  "mutates": true,
   "params": [
    {
     "name": "object_id",
@@ -3066,7 +3163,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": true
  },
  {
   "name": "check_surface_coverage",
@@ -3086,7 +3184,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "validate_material_geometry",
@@ -3106,7 +3205,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_current_scene",
@@ -3128,10 +3228,13 @@
    },
    {
     "name": "channels",
-    "default": "('rgb',)",
+    "default": [
+     "rgb"
+    ],
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_material_preview",
@@ -3156,7 +3259,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_novel_view",
@@ -3186,7 +3290,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_novel_lighting",
@@ -3221,7 +3326,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_region_closeup",
@@ -3243,10 +3349,14 @@
    },
    {
     "name": "resolution",
-    "default": "(1024, 1024)",
+    "default": [
+     1024,
+     1024
+    ],
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_aov",
@@ -3263,7 +3373,11 @@
    },
    {
     "name": "channels",
-    "default": "('rgb', 'depth', 'normal')",
+    "default": [
+     "rgb",
+     "depth",
+     "normal"
+    ],
     "required": false
    },
    {
@@ -3276,7 +3390,8 @@
     "default": false,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_render_quality",
@@ -3291,7 +3406,8 @@
     "default": "medium",
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_sampling",
@@ -3306,7 +3422,8 @@
     "default": 1,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_render_statistics",
@@ -3315,7 +3432,8 @@
   "group": "control",
   "dispatch": "sdk",
   "description": "Renderer statistics.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "get_environment",
@@ -3324,7 +3442,8 @@
   "group": "light",
   "dispatch": "sdk",
   "description": "Current environment lighting.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "set_environment",
@@ -3349,7 +3468,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "rotate_environment",
@@ -3364,7 +3484,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_environment_intensity",
@@ -3379,7 +3500,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_direct_light",
@@ -3424,7 +3546,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_light_direction",
@@ -3444,7 +3567,8 @@
     "default": 0,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_light_temperature",
@@ -3464,7 +3588,8 @@
     "default": 0,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "create_test_lighting",
@@ -3479,7 +3604,8 @@
     "default": "studio",
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "compare_environments",
@@ -3491,7 +3617,11 @@
   "params": [
    {
     "name": "presets",
-    "default": "('studio', 'outdoor', 'indoor')",
+    "default": [
+     "studio",
+     "outdoor",
+     "indoor"
+    ],
     "required": false
    },
    {
@@ -3504,7 +3634,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "initialize_irgs",
@@ -3529,7 +3660,8 @@
     "default": "cpu",
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "load_irgs_asset",
@@ -3544,7 +3676,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_brdf_parameters",
@@ -3558,8 +3691,14 @@
     "name": "brdf",
     "default": null,
     "required": false
+   },
+   {
+    "name": "params",
+    "default": null,
+    "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "trace_gaussian_rays",
@@ -3579,7 +3718,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "query_incident_radiance",
@@ -3604,7 +3744,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_direct_illumination",
@@ -3624,7 +3765,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_indirect_illumination",
@@ -3644,7 +3786,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_specular",
@@ -3664,7 +3807,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_diffuse",
@@ -3684,7 +3828,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_brdf_components",
@@ -3704,7 +3849,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "render_full_equation",
@@ -3724,7 +3870,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "calculate_psnr",
@@ -3744,7 +3891,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "calculate_ssim",
@@ -3764,7 +3912,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "calculate_lpips",
@@ -3773,7 +3922,6 @@
   "group": "image",
   "dispatch": "sdk",
   "description": "LPIPS between two images.",
-  "requires": "torch + lpips",
   "params": [
    {
     "name": "image_a",
@@ -3785,7 +3933,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "calculate_image_error",
@@ -3805,7 +3954,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "compare_renderings",
@@ -3835,7 +3985,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "detect_render_artifacts",
@@ -3860,7 +4011,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_albedo",
@@ -3880,7 +4032,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_roughness",
@@ -3900,7 +4053,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_metallic",
@@ -3920,7 +4074,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_material_consistency",
@@ -3940,7 +4095,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_material_boundary",
@@ -3965,7 +4121,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_material_plausibility",
@@ -3985,7 +4142,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_region_quality",
@@ -4005,7 +4163,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_material_uncertainty",
@@ -4025,7 +4184,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_novel_lighting",
@@ -4055,7 +4215,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_novel_view",
@@ -4080,7 +4241,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_specular_response",
@@ -4100,7 +4262,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_diffuse_response",
@@ -4120,7 +4283,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_shadow_consistency",
@@ -4135,7 +4299,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_indirect_light",
@@ -4150,7 +4315,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "evaluate_physical_validity",
@@ -4165,7 +4331,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "generate_diagnostic_report",
@@ -4185,7 +4352,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "diagnose_scene",
@@ -4205,7 +4373,1943 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_compute_backend",
+  "id": "GPU-01",
+  "layer": "interop",
+  "group": "compute",
+  "dispatch": "sdk",
+  "description": "Which device (cupy / torch / numpy) runs the heavy kernels.",
+  "params": [],
+  "mutates": false
+ },
+ {
+  "name": "import_gaussian_asset",
+  "id": "IO-01",
+  "layer": "interop",
+  "group": "import",
+  "dispatch": "sdk",
+  "description": "Load PLY / NPZ / SPLAT plus its spec.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "representation",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "apply_spec",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "export_gaussian_asset",
+  "id": "IO-02",
+  "layer": "interop",
+  "group": "export",
+  "dispatch": "sdk",
+  "description": "Write gaussians and the asset spec.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "format",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "write_spec",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "convert_gaussian_representation",
+  "id": "IO-03",
+  "layer": "interop",
+  "group": "convert",
+  "dispatch": "sdk",
+  "description": "3DGS <-> 2DGS conversion.",
+  "params": [
+   {
+    "name": "target",
+    "default": "2DGS",
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "export_material_metadata",
+  "id": "IO-04",
+  "layer": "interop",
+  "group": "export",
+  "dispatch": "sdk",
+  "description": "Per-region PBR values and BRDF adapter.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "export_region_annotations",
+  "id": "IO-05",
+  "layer": "interop",
+  "group": "export",
+  "dispatch": "sdk",
+  "description": "Region names, semantics and gaussian ids.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "validate_asset_compatibility",
+  "id": "IO-06",
+  "layer": "interop",
+  "group": "validate",
+  "dispatch": "sdk",
+  "description": "Can a consumer's requirements load this asset?",
+  "params": [
+   {
+    "name": "spec",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "required",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "describe_asset_file",
+  "id": "IO-07",
+  "layer": "interop",
+  "group": "validate",
+  "dispatch": "sdk",
+  "description": "Inspect a file without loading it.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": true
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_asset_spec",
+  "id": "IO-08",
+  "layer": "interop",
+  "group": "validate",
+  "dispatch": "sdk",
+  "description": "The versioned GSAssetSpec of an object.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_material_node_tree",
+  "id": "NT-01",
+  "layer": "material_graph",
+  "group": "read",
+  "dispatch": "sdk",
+  "description": "IR graph of a material (Blender or internal).",
+  "params": [
+   {
+    "name": "material",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "create_material_node",
+  "id": "NT-02",
+  "layer": "material_graph",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Add a node to a graph.",
+  "params": [
+   {
+    "name": "node_type",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "params",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "inputs",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "connect_material_nodes",
+  "id": "NT-03",
+  "layer": "material_graph",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Connect two nodes.",
+  "params": [
+   {
+    "name": "from_node",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "to_node",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "from_socket",
+    "default": "Color",
+    "required": false
+   },
+   {
+    "name": "to_socket",
+    "default": "Base Color",
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "modify_shader_parameter",
+  "id": "NT-04",
+  "layer": "material_graph",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Set a BSDF parameter.",
+  "params": [
+   {
+    "name": "parameter",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "value",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "node",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "replace_shader_node",
+  "id": "NT-05",
+  "layer": "material_graph",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Swap a node for another type.",
+  "params": [
+   {
+    "name": "node",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "node_type",
+    "default": "principled",
+    "required": false
+   },
+   {
+    "name": "params",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "create_procedural_material",
+  "id": "NT-06",
+  "layer": "material_graph",
+  "group": "procedural",
+  "dispatch": "sdk",
+  "description": "Standard graph for metal / matte / plastic / ceramic.",
+  "params": [
+   {
+    "name": "preset",
+    "default": "metal",
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "bake_material_to_gaussians",
+  "id": "NT-07",
+  "layer": "material_graph",
+  "group": "bake",
+  "dispatch": "sdk",
+  "description": "Evaluate the graph into per-gaussian material.",
+  "params": [
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "validate_material_graph",
+  "id": "NT-08",
+  "layer": "material_graph",
+  "group": "validate",
+  "dispatch": "sdk",
+  "description": "Structural check: outputs, cycles, unsupported nodes.",
+  "params": [
+   {
+    "name": "graph_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diagnose_material_geometry_coupling",
+  "id": "JD-01",
+  "layer": "joint",
+  "group": "coupling",
+  "dispatch": "sdk",
+  "description": "Material and normals disagreeing on a region.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diagnose_lighting_material_ambiguity",
+  "id": "JD-02",
+  "layer": "joint",
+  "group": "lighting",
+  "dispatch": "sdk",
+  "description": "Colour that could come from albedo or the light.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diagnose_brdf_inconsistency",
+  "id": "JD-03",
+  "layer": "joint",
+  "group": "brdf",
+  "dispatch": "sdk",
+  "description": "Highlights that ignore the light or are missing.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diagnose_normal_material_conflict",
+  "id": "JD-04",
+  "layer": "joint",
+  "group": "normals",
+  "dispatch": "sdk",
+  "description": "Normals disagreeing while material agrees.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "rank_possible_error_sources",
+  "id": "JD-05",
+  "layer": "joint",
+  "group": "ranking",
+  "dispatch": "sdk",
+  "description": "Ranked causes for a described symptom.",
+  "params": [
+   {
+    "name": "symptom",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "recommend_diagnostic_experiment",
+  "id": "JD-06",
+  "layer": "joint",
+  "group": "ranking",
+  "dispatch": "sdk",
+  "description": "The next measurement that settles the cause.",
+  "params": [
+   {
+    "name": "symptom",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "ground_text_to_region",
+  "id": "MG-01",
+  "layer": "grounding",
+  "group": "text",
+  "dispatch": "sdk",
+  "description": "Text description to a gaussian region.",
+  "params": [
+   {
+    "name": "query",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "create_region",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "embedder",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.5,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "ground_image_to_region",
+  "id": "MG-02",
+  "layer": "grounding",
+  "group": "image",
+  "dispatch": "sdk",
+  "description": "Reference image to a gaussian region.",
+  "params": [
+   {
+    "name": "reference",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "embedder",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.5,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "ground_point_to_gaussian",
+  "id": "MG-03",
+  "layer": "grounding",
+  "group": "geometry",
+  "dispatch": "sdk",
+  "description": "3D point to the gaussian there and its surface patch.",
+  "params": [
+   {
+    "name": "point",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "radius",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "grow",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "ground_pixel_to_gaussian",
+  "id": "MG-04",
+  "layer": "grounding",
+  "group": "geometry",
+  "dispatch": "sdk",
+  "description": "Pixel to the gaussians under it.",
+  "params": [
+   {
+    "name": "x",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "y",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "radius",
+    "default": 1,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "ground_bbox_to_region",
+  "id": "MG-05",
+  "layer": "grounding",
+  "group": "geometry",
+  "dispatch": "sdk",
+  "description": "2D or 3D bounding box to a region.",
+  "params": [
+   {
+    "name": "bbox",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "space",
+    "default": "world",
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "mode",
+    "default": "inside",
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "ground_multimodal_query",
+  "id": "MG-06",
+  "layer": "grounding",
+  "group": "fusion",
+  "dispatch": "sdk",
+  "description": "Combine text, image, point, pixel and box descriptions.",
+  "params": [
+   {
+    "name": "text",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "point",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "pixel",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "bbox",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "bbox_space",
+    "default": "world",
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "strip_plane",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "combine",
+    "default": "intersect",
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "resolve_ambiguous_region",
+  "id": "MG-07",
+  "layer": "grounding",
+  "group": "fusion",
+  "dispatch": "sdk",
+  "description": "Score candidate regions and pick one.",
+  "params": [
+   {
+    "name": "query",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_candidates",
+    "default": 5,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "register_region_alias",
+  "id": "MG-08",
+  "layer": "grounding",
+  "group": "fusion",
+  "dispatch": "sdk",
+  "description": "Another name for an existing region.",
+  "params": [
+   {
+    "name": "region_id",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "alias",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "get_observation_uncertainty",
+  "id": "AP-01",
+  "layer": "active",
+  "group": "uncertainty",
+  "dispatch": "sdk",
+  "description": "Per-gaussian uncertainty from what has been observed.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "find_unobserved_regions",
+  "id": "AP-02",
+  "layer": "active",
+  "group": "uncertainty",
+  "dispatch": "sdk",
+  "description": "Clusters of gaussians no view has seen yet.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cells",
+    "default": 6,
+    "required": false
+   },
+   {
+    "name": "min_gaussians",
+    "default": 24,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "estimate_view_information_gain",
+  "id": "AP-03",
+  "layer": "active",
+  "group": "planning",
+  "dispatch": "sdk",
+  "description": "Uncertainty a candidate view would remove.",
+  "params": [
+   {
+    "name": "position",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "target",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "lighting",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "suggest_next_best_view",
+  "id": "AP-04",
+  "layer": "active",
+  "group": "planning",
+  "dispatch": "sdk",
+  "description": "Ranked next views to capture.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "candidates",
+    "default": 32,
+    "required": false
+   },
+   {
+    "name": "top",
+    "default": 5,
+    "required": false
+   },
+   {
+    "name": "lighting",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "min_gain",
+    "default": 0.0001,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "capture_targeted_view",
+  "id": "AP-05",
+  "layer": "active",
+  "group": "planning",
+  "dispatch": "sdk",
+  "description": "Render a targeted view and update observation stats.",
+  "params": [
+   {
+    "name": "position",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "target",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "lighting",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "verify_region_visibility",
+  "id": "AP-06",
+  "layer": "active",
+  "group": "verify",
+  "dispatch": "sdk",
+  "description": "Has a region been seen from enough directions?",
+  "params": [
+   {
+    "name": "region_id",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "min_ratio",
+    "default": 0.9,
+    "required": false
+   },
+   {
+    "name": "min_views",
+    "default": 1,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "plan_observation_sequence",
+  "id": "AP-07",
+  "layer": "active",
+  "group": "planning",
+  "dispatch": "sdk",
+  "description": "A short sequence of views that covers the rest.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "views",
+    "default": 6,
+    "required": false
+   },
+   {
+    "name": "candidates",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "target_uncertainty",
+    "default": 0.05,
+    "required": false
+   },
+   {
+    "name": "lightings",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "preview_action",
+  "id": "SF-01",
+  "layer": "safety",
+  "group": "preview",
+  "dispatch": "sdk",
+  "description": "What a call would touch, without running it.",
+  "params": [
+   {
+    "name": "action",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "args",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "estimate_action_impact",
+  "id": "SF-02",
+  "layer": "safety",
+  "group": "preview",
+  "dispatch": "sdk",
+  "description": "Predicted reach and risk score of a call.",
+  "params": [
+   {
+    "name": "action",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "args",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "validate_action_scope",
+  "id": "SF-03",
+  "layer": "safety",
+  "group": "scope",
+  "dispatch": "sdk",
+  "description": "Is the action confined to the declared scope?",
+  "params": [
+   {
+    "name": "action",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "args",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "allowed_region",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "allowed_indices",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "raise_on_violation",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "set_protected_regions",
+  "id": "SF-04",
+  "layer": "safety",
+  "group": "scope",
+  "dispatch": "sdk",
+  "description": "Make regions (or an object) immutable.",
+  "params": [
+   {
+    "name": "regions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "whole_object",
+    "default": false,
+    "required": false
+   },
+   {
+    "name": "reason",
+    "default": "",
+    "required": false
+   },
+   {
+    "name": "clear",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "set_operation_constraints",
+  "id": "SF-05",
+  "layer": "safety",
+  "group": "scope",
+  "dispatch": "sdk",
+  "description": "Limits enforced on every mutating call.",
+  "params": [
+   {
+    "name": "forbidden_tools",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_affected_ratio",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "param_ranges",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "strict",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "require_approval",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "reset",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "request_action_approval",
+  "id": "SF-06",
+  "layer": "safety",
+  "group": "approval",
+  "dispatch": "sdk",
+  "description": "Request / grant a one-shot approval token.",
+  "params": [
+   {
+    "name": "action",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "args",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "reason",
+    "default": "",
+    "required": false
+   },
+   {
+    "name": "approve",
+    "default": false,
+    "required": false
+   },
+   {
+    "name": "token",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "verify_postconditions",
+  "id": "SF-07",
+  "layer": "safety",
+  "group": "verify",
+  "dispatch": "sdk",
+  "description": "Re-check the committed state after an action.",
+  "params": [
+   {
+    "name": "action",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "args",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_gaussian_attributes",
+  "id": "DF-01",
+  "layer": "diff",
+  "group": "attributes",
+  "dispatch": "sdk",
+  "description": "Per-attribute deltas between two versions.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.000001,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 32,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_geometry",
+  "id": "DF-02",
+  "layer": "diff",
+  "group": "geometry",
+  "dispatch": "sdk",
+  "description": "Movement / deformation between two versions.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_region_structure",
+  "id": "DF-03",
+  "layer": "diff",
+  "group": "regions",
+  "dispatch": "sdk",
+  "description": "Region set changes: added, removed, resized.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_material_parameters",
+  "id": "DF-04",
+  "layer": "diff",
+  "group": "material",
+  "dispatch": "sdk",
+  "description": "Per-parameter and per-region material change.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_rendering",
+  "id": "DF-05",
+  "layer": "diff",
+  "group": "render",
+  "dispatch": "sdk",
+  "description": "PSNR / SSIM / pixel difference of the same view.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "compare_asset_versions",
+  "id": "DF-06",
+  "layer": "diff",
+  "group": "report",
+  "dispatch": "sdk",
+  "description": "All diffs in one structured answer.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "include_render",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "generate_asset_change_report",
+  "id": "DF-07",
+  "layer": "diff",
+  "group": "report",
+  "dispatch": "sdk",
+  "description": "Readable change report with numbers.",
+  "params": [
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "after",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "write",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "build_surface_graph",
+  "id": "GB-01",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Build or reuse the surface adjacency graph of an object or region.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "component",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "k",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "tang_cos",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "normal_cos",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "use_visibility",
+    "default": false,
+    "required": false
+   },
+   {
+    "name": "rebuild",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_surface_neighbors",
+  "id": "GB-02",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Surface neighbours of one or more gaussians.",
+  "params": [
+   {
+    "name": "indices",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "hops",
+    "default": 1,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 32,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_surface_connectivity",
+  "id": "GB-03",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Degree, density and component count of the surface graph.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "detect_surface_components",
+  "id": "GB-04",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Connected surface components (parts) and debris.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "min_size",
+    "default": 32,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 32,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "detect_material_boundaries",
+  "id": "GB-05",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Gaussians whose surface neighbours disagree on material.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.15,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 4000,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "trace_surface_path",
+  "id": "GB-06",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Shortest path between two gaussians along the surface.",
+  "params": [
+   {
+    "name": "start",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "end",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_steps",
+    "default": 100000,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_surface_geodesic_distance",
+  "id": "GB-07",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Geodesic distance from one gaussian across the surface.",
+  "params": [
+   {
+    "name": "source",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_nodes",
+    "default": 200000,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "detect_surface_gaps",
+  "id": "GB-08",
+  "layer": "surface",
+  "group": "graph",
+  "dispatch": "sdk",
+  "description": "Holes and cracks: isolated or sparse surface neighbourhoods.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "radius_factor",
+    "default": 2.5,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 64,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "get_gaussian_identity",
+  "id": "ID-01",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "Stable id, lineage links and state of a few gaussians.",
+  "params": [
+   {
+    "name": "indices",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "track_gaussian_lineage",
+  "id": "ID-02",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "Walk origin / merge / split links around a gaussian.",
+  "params": [
+   {
+    "name": "stable_id",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "depth",
+    "default": 4,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "match_gaussians",
+  "id": "ID-03",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "Match gaussians between two asset versions (ids, then geometry).",
+  "params": [
+   {
+    "name": "source",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "target",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_distance",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "allow_merge",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "track_region_lineage",
+  "id": "ID-04",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "Trace a region across edits: survived, died, born, moved.",
+  "params": [
+   {
+    "name": "region_id",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "label",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "snapshot",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "resolve_stale_selection",
+  "id": "ID-05",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "Repair a selection whose ids no longer exist.",
+  "params": [
+   {
+    "name": "indices",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "radius",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "position",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "get_identity_confidence",
+  "id": "ID-06",
+  "layer": "identity",
+  "group": "identity",
+  "dispatch": "sdk",
+  "description": "How trustworthy the ids are for this asset / match.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "source",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_distance",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
  },
  {
   "name": "get_operation_history",
@@ -4225,7 +6329,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_operation_detail",
@@ -4240,7 +6345,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "undo_action",
@@ -4249,7 +6355,8 @@
   "group": "history",
   "dispatch": "sdk",
   "description": "Undo the last action.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "redo_action",
@@ -4258,7 +6365,8 @@
   "group": "history",
   "dispatch": "sdk",
   "description": "Redo the last undone action.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "rollback_iteration",
@@ -4273,7 +6381,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "create_checkpoint",
@@ -4288,7 +6397,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "restore_checkpoint",
@@ -4303,7 +6413,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "compare_checkpoints",
@@ -4323,7 +6434,8 @@
     "default": null,
     "required": true
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "export_operation_log",
@@ -4338,7 +6450,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "get_task_status",
@@ -4347,7 +6460,8 @@
   "group": "control",
   "dispatch": "sdk",
   "description": "Task status and budget.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "pause_task",
@@ -4356,7 +6470,8 @@
   "group": "control",
   "dispatch": "sdk",
   "description": "Pause the task.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "resume_task",
@@ -4365,7 +6480,8 @@
   "group": "control",
   "dispatch": "sdk",
   "description": "Resume the task.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "stop_task",
@@ -4374,7 +6490,8 @@
   "group": "control",
   "dispatch": "sdk",
   "description": "Stop the task.",
-  "params": []
+  "params": [],
+  "mutates": false
  },
  {
   "name": "set_iteration_limit",
@@ -4389,7 +6506,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "set_operation_budget",
@@ -4404,7 +6522,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "validate_action",
@@ -4424,7 +6543,8 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "execute_action",
@@ -4448,8 +6568,14 @@
     "name": "verify",
     "default": null,
     "required": false
+   },
+   {
+    "name": "approval",
+    "default": null,
+    "required": false
    }
-  ]
+  ],
+  "mutates": false
  },
  {
   "name": "verify_action",
@@ -4469,6 +6595,7 @@
     "default": null,
     "required": false
    }
-  ]
+  ],
+  "mutates": false
  }
 ]

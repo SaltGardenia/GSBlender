@@ -1,22 +1,9 @@
 import { Code } from '../components/Code'
 import { H2, H3, Note, Table } from '../components/doc'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { useI18n } from '../i18n'
 
-export function PluginsPage({ onHeadings }: PageProps) {
+export function PluginsPage() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'what-we-read', text: t('What we expect from an importer') },
-      { id: 'supported', text: t('Supported today') },
-      { id: 'native', text: t('Native import: PLY and the derived table') },
-      { id: 'adapter', text: t('Writing an adapter') },
-      { id: 'scene-reads', text: t('Scene reads still work') },
-      { id: 'coordinate-systems', text: t('Coordinate systems') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

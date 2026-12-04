@@ -102,5 +102,6 @@ def test_geometry_tools(sdk):
     assert "checks" in v
     d = sdk.duplicate_gaussians(region_id="top")
     assert d["duplicated"] > 0
-    rep = sdk.repair_gaussians()
+    rep = sdk.execute_action("repair_gaussians", {},
+                             approval=sdk.request_action_approval("repair_gaussians", {}, approve=True)["token"]).result
     assert rep["objects"]

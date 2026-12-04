@@ -1,25 +1,10 @@
 import { Note, Table, H2, H3, Anchor } from '../components/doc'
 import { to } from '../lib/router'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { LAYERS, totalTools } from '../lib/catalog'
 import { useI18n } from '../i18n'
 
-export function Architecture({ onHeadings }: PageProps) {
+export function Architecture() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'layers', text: t('Layers') },
-      { id: 'session', text: t('A session is the only stateful thing') },
-      { id: 'render-paths', text: t('Two image spaces') },
-      { id: 'protocol', text: t('The return protocol') },
-      { id: 'transactions', text: t('Edits are transactions') },
-      { id: 'execute-verify', text: t('execute → verify → commit / roll back') },
-      { id: 'finding-things', text: t('Finding things') },
-      { id: 'next', text: t('Where each layer ends') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>

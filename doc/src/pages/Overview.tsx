@@ -1,21 +1,59 @@
 import { Code } from '../components/Code'
 import { LAYERS, layerCounts, totalTools } from '../lib/catalog'
-import { usePageHeadings } from '../lib/headings'
-import type { PageProps } from '../lib/headings'
 import { to } from '../lib/router'
 import { useI18n } from '../i18n'
 
-export function Overview({ onHeadings }: PageProps) {
+
+/**
+ * What the library can do, shown rather than listed: every picture is produced
+ * by the tools on a real reconstruction in ``data/`` (see
+ * ``tools/blender/make_phase2_figures.py``).
+ */
+const GALLERY = [
+  {
+    src: '/p2-grounding.png',
+    title: 'Select by what you say, point at or frame',
+    body: 'Text, a 3D point, a pixel or a 2D box all resolve to the same region, so an agent never has to hand-pick indices.',
+  },
+  {
+    src: '/p2-asset-diff.png',
+    title: 'Edit material, then see exactly what changed',
+    body: 'Albedo, roughness and metallic on one band; the diff shows which pixels moved and that nothing outside the region did.',
+  },
+  {
+    src: '/p2-brdf-states.png',
+    title: 'Render a physically based material response',
+    body: 'Metallic-GGX BRDF with environment lighting: the highlight follows the light, widens with roughness and shrinks on a dielectric.',
+  },
+  {
+    src: '/p2-action-safety.png',
+    title: 'Constrain an edit to a declared scope',
+    body: 'Protected regions, parameter ranges and a size cap: a whole-asset edit is refused, the scoped one is applied and verified.',
+  },
+  {
+    src: '/p2-identity-lineage.png',
+    title: 'Keep regions through edits, deletions and compaction',
+    body: 'Row order changes on every structural edit; stable ids do not, so a named handle still names the same surface afterwards.',
+  },
+  {
+    src: '/p2-surface-graph.png',
+    title: 'Know which surface is which, not just what is near',
+    body: 'Surface adjacency, components, paths and geodesic distance; neighbours across a gap are rejected instead of bridged.',
+  },
+  {
+    src: '/p2-active-perception.png',
+    title: 'Decide where to look next',
+    body: 'Uncertainty per gaussian and a suggested next view: one view observes ~19% of the surface, a second raises it to ~26%.',
+  },
+  {
+    src: '/p2-interop.png',
+    title: 'Move the asset between tools without losing it',
+    body: 'PLY, SPLAT and NPZ with a versioned spec; export, re-import and the edit — material and regions — survive the round trip.',
+  },
+]
+
+export function Overview() {
   const { t } = useI18n()
-  usePageHeadings(
-    [
-      { id: 'idea', text: t('The split this library makes') },
-      { id: 'modules', text: t('Eight modules') },
-      { id: 'first-hour', text: t('An honest first hour') },
-      { id: 'constraints', text: t('Constraints worth knowing early') },
-    ],
-    onHeadings,
-  )
 
   return (
     <>
@@ -54,6 +92,26 @@ export function Overview({ onHeadings }: PageProps) {
           </a>
         </div>
       </header>
+
+      <h2 id="results" data-heading="2">
+        {t('What it can do, shown on a real asset')}
+      </h2>
+      <p>
+        {t(
+          'Not a feature list: each picture is the output of the tools on a reconstruction from data/, before and after an edit where that is the point.',
+        )}
+      </p>
+      <div className="gallery">
+        {GALLERY.map((item) => (
+          <figure key={item.src} className="gallery__item">
+            <img src={item.src} className="gallery__img" alt={t(item.title)} loading="lazy" />
+            <figcaption>
+              <b>{t(item.title)}</b>
+              <span>{t(item.body)}</span>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
 
       <h2 id="idea" data-heading="2">
         {t('The split this library makes')}
@@ -146,6 +204,15 @@ sdk.evaluate_region_quality("metal_handle")`}
           )}
         </li>
       </ul>
+
+      <figure className="hero-figure">
+        <img src="/p2-grounding.png" alt={t("The same asset selected four ways: by point, by pixel, by a 2D box, and as loaded")} loading="lazy" />
+        <figcaption>
+          {t(
+            'One reconstruction, four ways to address it: a point on the surface, a pixel, a 2D box on the camera, and the asset itself.',
+          )}
+        </figcaption>
+      </figure>
     </>
   )
 }
