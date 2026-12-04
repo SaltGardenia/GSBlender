@@ -19,6 +19,7 @@ import { ToolsPage } from './pages/Tools'
 import { Concepts } from './pages/Concepts'
 import { PluginsPage } from './pages/Plugins'
 import { BlenderPage } from './pages/Blender'
+import { PhaseTwoPage } from './pages/PhaseTwo'
 import { useI18n } from './i18n'
 
 const START = PAGES.filter((p) => p.group === 'start')
@@ -206,6 +207,8 @@ function Page({ path, onHeadings }: { path: string; onHeadings: (h: Heading[]) =
       return <PluginsPage onHeadings={onHeadings} />
     case '/blender':
       return <BlenderPage onHeadings={onHeadings} />
+    case '/phase-2':
+      return <PhaseTwoPage onHeadings={onHeadings} />
     default: {
       const dl = LAYERS.find((l) => l.href === path)
       return dl ? <ModulePage layer={dl} onHeadings={onHeadings} /> : <Overview onHeadings={onHeadings} />

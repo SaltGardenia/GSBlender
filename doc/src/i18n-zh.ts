@@ -27,7 +27,94 @@ export const zh: Record<string, string> = {
     '会把整个物体装进画面；会话会保留这台相机，之后每次渲染都用同一机位，直到你移动它。',
   'lists all {n} tools alphabetically by layer and group.': '按层与分组列出全部 {n} 个工具。',
   'tool reference': '工具参考',
-  // ---------------------------------------------------------------- chrome --
+  
+  // ------------------------------------------------------------- phase 2 --
+  'Tools in this chapter': '本章工具',
+  'Developer documentation':
+    '开发者文档',
+  'Reliable reasoning over 3DGS assets':
+    '对 3DGS 资产进行可靠推理',
+  'The first phase taught the toolkit to operate a 3DGS asset. This phase makes it able to understand, reason about, modify and verify one: stable identities, surface relationships, version diffs, safety, active observation, grounding, joint diagnosis, material graphs and portable assets.':
+    '第一阶段让工具包能够操作 3DGS 资产；这一阶段让它能够理解、推理、修改并验证资产：稳定身份、表面关系、版本差异、操作安全、主动观察、多模态定位、联合诊断、材质节点图与可移植资产。',
+  'chapters':
+    '章',
+  'Every tool is verified on real assets.':
+    '每个工具都在真实资产上验证过。',
+  'tools/blender/verify_phase2_identity_surface.py runs all of these tools inside Blender on the reconstructions in data/ and fails the run when an invariant breaks, for example an id changing after compaction or a path leaving its surface.':
+    'tools/blender/verify_phase2_identity_surface.py 会在 Blender 中对 data/ 里的重建资产依次运行这些工具，不变量一旦被破坏就让整次运行失败，例如压缩后 id 发生变化、或路径离开了它所在的表面。',
+  'Identity tracking':
+    '身份追踪',
+  'Row indices are not identities. Every edit renumbers them, so the toolkit keeps a stable id and a lineage table per gaussian.':
+    '行号不是身份。每次编辑都会重新编号，因此工具包为每个高斯保留稳定的 id 和一张谱系表。',
+  'Deletion, compaction, duplication and merges all update the id table, so a region drawn before an optimisation still names the same surface afterwards.':
+    '删除、压缩、复制与合并且都会更新 id 表，所以优化之前画出的区域，事后仍然指向同一块表面。',
+  'When a selection is stale, resolve_stale_selection finds the live gaussian at the remembered position instead of silently selecting shifted rows.':
+    '选择集失效时，resolve_stale_selection 会按记住的位置找到仍然存在的高斯，而不是悄悄选中位置已经错位的行。',
+  'Surface relationship graph':
+    '表面关系图',
+  'Two gaussians can be millimetres apart and still belong to opposite sides of a handle. Edges here test the tangent plane, facing normals and local spacing.':
+    '两个高斯可能只隔几毫米，却分属把手的两面。这里的边会同时检查切平面、法线朝向与局部间距。',
+  'Normals are fitted from the geometry (local PCA, oriented away from the centre) so flat or identical splat orientations in a reconstruction do not collapse the graph.':
+    '法线由几何本身拟合（局部 PCA，朝外定向），因此重建中朝向扁平或完全一致的高斯不会让图塌缩。',
+  'Paths, geodesic distances, components and gap detection all run on the same graph, which makes them consistent with each other.':
+    '路径、测地距离、连通分量与空洞检测都运行在同一张图上，彼此之间保持一致。',
+  'Asset diff':
+    '资产差异',
+  'An edit succeeded is not the same as an edit did what you meant. The diff tools compare two objects, checkpoints or files.':
+    '“编辑成功”不等于“编辑做对了”。差异工具会比较两个对象、检查点或文件。',
+  'Gaussians are matched by stable id first and by position second, so versions written by another tool still line up.':
+    '高斯先按稳定 id 匹配，再按位置匹配，因此由其他工具写出的版本也能对上。',
+  'The material diff reports how many gaussians changed outside the region you meant to edit — the leak an agent usually misses.':
+    '材质差异会报告有多少高斯在目标区域之外被改动——这是 Agent 最容易忽略的泄漏。',
+  'Action safety':
+    '操作安全',
+  'The dangerous failure is an action that succeeds on the wrong gaussians. Every tool is classified, previewed and re-checked.':
+    '最危险的失败是操作成功了、却改到了错误的高斯。因此每个工具都会被分类、预览并复查。',
+  'Tools are read-only, reversible, destructive or external. Destructive tools need a one-shot approval token; parameter ranges, protected regions and size caps are enforced as soon as they are declared.':
+    '工具分为只读、可逆、破坏性与外部四类。破坏性工具需要一次性审批令牌；参数范围、保护区域与影响上限一经声明即刻生效。',
+  'Post-conditions re-check the committed state: undo must be possible and protected regions must not appear in what the action wrote.':
+    '后置条件会复查提交后的状态：必须可以撤销，且受保护区域不能出现在这次操作写入的内容里。',
+  'Active perception':
+    '主动感知',
+  'A turntable asks “what does it look like from here”. Active perception asks “which direction would teach me the most”.':
+    '转台问的是“从这里看是什么样”，主动感知问的是“从哪个方向看能学到最多”。',
+  'Uncertainty combines material (seen from one direction only), geometry (unseen or once-seen) and lighting (a highlight needs a second view).':
+    '不确定性综合了材质（只从一个方向看到过）、几何（未见或只见过一次）与光照（高光需要第二个视角）三部分。',
+  'A view is “observed” when a gaussian owns a pixel, not merely when its footprint reaches the frame — back faces of a dense surface reach every pixel.':
+    '高斯“被观察到”是指它占据了某个像素，而不仅仅是它的投影落进了画面——致密表面的背面同样会落到每个像素上。',
+  'Multimodal grounding':
+    '多模态定位',
+  'Text, an image, a point, a pixel, a box — every description ends in the same region, and a part keeps its name across mentions.':
+    '文本、图像、点、像素、包围盒——每种描述最终都落到同一个区域，同一部件在多次提及之间保持同一个名字。',
+  'Named parts resolve to their region by name or alias; property words (metallic, matte, bright, red) are measured on the asset.':
+    '有名字的部件按名称或别名解析到区域；属性词（金属、哑光、明亮、红色）则直接在资产上测量。',
+  'Model-backed grounding (SAM-style text prompters, reference-image matchers) plugs in through an embedder when the toolkit cannot measure the description itself.':
+    '当工具包无法自行测量该描述时，可以接入模型作为 embedder（SAM 类文本提示分割、参考图匹配）。',
+  'Joint diagnosis':
+    '联合诊断',
+  'A symptom has several causes. Every candidate comes with evidence, a confidence and the experiment that would settle it.':
+    '一个症状往往有多个原因。每个候选原因都附带证据、置信度，以及能定论它的实验。',
+  'A cause only reaches high confidence when a measurement isolates it; otherwise the confidence stays low and the recommendation says which experiment separates it from the alternative.':
+    '只有当某个测量能把原因隔离出来时，它的置信度才会升高；否则置信度保持较低，建议会说明哪个实验能把它和另一种解释区分开。',
+  'The highlight checks render the region under two environments: a highlight that does not move with the light is not a highlight.':
+    '高光检查会在两种环境下渲染该区域：不随光移动的高光就不是高光。',
+  'Material graph and IR':
+    '材质节点图与 IR',
+  'Blender materials are node trees; the rasteriser and IRGS want eight numbers. The material IR sits between them, with explicit adapters.':
+    'Blender 材质是节点树，而光栅化器与 IRGS 只需要几个数值。材质 IR 位于两者之间，并通过显式适配器转换。',
+  'Graphs are validated (missing output link, cycles, unsupported nodes) before they are applied, and baked into per-gaussian albedo / roughness / metallic for the gaussian adapters.':
+    '节点图在应用之前会先校验（缺少输出连线、存在环、含不支持的节点），然后为高斯适配器烘焙成逐高斯的 albedo / 粗糙度 / 金属度。',
+  'When Blender is available the same graph is written to a real material; otherwise the IR records exactly what would have been created.':
+    'Blender 可用时，同一张图会写入真实材质；否则 IR 会准确记录本应创建的内容。',
+  'Interoperability':
+    '互操作',
+  'One asset description, versioned, written next to the data: representation, units, frame, SH degree, norms, material space, ids and regions.':
+    '一份版本化的资产描述，与数据写在一起：表示形式、单位、坐标系、SH 阶数、法线约定、材质参数空间、id 与区域。',
+  'PLY, NPZ and the compact SPLAT record are read and written; 3DGS and 2DGS convert by flattening or restoring the thinnest axis, and the spec records which convention is in use.':
+    'PLY、NPZ 与紧凑的 SPLAT 记录都可读写；3DGS 与 2DGS 通过压扁或恢复最薄轴互转，spec 会记录当前使用的约定。',
+  'A consumer states what it needs (representation, SH degree, normal convention) and validate_asset_compatibility answers from the spec instead of guessing.':
+    '使用方声明自己的需求（表示形式、SH 阶数、法线约定），validate_asset_compatibility 会依据 spec 回答，而不是靠猜测。',
+// ---------------------------------------------------------------- chrome --
   'Search tools and pages': '搜索工具与页面',
   'Search ({mod} K)': '搜索（{mod} K）',
   'Search tools, modules and concepts…': '搜索工具、模块与概念…',

@@ -18,6 +18,7 @@ block of each gaussian is touched, so the cost scales with on-screen area.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
@@ -34,6 +35,12 @@ SH_C3 = (
     -0.4570457994644658, 1.445305721320277, -0.5900435899266435,
 )
 ALPHA_CUTOFF = 2.0 / 255.0
+#: Scatter the splat accumulation on the GPU when a device is available.
+#: Measured 3.4x *slower* than numpy on a 137k-splat, 512x512 render: the loop
+#: issues one tiny scatter per 64x64 tile (thousands of kernel launches plus a
+#: device->host copy each), which outweighs the arithmetic.  Kept as a switch
+#: for hardware where the offload wins, off by default.
+GPU_SPLAT = os.environ.get("GSBLENDER_GPU_SPLAT", "0") in ("1", "true", "on")
 #: flatten residual 2DGS slivers into resolution aware isotropic surfels
 FLAT_SURFELS = True
 TILE = 64
@@ -295,9 +302,23 @@ def rasterize(
                 continue
             counts += np.bincount(src, minlength=n)
             li = (py - ty) * (tx1 - tx) + (px - tx)
-            np.add.at(alpha_img, (ty + li // (tx1 - tx), tx + li % (tx1 - tx)), a)
-            for ci in range(3):
-                np.add.at(colbuf, (ty + li // (tx1 - tx), tx + li % (tx1 - tx), ci), a * col[src, ci])
+            yy = ty + li // (tx1 - tx)
+            xx = tx + li % (tx1 - tx)
+            # the scatter-add (six np.add.at calls per tile) is the inner loop:
+            # run it on the device and add the tile's contribution in one go
+            from gsblender.core import gpu as _gpu
+
+            acc = _gpu.splat_accumulate_tile(a, xx, yy, col[src], width, height) if GPU_SPLAT else None
+            if acc is not None:
+                t_col, t_a = acc
+                # the tile result covers the splats' own bounding box
+                by0, bx0 = int(yy.min()), int(xx.min())
+                colbuf[by0:by0 + t_col.shape[0], bx0:bx0 + t_col.shape[1]] += t_col
+                alpha_img[by0:by0 + t_a.shape[0], bx0:bx0 + t_a.shape[1]] += t_a
+            else:
+                np.add.at(alpha_img, (yy, xx), a)
+                for ci in range(3):
+                    np.add.at(colbuf, (yy, xx, ci), a * col[src, ci])
             # nearest splat strong enough to own the pixel
             hit = a > ID_MIN_ALPHA
             if hit.any():

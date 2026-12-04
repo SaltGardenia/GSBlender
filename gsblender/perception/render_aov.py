@@ -113,9 +113,17 @@ class PerceptionRenderer:
             stats["id_coverage"] = float((main.gaussian_id >= 0).mean())
             stats["distinct_ids"] = int(len(np.unique(main.gaussian_id))) - (1 if (main.gaussian_id < 0).any() else 0)
         if collect_visibility:
+            # "seen" means the splat owns at least one pixel, i.e. it is the
+            # front-most contributor there; ``visible_counts`` counts every splat
+            # whose footprint reaches a pixel, which includes the back side
+            ids = np.asarray(main.gaussian_id).reshape(-1)
+            ids = ids[ids >= 0]
+            seen = np.zeros(g.count, dtype=bool)
+            if ids.size:
+                seen[np.unique(ids)] = True
             prev = g.metadata.get("visible_counts")
             prev = np.zeros(g.count, np.int64) if prev is None else np.asarray(prev)
-            g.metadata["visible_counts"] = prev + (main.visible_counts > 0)
+            g.metadata["visible_counts"] = prev + seen
             g.metadata["captured_view_count"] = int(g.metadata.get("captured_view_count", 0) + 1)
             views = g.metadata.setdefault("captured_views", [])
             views.append(camera.name)

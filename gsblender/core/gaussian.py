@@ -140,6 +140,12 @@ class GaussianObject:
         self._roughness = roughness
         self._metallic = metallic
         self.deleted = np.zeros(n, dtype=bool)
+        # stable identity (plan 2, #1): survives deletion, compaction and
+        # duplication; ``lineage`` records origin / merge / split links
+        from gsblender.core.identity import ensure_ids, ensure_lineage
+
+        self.stable_id = ensure_ids(self)
+        self.lineage = ensure_lineage(self)
         self.metadata: Dict[str, Any] = dict(metadata or {})
         self.source_path = source_path
         self.extra_properties = dict(extra_properties or {})
@@ -348,16 +354,22 @@ class GaussianObject:
             return np.full(len(a), 0.5, dtype=np.float32)
         step = max(1, len(a) // 200000)
         idx = np.arange(0, len(a), step)
-        pos = self.position[idx]
+        # positions may have grown since the albedo was cached (duplication
+        # appends rows without patching the cached material arrays): work on the
+        # cached-sized prefix only
+        vals = a[idx]
+        pos = self.position[idx] if len(self.position) >= len(a) else self.position
+        if len(pos) != len(vals):
+            pos = pos[np.minimum(idx, len(pos) - 1)]
         # pick a coarse grid for a cheap neighbourhood variance
         cell = np.floor((pos - pos.min(0)) / max(1e-6, float((pos.max(0) - pos.min(0)).max()) / 64)).astype(np.int64)
         key = cell[:, 0] * 1000000 + cell[:, 1] * 1000 + cell[:, 2]
         _, inv, counts = np.unique(key, return_inverse=True, return_counts=True)
         mean = np.zeros((counts.shape[0], 3))
-        np.add.at(mean, inv, a[idx])
+        np.add.at(mean, inv, vals)
         mean /= counts[:, None]
         var = np.zeros(counts.shape[0])
-        np.add.at(var, inv, np.sum((a[idx] - mean[inv]) ** 2, axis=1))
+        np.add.at(var, inv, np.sum((vals - mean[inv]) ** 2, axis=1))
         var /= np.maximum(counts, 1)
         rough = 0.15 + 0.75 * np.clip(np.sqrt(var) / 0.25, 0, 1)
         out = np.empty(len(a), dtype=np.float32)
@@ -466,6 +478,14 @@ class GaussianObject:
 
     def delete(self, indices) -> int:
         idx = np.asarray(indices)
+        if idx.dtype == bool:
+            idx = np.nonzero(idx)[0]
+        if not hasattr(self, "removed_positions"):
+            self.removed_positions: Dict[int, List[float]] = {}
+        for r in idx.tolist():
+            self.removed_positions[int(self.stable_id[r])] = [float(x) for x in self.position[r]]
+        if len(self.removed_positions) > 50000:
+            self.removed_positions = dict(list(self.removed_positions.items())[-20000:])
         self.deleted[idx] = True
         self.metadata["deleted_total"] = int(self.deleted.sum())
         return int(idx.size)
@@ -492,12 +512,76 @@ class GaussianObject:
             self.normal = self.normal[keep]
         if self.disk_normal is not None:
             self.disk_normal = self.disk_normal[keep]
+
+        self.stable_id = self.stable_id[keep]
+        if getattr(self, 'lineage', None) is not None:
+            self.lineage = self.lineage[keep]
         self.deleted = np.zeros(self.count, dtype=bool)
+        self._renumber_references(keep)
         self.compute_covariance_scale()
+
+    def _renumber_references(self, keep: np.ndarray) -> None:
+        """Apply a compaction to everything that is indexed by row.
+
+        Region masks, the current selection and the action log all store
+        per-row arrays; if they are not renumbered with the same survival map
+        they silently start describing different gaussians.  The session hands
+        those owners over when it loads the object.
+        """
+        remap = np.full(len(keep), -1, dtype=np.int64)
+        remap[np.nonzero(keep)[0]] = np.arange(int(keep.sum()))
+
+        for rs in getattr(self, "_regions_ref", []) or []:
+            for reg in list(rs.material.values()) + list(rs.component.values()):
+                if reg.mask is not None and len(reg.mask) == len(keep):
+                    reg.mask = reg.mask[keep]
+                for attr in ("confidence", "observed"):
+                    arr = getattr(reg, attr, None)
+                    if arr is not None and len(arr) == len(keep):
+                        setattr(reg, attr, arr[keep])
+
+        sel = getattr(self, "_selection_ref", None)
+        if sel is not None and self.name in getattr(sel, "masks", {}):
+            mask = sel.masks[self.name]
+            if len(mask) == len(keep):
+                sel.masks[self.name] = mask[keep]
+
+        actions = getattr(self, "_actions_ref", None)
+        for rec in getattr(actions, "records", []) or []:
+            for side in ("before", "after"):
+                snap = getattr(rec, side, {}).get(self.name)
+                if not snap:
+                    continue
+                for fname, value in list(snap.items()):
+                    if isinstance(value, np.ndarray) and len(value) == len(keep):
+                        snap[fname] = value[keep]
+            idx_by = rec.details.get("_indices_by_object") if isinstance(rec.details, dict) else None
+            if isinstance(idx_by, dict) and self.name in idx_by:
+                rows = idx_by[self.name]
+                if rows is not None:
+                    rows = np.asarray(rows)
+                    if rows.size and int(rows.max()) < len(keep):
+                        new_rows = remap[rows]
+                        idx_by[self.name] = new_rows[new_rows >= 0]
+                    else:
+                        idx_by[self.name] = None
+            if rec.indices is not None and len(rec.indices) and int(np.max(rec.indices)) < len(keep):
+                new_rows = remap[np.asarray(rec.indices)]
+                if new_rows.size and int(new_rows.min()) >= 0:
+                    # ``indices`` belong to whichever object the record targeted;
+                    # only rewrite it when every row survived
+                    rec.indices = new_rows
 
     def subset(self, indices, name: Optional[str] = None) -> "GaussianObject":
         idx = np.asarray(indices)
-        return GaussianObject(
+        return self._subset_object(idx, name)
+
+    def strip_render_service(self) -> None:
+        """Detach the shared frame cache (a snapshot must not reuse it)."""
+        self.render_service = None
+
+    def _subset_object(self, idx, name=None) -> "GaussianObject":
+        sub = GaussianObject(
             name or f"{self.name}_subset", representation=self.representation,
             position=self.position[idx], rotation=self.rotation[idx], scale=self.scale[idx],
             opacity=self.opacity[idx], sh_dc=self.sh_dc[idx],
@@ -508,6 +592,11 @@ class GaussianObject:
             metallic=self._metallic[idx] if self._metallic is not None else None,
             metadata={"subset_of": self.name},
         )
+        if self.stable_id is not None:  # the subset keeps its source identities
+            sub.stable_id = self.stable_id[idx].copy()
+            if getattr(self, "lineage", None) is not None:
+                sub.lineage = self.lineage[idx].copy()
+        return sub
 
     def copy(self) -> "GaussianObject":
         return GaussianObject(

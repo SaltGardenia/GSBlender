@@ -411,14 +411,32 @@ class GSBlender:
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
     def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
 
-    def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None) -> ToolResult:
-        """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes)."""
+    def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None,
+                       approval: Optional[str] = None) -> ToolResult:
+        """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes).
+
+        Mutating calls pass the safety guard first (SF-03 .. SF-06): forbidden
+        tools, protected regions, scope caps and, for destructive tools, a
+        one-shot approval token (``approval=``).
+        """
         fn = getattr(self, action, None)
         if fn is None or action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         args = dict(args or {})
+        safety = self.session.safety
+        approved = safety.begin_call(action, approval)
+        safety.running_approved.append(action)
+        self.session.pending_approval = approval if approved else None
+        self.session.pending_approval_action = action if approved else None
         n_actions = len(self.session.actions.records)
-        result = fn(**args)
+        try:
+            safety.guard(action, args, approval)
+            result = fn(**args)
+        finally:
+            safety.running_approved.pop()
+            safety.approval_actions.clear()
+            self.session.pending_approval = None
+            self.session.pending_approval_action = None
         action_id = result.get("action_id") if isinstance(result, dict) else None
         if action_id is None and len(self.session.actions.records) > n_actions:
             action_id = self.session.actions.records[-1].action_id
@@ -434,6 +452,243 @@ class GSBlender:
         if checked is False:
             tr.warnings.append("verification failed; change rolled back")
         return tr
+
+    # ---------------------------------------------------------- GPU
+    def get_compute_backend(self):
+        from gsblender.core import gpu
+
+        return gpu.describe()
+
+    # ------------------------------------------ interoperability (#9)
+    def import_gaussian_asset(self, path, name=None, representation=None, apply_spec=True):
+        return self.session.interop.import_gaussian_asset(path, name, representation, apply_spec)
+
+    def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
+        return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
+
+    def convert_gaussian_representation(self, target="2DGS", object_id=None):
+        return self.session.interop.convert_gaussian_representation(target, object_id)
+
+    def export_material_metadata(self, path=None, object_id=None):
+        return self.session.interop.save_material_metadata(path, object_id)
+
+    def export_region_annotations(self, path=None, object_id=None):
+        return self.session.interop.save_region_annotations(path, object_id)
+
+    def validate_asset_compatibility(self, spec=None, required=None, object_id=None):
+        return self.session.interop.validate_asset_compatibility(spec, required, object_id)
+
+    def describe_asset_file(self, path):
+        return self.session.interop.describe_asset_file(path)
+
+    def get_asset_spec(self, object_id=None):
+        return self.session.interop.get_asset_spec(object_id)
+
+    # --------------------------------------------- material graph (#8)
+    def get_material_node_tree(self, material=None, graph_id=None):
+        return self.session.node_tree.get_material_node_tree(material, graph_id)
+
+    def create_material_node(self, node_type, params=None, inputs=None, graph_id=None, name=None):
+        return self.session.node_tree.create_material_node(node_type, params, inputs, graph_id, name)
+
+    def connect_material_nodes(self, from_node, to_node, from_socket="Color", to_socket="Base Color",
+                               graph_id=None):
+        return self.session.node_tree.connect_material_nodes(from_node, to_node, from_socket, to_socket,
+                                                             graph_id)
+
+    def modify_shader_parameter(self, parameter, value, node=None, graph_id=None):
+        return self.session.node_tree.modify_shader_parameter(parameter, value, node, graph_id)
+
+    def replace_shader_node(self, node, node_type="principled", params=None, graph_id=None):
+        return self.session.node_tree.replace_shader_node(node, node_type, params, graph_id)
+
+    def create_procedural_material(self, preset="metal", name=None, graph_id=None):
+        return self.session.node_tree.create_procedural_material(preset, name, graph_id)
+
+    def bake_material_to_gaussians(self, graph_id=None, object_id=None, region_id=None):
+        return self.session.node_tree.bake_material_to_gaussians(graph_id, object_id, region_id)
+
+    def validate_material_graph(self, graph_id=None):
+        return self.session.node_tree.validate_material_graph(graph_id)
+
+    # ------------------------------------------ joint diagnosis (#7)
+    def diagnose_material_geometry_coupling(self, object_id=None, region_id=None):
+        return self.session.joint.diagnose_material_geometry_coupling(object_id, region_id)
+
+    def diagnose_lighting_material_ambiguity(self, object_id=None, region_id=None):
+        return self.session.joint.diagnose_lighting_material_ambiguity(object_id, region_id)
+
+    def diagnose_brdf_inconsistency(self, object_id=None, region_id=None):
+        return self.session.joint.diagnose_brdf_inconsistency(object_id, region_id)
+
+    def diagnose_normal_material_conflict(self, object_id=None, region_id=None):
+        return self.session.joint.diagnose_normal_material_conflict(object_id, region_id)
+
+    def rank_possible_error_sources(self, symptom, object_id=None, region_id=None):
+        return self.session.joint.rank_possible_error_sources(symptom, object_id, region_id)
+
+    def recommend_diagnostic_experiment(self, symptom, object_id=None, region_id=None):
+        return self.session.joint.recommend_diagnostic_experiment(symptom, object_id, region_id)
+
+    # ------------------------------------------------ grounding (#6)
+    def ground_text_to_region(self, query, object_id=None, create_region=True, embedder=None,
+                              camera_id=None, threshold=0.5):
+        return self.session.grounding.ground_text_to_region(query, object_id, create_region, embedder,
+                                                            camera_id, threshold)
+
+    def ground_image_to_region(self, reference=None, object_id=None, camera_id=None, embedder=None,
+                               region_id=None, name=None, threshold=0.5):
+        return self.session.grounding.ground_image_to_region(reference, object_id, camera_id, embedder,
+                                                             region_id, name, threshold)
+
+    def ground_point_to_gaussian(self, point, object_id=None, radius=None, name=None, grow=True):
+        return self.session.grounding.ground_point_to_gaussian(point, object_id, radius, name, grow)
+
+    def ground_pixel_to_gaussian(self, x, y, object_id=None, camera_id=None, radius=1, name=None):
+        return self.session.grounding.ground_pixel_to_gaussian(x, y, object_id, camera_id, radius, name)
+
+    def ground_bbox_to_region(self, bbox, space="world", object_id=None, camera_id=None, mode="inside", name=None):
+        return self.session.grounding.ground_bbox_to_region(bbox, space, object_id, camera_id, mode, name)
+
+    def ground_multimodal_query(self, text=None, point=None, pixel=None, bbox=None, bbox_space="world",
+                                region_id=None, strip_plane=None, object_id=None, camera_id=None,
+                                name=None, combine="intersect"):
+        return self.session.grounding.ground_multimodal_query(text, point, pixel, bbox, bbox_space,
+                                                              region_id, strip_plane, object_id, camera_id,
+                                                              name, combine)
+
+    def resolve_ambiguous_region(self, query, object_id=None, max_candidates=5):
+        return self.session.grounding.resolve_ambiguous_region(query, object_id, max_candidates)
+
+    def register_region_alias(self, region_id, alias, object_id=None):
+        return self.session.grounding.register_region_alias(region_id, alias, object_id)
+
+    # ---------------------------------------------- active perception (#5)
+    def get_observation_uncertainty(self, object_id=None, region_id=None):
+        return self.session.active.get_observation_uncertainty(object_id, region_id)
+
+    def find_unobserved_regions(self, object_id=None, cells=6, min_gaussians=24):
+        return self.session.active.find_unobserved_regions(object_id, cells, min_gaussians)
+
+    def estimate_view_information_gain(self, position=None, target=None, camera_id=None,
+                                       object_id=None, region_id=None, lighting=None):
+        return self.session.active.estimate_view_information_gain(position, target, camera_id,
+                                                                 object_id, region_id, lighting)
+
+    def suggest_next_best_view(self, object_id=None, region_id=None, candidates=32, top=5,
+                               lighting=None, min_gain=1e-4):
+        return self.session.active.suggest_next_best_view(object_id, region_id, candidates, top,
+                                                         lighting, min_gain)
+
+    def capture_targeted_view(self, position=None, target=None, camera_id=None, object_id=None,
+                              resolution=None, lighting=None, name=None):
+        return self.session.active.capture_targeted_view(position, target, camera_id, object_id,
+                                                         resolution, lighting, name)
+
+    def verify_region_visibility(self, region_id, object_id=None, min_ratio=0.9, min_views=1):
+        return self.session.active.verify_region_visibility(region_id, object_id, min_ratio, min_views)
+
+    def plan_observation_sequence(self, object_id=None, region_id=None, views=6, candidates=24,
+                                  target_uncertainty=0.05, lightings=None):
+        return self.session.active.plan_observation_sequence(object_id, region_id, views, candidates,
+                                                             target_uncertainty, lightings)
+
+    # --------------------------------------------------------- safety (#4)
+    def preview_action(self, action, args=None):
+        return self.session.safety.preview_action(action, args)
+
+    def estimate_action_impact(self, action, args=None):
+        return self.session.safety.estimate_action_impact(action, args)
+
+    def validate_action_scope(self, action, args=None, allowed_region=None, allowed_indices=None,
+                              raise_on_violation=None):
+        return self.session.safety.validate_action_scope(action, args, allowed_region,
+                                                        allowed_indices, raise_on_violation)
+
+    def set_protected_regions(self, regions=None, object_id=None, whole_object=False, reason="", clear=False):
+        return self.session.safety.set_protected_regions(regions, object_id, whole_object, reason, clear)
+
+    def set_operation_constraints(self, forbidden_tools=None, max_affected_ratio=None,
+                                  param_ranges=None, strict=None, require_approval=None, reset=False):
+        return self.session.safety.set_operation_constraints(forbidden_tools, max_affected_ratio,
+                                                             param_ranges, strict, require_approval,
+                                                             reset)
+
+    def request_action_approval(self, action, args=None, reason="", approve=False, token=None):
+        return self.session.safety.request_action_approval(action, args, reason, approve, token)
+
+    def verify_postconditions(self, action, after=None, args=None):
+        return self.session.safety.verify_postconditions(action, after, args)
+
+    # ----------------------------------------------------------- diff (#3)
+    def diff_gaussian_attributes(self, before=None, after=None, threshold=1e-6, limit=32):
+        return self.session.diff.diff_gaussian_attributes(before, after, threshold, limit)
+
+    def diff_geometry(self, before=None, after=None):
+        return self.session.diff.diff_geometry(before, after)
+
+    def diff_region_structure(self, before=None, after=None):
+        return self.session.diff.diff_region_structure(before, after)
+
+    def diff_material_parameters(self, before=None, after=None, region_id=None):
+        return self.session.diff.diff_material_parameters(before, after, region_id)
+
+    def diff_rendering(self, before=None, after=None, camera_id=None, resolution=None):
+        return self.session.diff.diff_rendering(before, after, camera_id, resolution)
+
+    def compare_asset_versions(self, before=None, after=None, camera_id=None, include_render=False):
+        return self.session.diff.compare_asset_versions(before, after, camera_id, include_render)
+
+    def generate_asset_change_report(self, before=None, after=None, camera_id=None, write=True):
+        return self.session.diff.generate_asset_change_report(before, after, camera_id, write)
+
+    # -------------------------------------------------------- surface (#2)
+    def build_surface_graph(self, object_id=None, region_id=None, component=None, k=None,
+                            tang_cos=0.5, normal_cos=0.5, use_visibility=False, rebuild=False):
+        return self.session.surface.build_surface_graph(object_id, region_id, component, k,
+                                                        tang_cos, normal_cos, use_visibility, rebuild)
+
+    def get_surface_neighbors(self, indices=None, object_id=None, hops=1, limit=32):
+        return self.session.surface.get_surface_neighbors(indices, object_id, hops, limit)
+
+    def get_surface_connectivity(self, object_id=None):
+        return self.session.surface.get_surface_connectivity(object_id)
+
+    def detect_surface_components(self, object_id=None, min_size=32, limit=32):
+        return self.session.surface.detect_surface_components(object_id, min_size, limit)
+
+    def detect_material_boundaries(self, object_id=None, region_id=None, threshold=0.15, limit=4000):
+        return self.session.surface.detect_material_boundaries(object_id, region_id, threshold, limit)
+
+    def trace_surface_path(self, start, end, object_id=None, max_steps=100000):
+        return self.session.surface.trace_surface_path(start, end, object_id, max_steps)
+
+    def get_surface_geodesic_distance(self, source, object_id=None, max_nodes=200000):
+        return self.session.surface.get_surface_geodesic_distance(source, object_id, max_nodes)
+
+    def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
+        return self.session.surface.detect_surface_gaps(object_id, radius_factor, limit)
+
+    # ------------------------------------------------------- identity (#1)
+    def get_gaussian_identity(self, indices=None, object_id=None):
+        return self.session.identity.get_gaussian_identity(indices, object_id)
+
+    def track_gaussian_lineage(self, stable_id, object_id=None, depth=4):
+        return self.session.identity.track_gaussian_lineage(stable_id, object_id, depth)
+
+    def match_gaussians(self, source, target=None, max_distance=None, allow_merge=True):
+        return self.session.identity.match_gaussians(source, target, max_distance, allow_merge)
+
+    def track_region_lineage(self, region_id, label=None, object_id=None, snapshot=False):
+        if snapshot:
+            self.session.identity.snapshot_region(region_id, object_id, label)
+        return self.session.identity.track_region_lineage(region_id, label, object_id)
+
+    def resolve_stale_selection(self, indices=None, object_id=None, radius=None, position=None):
+        return self.session.identity.resolve_stale_selection(indices, object_id, radius, position)
+
+    def get_identity_confidence(self, object_id=None, source=None, max_distance=None):
+        return self.session.identity.get_identity_confidence(object_id, source, max_distance)
 
     def validate_action(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """HC-16."""
@@ -647,6 +902,82 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "evaluate_physical_validity": _spec("EV-21", "evaluation", "relight", "sdk", "Physical validity checks."),
     "generate_diagnostic_report": _spec("EV-22", "evaluation", "report", "sdk", "Write the diagnostic report."),
     "diagnose_scene": _spec("EV-23", "evaluation", "report", "sdk", "Structured scene diagnosis."),
+    # Compute backend
+    "get_compute_backend": _spec("GPU-01", "interop", "compute", "sdk", "Which device (cupy / torch / numpy) runs the heavy kernels."),
+    # Interoperability (plan 2, #9)
+    "import_gaussian_asset": _spec("IO-01", "interop", "import", "sdk", "Load PLY / NPZ / SPLAT plus its spec.", mutates=True),
+    "export_gaussian_asset": _spec("IO-02", "interop", "export", "sdk", "Write gaussians and the asset spec.", mutates=True),
+    "convert_gaussian_representation": _spec("IO-03", "interop", "convert", "sdk", "3DGS <-> 2DGS conversion.", mutates=True),
+    "export_material_metadata": _spec("IO-04", "interop", "export", "sdk", "Per-region PBR values and BRDF adapter.", mutates=True),
+    "export_region_annotations": _spec("IO-05", "interop", "export", "sdk", "Region names, semantics and gaussian ids.", mutates=True),
+    "validate_asset_compatibility": _spec("IO-06", "interop", "validate", "sdk", "Can a consumer's requirements load this asset?"),
+    "describe_asset_file": _spec("IO-07", "interop", "validate", "sdk", "Inspect a file without loading it."),
+    "get_asset_spec": _spec("IO-08", "interop", "validate", "sdk", "The versioned GSAssetSpec of an object."),
+    # Material graph (plan 2, #8)
+    "get_material_node_tree": _spec("NT-01", "material_graph", "read", "sdk", "IR graph of a material (Blender or internal)."),
+    "create_material_node": _spec("NT-02", "material_graph", "edit", "sdk", "Add a node to a graph.", mutates=True),
+    "connect_material_nodes": _spec("NT-03", "material_graph", "edit", "sdk", "Connect two nodes.", mutates=True),
+    "modify_shader_parameter": _spec("NT-04", "material_graph", "edit", "sdk", "Set a BSDF parameter.", mutates=True),
+    "replace_shader_node": _spec("NT-05", "material_graph", "edit", "sdk", "Swap a node for another type.", mutates=True),
+    "create_procedural_material": _spec("NT-06", "material_graph", "procedural", "sdk", "Standard graph for metal / matte / plastic / ceramic.", mutates=True),
+    "bake_material_to_gaussians": _spec("NT-07", "material_graph", "bake", "sdk", "Evaluate the graph into per-gaussian material.", mutates=True),
+    "validate_material_graph": _spec("NT-08", "material_graph", "validate", "sdk", "Structural check: outputs, cycles, unsupported nodes."),
+    # Joint diagnosis (plan 2, #7)
+    "diagnose_material_geometry_coupling": _spec("JD-01", "joint", "coupling", "sdk", "Material and normals disagreeing on a region."),
+    "diagnose_lighting_material_ambiguity": _spec("JD-02", "joint", "lighting", "sdk", "Colour that could come from albedo or the light."),
+    "diagnose_brdf_inconsistency": _spec("JD-03", "joint", "brdf", "sdk", "Highlights that ignore the light or are missing."),
+    "diagnose_normal_material_conflict": _spec("JD-04", "joint", "normals", "sdk", "Normals disagreeing while material agrees."),
+    "rank_possible_error_sources": _spec("JD-05", "joint", "ranking", "sdk", "Ranked causes for a described symptom."),
+    "recommend_diagnostic_experiment": _spec("JD-06", "joint", "ranking", "sdk", "The next measurement that settles the cause."),
+    # Multimodal grounding (plan 2, #6)
+    "ground_text_to_region": _spec("MG-01", "grounding", "text", "sdk", "Text description to a gaussian region.", mutates=True),
+    "ground_image_to_region": _spec("MG-02", "grounding", "image", "sdk", "Reference image to a gaussian region.", mutates=True),
+    "ground_point_to_gaussian": _spec("MG-03", "grounding", "geometry", "sdk", "3D point to the gaussian there and its surface patch.", mutates=True),
+    "ground_pixel_to_gaussian": _spec("MG-04", "grounding", "geometry", "sdk", "Pixel to the gaussians under it.", mutates=True),
+    "ground_bbox_to_region": _spec("MG-05", "grounding", "geometry", "sdk", "2D or 3D bounding box to a region.", mutates=True),
+    "ground_multimodal_query": _spec("MG-06", "grounding", "fusion", "sdk", "Combine text, image, point, pixel and box descriptions.", mutates=True),
+    "resolve_ambiguous_region": _spec("MG-07", "grounding", "fusion", "sdk", "Score candidate regions and pick one.", mutates=True),
+    "register_region_alias": _spec("MG-08", "grounding", "fusion", "sdk", "Another name for an existing region.", mutates=True),
+    # Active perception (plan 2, #5)
+    "get_observation_uncertainty": _spec("AP-01", "active", "uncertainty", "sdk", "Per-gaussian uncertainty from what has been observed."),
+    "find_unobserved_regions": _spec("AP-02", "active", "uncertainty", "sdk", "Clusters of gaussians no view has seen yet."),
+    "estimate_view_information_gain": _spec("AP-03", "active", "planning", "sdk", "Uncertainty a candidate view would remove."),
+    "suggest_next_best_view": _spec("AP-04", "active", "planning", "sdk", "Ranked next views to capture."),
+    "capture_targeted_view": _spec("AP-05", "active", "planning", "sdk", "Render a targeted view and update observation stats.", mutates=True),
+    "verify_region_visibility": _spec("AP-06", "active", "verify", "sdk", "Has a region been seen from enough directions?"),
+    "plan_observation_sequence": _spec("AP-07", "active", "planning", "sdk", "A short sequence of views that covers the rest."),
+    # Action safety (plan 2, #4)
+    "preview_action": _spec("SF-01", "safety", "preview", "sdk", "What a call would touch, without running it."),
+    "estimate_action_impact": _spec("SF-02", "safety", "preview", "sdk", "Predicted reach and risk score of a call."),
+    "validate_action_scope": _spec("SF-03", "safety", "scope", "sdk", "Is the action confined to the declared scope?"),
+    "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk", "Make regions (or an object) immutable.", mutates=True),
+    "set_operation_constraints": _spec("SF-05", "safety", "scope", "sdk", "Limits enforced on every mutating call.", mutates=True),
+    "request_action_approval": _spec("SF-06", "safety", "approval", "sdk", "Request / grant a one-shot approval token."),
+    "verify_postconditions": _spec("SF-07", "safety", "verify", "sdk", "Re-check the committed state after an action."),
+    # Asset diff (plan 2, #3)
+    "diff_gaussian_attributes": _spec("DF-01", "diff", "attributes", "sdk", "Per-attribute deltas between two versions."),
+    "diff_geometry": _spec("DF-02", "diff", "geometry", "sdk", "Movement / deformation between two versions."),
+    "diff_region_structure": _spec("DF-03", "diff", "regions", "sdk", "Region set changes: added, removed, resized."),
+    "diff_material_parameters": _spec("DF-04", "diff", "material", "sdk", "Per-parameter and per-region material change."),
+    "diff_rendering": _spec("DF-05", "diff", "render", "sdk", "PSNR / SSIM / pixel difference of the same view."),
+    "compare_asset_versions": _spec("DF-06", "diff", "report", "sdk", "All diffs in one structured answer."),
+    "generate_asset_change_report": _spec("DF-07", "diff", "report", "sdk", "Readable change report with numbers."),
+    # Surface relationship graph (plan 2, #2)
+    "build_surface_graph": _spec("GB-01", "surface", "graph", "sdk", "Build or reuse the surface adjacency graph of an object or region."),
+    "get_surface_neighbors": _spec("GB-02", "surface", "graph", "sdk", "Surface neighbours of one or more gaussians."),
+    "get_surface_connectivity": _spec("GB-03", "surface", "graph", "sdk", "Degree, density and component count of the surface graph."),
+    "detect_surface_components": _spec("GB-04", "surface", "graph", "sdk", "Connected surface components (parts) and debris."),
+    "detect_material_boundaries": _spec("GB-05", "surface", "graph", "sdk", "Gaussians whose surface neighbours disagree on material."),
+    "trace_surface_path": _spec("GB-06", "surface", "graph", "sdk", "Shortest path between two gaussians along the surface."),
+    "get_surface_geodesic_distance": _spec("GB-07", "surface", "graph", "sdk", "Geodesic distance from one gaussian across the surface."),
+    "detect_surface_gaps": _spec("GB-08", "surface", "graph", "sdk", "Holes and cracks: isolated or sparse surface neighbourhoods."),
+    # Identity tracking (plan 2, #1)
+    "get_gaussian_identity": _spec("ID-01", "identity", "identity", "sdk", "Stable id, lineage links and state of a few gaussians."),
+    "track_gaussian_lineage": _spec("ID-02", "identity", "identity", "sdk", "Walk origin / merge / split links around a gaussian."),
+    "match_gaussians": _spec("ID-03", "identity", "identity", "sdk", "Match gaussians between two asset versions (ids, then geometry)."),
+    "track_region_lineage": _spec("ID-04", "identity", "identity", "sdk", "Trace a region across edits: survived, died, born, moved.", mutates=True),
+    "resolve_stale_selection": _spec("ID-05", "identity", "identity", "sdk", "Repair a selection whose ids no longer exist.", mutates=True),
+    "get_identity_confidence": _spec("ID-06", "identity", "identity", "sdk", "How trustworthy the ids are for this asset / match."),
     # History
     "get_operation_history": _spec("HC-01", "history", "history", "sdk", "List recorded operations."),
     "get_operation_detail": _spec("HC-02", "history", "history", "sdk", "Details of one operation."),

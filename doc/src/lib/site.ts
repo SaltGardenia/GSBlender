@@ -18,6 +18,7 @@ export const PAGES: SitePage[] = [
   { path: '/tools', title: 'Tool reference', short: 'All tools', group: 'reference', plan: '∑' },
   { path: '/concepts', title: 'Concepts', short: 'Concepts', group: 'reference', plan: '∂' },
   { path: '/plugins', title: '3DGS plugins', short: '3DGS plugins', group: 'reference', plan: '⌬' },
+  { path: '/phase-2', title: 'Phase 2: reasoning', short: 'Reasoning (phase 2)', group: 'reference' as const, plan: '02' },
   { path: '/blender', title: 'Blender integration', short: 'Blender', group: 'reference', plan: 'B' },
 ]
 

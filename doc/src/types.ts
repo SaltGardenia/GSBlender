@@ -7,6 +7,16 @@ export type LayerKey =
   | 'rendering'
   | 'evaluation'
   | 'history'
+  // phase 2
+  | 'identity'
+  | 'surface'
+  | 'diff'
+  | 'safety'
+  | 'active'
+  | 'grounding'
+  | 'joint'
+  | 'material_graph'
+  | 'interop'
 
 export interface ToolParam {
   name: string
