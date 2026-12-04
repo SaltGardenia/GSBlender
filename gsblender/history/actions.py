@@ -1,0 +1,404 @@
+"""Action log, undo / redo and transactional commits (HC-01 ... HC-09).
+
+Every mutating API funnels through :meth:`ActionLog.record`, which
+
+1. snapshots the affected fields *before* the change,
+2. lets the caller run the mutation,
+3. snapshots after, and
+4. keeps before/after images + metrics when the caller provides them.
+
+Undo / redo / rollback therefore operate on exact numpy snapshots (copy on
+write), never on re-running the action.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+
+from gsblender.core.results import GSBlenderError, to_jsonable
+
+SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc", "sh_rest")
+
+
+def _field(obj, name: str):
+    # material fields are *always* per gaussian: never fill them lazily while
+    # snapshotting, otherwise a later edit could see a different array length
+    if name in ("albedo", "roughness", "metallic"):
+        from gsblender.core.gaussian import sh_dc_to_rgb
+
+        attr = getattr(obj, "_" + name, None)
+        if attr is not None:
+            return np.array(attr)
+        if name == "albedo":
+            return sh_dc_to_rgb(obj.sh_dc)
+        return np.zeros(obj.count, dtype=np.float32)
+    if name == "normal":
+        return None if obj.normal is None else np.array(obj.normal)
+    if name == "sh_dc":
+        return np.array(obj.sh_dc)
+    if name == "sh_rest":
+        return np.array(obj.sh_rest)
+    return np.array(getattr(obj, name))
+
+
+def _set_field(obj, name: str, value):
+    if name == "albedo":
+        obj.albedo = value
+    elif name == "roughness":
+        obj.roughness = value
+    elif name == "metallic":
+        obj.metallic = value
+    elif name == "normal":
+        obj.normal = value
+    elif name == "sh_dc":
+        obj.sh_dc = value
+    elif name == "sh_rest":
+        obj.sh_rest = value
+    else:
+        setattr(obj, name, value)
+
+
+@dataclass
+class OpRecord:
+    action_id: str
+    iteration: int
+    action: str
+    target: str
+    details: Dict[str, Any]
+    before: Dict[str, Any]
+    after: Dict[str, Any]
+    indices: Optional[np.ndarray] = None
+    render_before: Optional[str] = None
+    render_after: Optional[str] = None
+    metrics_before: Dict[str, Any] = field(default_factory=dict)
+    metrics_after: Dict[str, Any] = field(default_factory=dict)
+    accepted: bool = True
+    verified: Optional[bool] = None
+    timestamp: float = field(default_factory=time.time)
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "action_id": self.action_id,
+            "iteration": self.iteration,
+            "action": self.action,
+            "target": self.target,
+            "details": to_jsonable(self.details),
+            "accepted": self.accepted,
+            "verified": self.verified,
+            "render_before": self.render_before,
+            "render_after": self.render_after,
+            "timestamp": self.timestamp,
+        }
+
+    def describe(self, full: bool = False) -> Dict[str, Any]:
+        d = self.summary()
+        d["before"] = self.before if full else {k: _brief(v) for k, v in self.before.items()}
+        d["after"] = self.after if full else {k: _brief(v) for k, v in self.after.items()}
+        if self.indices is not None:
+            d["indices"] = {"count": int(len(self.indices)), "sample": self.indices[:20]}
+        d["metrics_before"] = to_jsonable(self.metrics_before)
+        d["metrics_after"] = to_jsonable(self.metrics_after)
+        return d
+
+
+def _brief(v: Any) -> Any:
+    if isinstance(v, np.ndarray):
+        if v.size <= 8:
+            return v.tolist()
+        return {"shape": list(v.shape), "mean": float(v.mean()), "min": float(v.min()), "max": float(v.max())}
+    return to_jsonable(v)
+
+
+def _field_length(g, field: str) -> int:
+    if field == "albedo":
+        return len(g.albedo)
+    if field == "roughness":
+        return len(g.roughness)
+    if field == "metallic":
+        return len(g.metallic)
+    value = getattr(g, field)
+    return 0 if value is None else len(value)
+
+
+class Transaction:
+    """Context manager: stage mutations, commit or roll back atomically."""
+
+    def __init__(self, session, name: str = "transaction"):
+        self.session = session
+        self.name = name
+        self.snapshots: Dict[str, Dict[str, np.ndarray]] = {}
+        self._active = False
+
+    def __enter__(self):
+        self._active = True
+        for name, g in self.session.objects.items():
+            self.snapshots[name] = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._active = False
+        if exc_type is not None:
+            self.rollback()
+            return False
+        return False
+
+    def rollback(self) -> None:
+        for name, snap in self.snapshots.items():
+            g = self.session.objects.get(name)
+            if g is None:
+                continue
+            for f, v in snap.items():
+                if v is None:
+                    continue
+                _set_field(g, f, np.array(v))
+        self.session.control.note("rolled_back", {"transaction": self.name})
+
+
+class ActionLog:
+    def __init__(self, session):
+        self.session = session
+        self.records: List[OpRecord] = []
+        self.undo_stack: List[OpRecord] = []
+        self.redo_stack: List[OpRecord] = []
+        self.checkpoints: Dict[str, Dict[str, Any]] = {}
+
+    # ----------------------------------------------------------- recording
+    def new_id(self) -> str:
+        return f"act_{len(self.records) + 1:04d}"
+
+    def snapshot(self, object_ids: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, np.ndarray]]:
+        ids = object_ids or list(self.session.objects)
+        return {i: {f: _field(self.session.objects[i], f) for f in SNAPSHOT_FIELDS} for i in ids}
+
+    def commit(self, action: str, target: str, details: Dict[str, Any],
+               before: Dict[str, Dict[str, np.ndarray]], indices: Optional[np.ndarray] = None,
+               render_before: Optional[str] = None, render_after: Optional[str] = None,
+               metrics_before: Optional[Dict[str, Any]] = None, metrics_after: Optional[Dict[str, Any]] = None,
+               verified: Optional[bool] = None) -> OpRecord:
+        # only keep the (possibly) changed fields / indices to bound memory
+        before_brief: Dict[str, Any] = {}
+        after_brief: Dict[str, Any] = {}
+        for oid, snap in before.items():
+            g = self.session.objects[oid]
+            bidx = before_brief.setdefault(oid, {})
+            aidx = after_brief.setdefault(oid, {})
+            for f, v in snap.items():
+                cur = _field(g, f)
+                if np.array_equal(v, cur):
+                    continue
+                if indices is not None and len(indices) and cur is not None and len(cur) == len(v):
+                    idx = np.asarray(indices)
+                    bidx[f] = np.array(v[idx])
+                    aidx[f] = np.array(cur[idx])
+                else:
+                    bidx[f] = v
+                    aidx[f] = cur
+        # record canonical indices per object for undo indexing
+        rec_idx = {}
+        for oid in before:
+            rec_idx[oid] = None if indices is None else np.asarray(indices)
+        rec = OpRecord(
+            action_id=self.new_id(),
+            iteration=self.session.control.iteration,
+            action=action,
+            target=target,
+            details=details,
+            before=before_brief,
+            after=after_brief,
+            indices=indices,
+            render_before=render_before,
+            render_after=render_after,
+            metrics_before=metrics_before or {},
+            metrics_after=metrics_after or {},
+            accepted=True,
+            verified=verified,
+        )
+        rec.details["_indices_by_object"] = {k: (None if v is None else v) for k, v in rec_idx.items()}
+        self.records.append(rec)
+        self.undo_stack.append(rec)
+        self.redo_stack.clear()
+        self.session._bump()
+        self.session.control.note("action", {"action": action, "target": target, "action_id": rec.action_id})
+        return rec
+
+    # HC-01
+    def get_operation_history(self, limit: int = 50, action: Optional[str] = None) -> Dict[str, Any]:
+        recs = [r for r in self.records if action is None or r.action == action]
+        return {
+            "total": len(self.records),
+            "iteration": self.session.control.iteration,
+            "state_version": self.session.version,
+            "can_undo": len(self.undo_stack),
+            "can_redo": len(self.redo_stack),
+            "records": [r.summary() for r in recs[-limit:]],
+        }
+
+    # HC-02
+    def get_operation_detail(self, action_id: str) -> Dict[str, Any]:
+        for r in self.records:
+            if r.action_id == action_id:
+                return r.describe(full=True)
+        raise GSBlenderError(f"action {action_id!r} not found", code="not_found")
+
+    # --------------------------------------------------------- application
+    def _apply(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
+        src = rec.before if use_before else rec.after
+        changed = 0
+        for oid, fields in src.items():
+            g = self.session.objects.get(oid)
+            if g is None:
+                continue
+            idx_by_obj = rec.details.get("_indices_by_object", {}).get(oid)
+            cur_len = len(_field(g, "opacity"))
+            for f, v in fields.items():
+                v = np.asarray(v)
+                if _field_length(g, f) != cur_len:
+                    # gaussians were added / removed after this action: the stored
+                    # slice no longer lines up with the current ids
+                    continue
+                cur = _field(g, f)
+                sl = np.asarray(idx_by_obj) if idx_by_obj is not None else None
+                in_place = sl is not None and sl.size == len(v) and (
+                    sl.size == 0 or (int(sl.min()) >= 0 and int(sl.max()) < cur_len))
+                if in_place:
+                    cur = np.array(cur)
+                    cur[sl] = v
+                    _set_field(g, f, cur)
+                elif sl is None or len(v) == cur_len:
+                    _set_field(g, f, np.array(v))
+                changed += 1
+        self.session._bump()
+        return {"action_id": rec.action_id, "restored": "before" if use_before else "after", "fields": changed}
+
+    # HC-03
+    def undo_action(self) -> Dict[str, Any]:
+        if not self.undo_stack:
+            raise GSBlenderError("nothing to undo", code="empty_history")
+        rec = self.undo_stack.pop()
+        out = self._apply(rec, use_before=True)
+        rec.accepted = False
+        self.redo_stack.append(rec)
+        self.session.control.note("undo", {"action_id": rec.action_id})
+        return out
+
+    # HC-04
+    def redo_action(self) -> Dict[str, Any]:
+        if not self.redo_stack:
+            raise GSBlenderError("nothing to redo", code="empty_redo")
+        rec = self.redo_stack.pop()
+        out = self._apply(rec, use_before=False)
+        rec.accepted = True
+        self.undo_stack.append(rec)
+        self.session.control.note("redo", {"action_id": rec.action_id})
+        return out
+
+    # HC-05
+    def rollback_iteration(self, iteration: int) -> Dict[str, Any]:
+        """Undo every action recorded after ``iteration``."""
+        to_undo = [r for r in self.records if r.iteration > iteration and r in self.undo_stack]
+        for _ in to_undo:
+            self.undo_action()
+        return {"iteration": iteration, "undone": len(to_undo), "state_version": self.session.version}
+
+    # HC-06
+    def create_checkpoint(self, name: Optional[str] = None, include_renders: bool = False) -> Dict[str, Any]:
+        name = name or f"ckpt_{len(self.checkpoints) + 1:03d}"
+        snap = {}
+        for oid, g in self.session.objects.items():
+            snap[oid] = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
+            snap[oid]["_deleted"] = np.array(g.deleted)
+            snap[oid]["_metadata"] = dict(g.metadata)
+        snap["_regions"] = {name_: rs.to_dict() for name_, rs in self.session.regions.items()}
+        snap["_environment"] = self.session.environment.describe()
+        snap["_action_count"] = len(self.records)
+        snap["_version"] = self.session.version
+        self.checkpoints[name] = snap
+        d = self.session.artifact_dir("checkpoints")
+        path = d / f"{name}.npz"
+        arrays = {}
+        for oid, fields in snap.items():
+            if oid.startswith("_"):
+                continue
+            for f, v in fields.items():
+                if isinstance(v, np.ndarray):
+                    arrays[f"{oid}|{f}"] = v
+        np.savez_compressed(path, **arrays)
+        meta = d / f"{name}.json"
+        meta.write_text(json.dumps({
+            "name": name,
+            "objects": list(self.session.objects),
+            "regions": {k: v for k, v in snap["_regions"].items()},
+            "environment": snap["_environment"],
+            "version": snap["_version"],
+            "action_count": snap["_action_count"],
+        }, default=str, indent=2), encoding="utf-8")
+        return {"checkpoint": name, "objects": list(self.session.objects), "file": str(path),
+                "state_version": self.session.version, "regions": list(snap["_regions"])}
+
+    # HC-07
+    def restore_checkpoint(self, name: str) -> Dict[str, Any]:
+        if name not in self.checkpoints:
+            raise GSBlenderError(f"checkpoint {name!r} not found", code="not_found")
+        snap = self.checkpoints[name]
+        for oid, fields in snap.items():
+            if oid.startswith("_"):
+                continue
+            g = self.session.objects[oid]
+            for f, v in fields.items():
+                if f == "_deleted":
+                    g.deleted = np.array(v)
+                elif f == "_metadata":
+                    g.metadata = dict(v)
+                else:
+                    _set_field(g, f, np.array(v))
+        from gsblender.selection.regions import RegionSet
+
+        self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in snap["_regions"].items()}
+        if hasattr(self.session, "selection"):
+            self.session.selection.reset()
+        self.session._bump()
+        return {"restored": name, "state_version": self.session.version}
+
+    # HC-08
+    def compare_checkpoints(self, a: str, b: str) -> Dict[str, Any]:
+        if a not in self.checkpoints or b not in self.checkpoints:
+            raise GSBlenderError("unknown checkpoint", code="not_found")
+        ca, cb = self.checkpoints[a], self.checkpoints[b]
+        out: Dict[str, Any] = {"a": a, "b": b, "objects": {}}
+        for oid in sorted(set(ca) | set(cb)):
+            if oid.startswith("_"):
+                continue
+            fa, fb = ca.get(oid, {}), cb.get(oid, {})
+            diffs = {}
+            for f in SNAPSHOT_FIELDS:
+                va, vb = fa.get(f), fb.get(f)
+                if va is None or vb is None:
+                    diffs[f] = {"changed": va is not vb}
+                    continue
+                va, vb = np.asarray(va), np.asarray(vb)
+                if va.shape != vb.shape or not np.array_equal(va, vb):
+                    diffs[f] = {"changed": True, "mean_abs_diff": float(np.abs(va.astype(float) - vb).mean()),
+                                "max_abs_diff": float(np.abs(va.astype(float) - vb).max())}
+            out["objects"][oid] = diffs
+        out["regions_a"] = list(ca.get("_regions", {}))
+        out["regions_b"] = list(cb.get("_regions", {}))
+        out["version_a"] = ca.get("_version")
+        out["version_b"] = cb.get("_version")
+        return out
+
+    # HC-09
+    def export_operation_log(self, path: Optional[str] = None) -> str:
+        d = self.session.artifact_dir("logs")
+        p = Path(path) if path else d / f"operation_log_{len(self.records):04d}.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({
+            "session_id": self.session.session_id,
+            "operations": [r.describe(full=False) for r in self.records],
+        }, default=str, indent=2), encoding="utf-8")
+        return str(p)

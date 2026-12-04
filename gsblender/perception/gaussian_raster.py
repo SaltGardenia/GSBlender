@@ -1,0 +1,329 @@
+"""Software gaussian rasterizer.
+
+A depth-aware, visibility-aware Gaussian splat projector used by the
+*standalone* (non-Blender) backend.  It is not meant to beat a CUDA splatter —
+it is meant to be *predictable* and to hand back everything an agent needs:
+
+- standard alpha-composited colour (evaluated with spherical harmonics),
+- an integer **Gaussian ID map** (``-1`` = background) so that
+  *pixel <-> Gaussian* correspondence is exact,
+- per-pixel accumulated alpha / depth, and
+- per-gaussian visible pixel counts used for selection and coverage statistics.
+
+Compositing is done in linear light with an "over" operator in depth-independent
+order and a running *maximum* opacity per pixel, which is stable for splats and
+lets the ID map keep the nearest strongly-covering gaussian.  Only the bounding
+block of each gaussian is touched, so the cost scales with on-screen area.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
+
+import numpy as np
+
+from gsblender.core.gaussian import GaussianObject
+
+SH_C0 = 0.28209479177387814
+SH_C1 = 0.4886025119029199
+SH_C2 = (1.0925484305920792, -1.0925484305920792, 0.31539156525252005, -1.0925484305920792, 0.5462742152960396)
+SH_C3 = (
+    -0.5900435899266435, 2.890611442640554, -0.4570457994644658, 0.3731763325901154,
+    -0.4570457994644658, 1.445305721320277, -0.5900435899266435,
+)
+ALPHA_CUTOFF = 2.0 / 255.0
+#: flatten residual 2DGS slivers into resolution aware isotropic surfels
+FLAT_SURFELS = True
+TILE = 64
+ID_MIN_ALPHA = 0.08
+
+
+def eval_sh(sh_dc: np.ndarray, sh_rest: np.ndarray, directions: np.ndarray) -> np.ndarray:
+    """Evaluate SH colour (linear RGB, >= 0) for unit ``directions`` (N, 3).
+
+    ``sh_rest`` may be empty (degree 0); channel-major layout as produced by
+    :class:`GaussianObject`.
+    """
+    result = SH_C0 * np.asarray(sh_dc, dtype=np.float64)
+    if sh_rest is None or sh_rest.size == 0:
+        return np.maximum(result + 0.5, 0.0)
+    rest = np.asarray(sh_rest, dtype=np.float64)
+    degree = rest.shape[1] // 3
+    x, y, z = directions[:, 0], directions[:, 1], directions[:, 2]
+    chans = (rest[:, :degree], rest[:, degree:2 * degree], rest[:, 2 * degree:3 * degree])
+
+    def basis(degree):
+        rows = [(-SH_C1 * y), (SH_C1 * z), (-SH_C1 * x)]
+        if degree > 1:
+            xx, yy, zz = x * x, y * y, z * z
+            xy, yz, xz = x * y, y * z, x * z
+            rows += [
+                SH_C2[0] * xy, SH_C2[1] * yz, SH_C2[2] * (2 * zz - xx - yy),
+                SH_C2[3] * xz, SH_C2[4] * (xx - yy),
+            ]
+        if degree > 2:
+            rows += [
+                SH_C3[0] * y * (3 * xx - yy), SH_C3[1] * xy * z,
+                SH_C3[2] * y * (4 * zz - xx - yy), SH_C3[3] * z * (2 * zz - 3 * xx - 3 * yy),
+                SH_C3[4] * x * (4 * zz - xx - yy), SH_C3[5] * z * (xx - yy),
+                SH_C3[6] * x * (xx - 3 * yy),
+            ]
+        return np.stack(rows, axis=1)
+
+    B = basis(degree)
+    for ci in range(3):
+        result[:, ci] += np.einsum("nk,nk->n", chans[ci], B)
+    return np.maximum(result + 0.5, 0.0)
+
+
+@dataclass
+class RenderChannel:
+    """Output of one splat pass."""
+
+    color: np.ndarray
+    alpha: np.ndarray
+    depth: np.ndarray
+    gaussian_id: np.ndarray
+    visible_counts: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    visible_mask: Optional[np.ndarray] = None
+
+
+def _ellipse_blocks(mean, var_x, var_y, W, H, radius_sigma):
+    ex = radius_sigma * np.sqrt(np.maximum(var_x, 1e-12)) + 0.5
+    ey = radius_sigma * np.sqrt(np.maximum(var_y, 1e-12)) + 0.5
+    x0 = np.clip(np.floor(mean[:, 0] - ex), 0, W - 1).astype(np.int64)
+    x1 = np.clip(np.ceil(mean[:, 0] + ex), 0, W - 1).astype(np.int64)
+    y0 = np.clip(np.floor(mean[:, 1] - ey), 0, H - 1).astype(np.int64)
+    y1 = np.clip(np.ceil(mean[:, 1] + ey), 0, H - 1).astype(np.int64)
+    on = (mean[:, 0] + ex >= 0) & (mean[:, 0] - ex <= W - 1) & (mean[:, 1] + ey >= 0) & (mean[:, 1] - ey <= H - 1)
+    return x0, x1, y0, y1, on
+
+
+_LAYER_CACHE: Dict[int, Dict[str, Any]] = {}
+
+
+def clear_layer_caches() -> None:
+    _LAYER_CACHE.clear()
+
+
+def compute_screen_geometry(g, viewmatrix, projmatrix, width: int, height: int, *,
+                            radius_sigma: float = 2.5, near: float = 0.01,
+                            max_pixel_radius: float = 600.0) -> Dict[str, np.ndarray]:
+    """Projection + screen covariance + per-gaussian bounding boxes of a frame."""
+    vm = np.asarray(viewmatrix, dtype=np.float64)
+    pm = np.asarray(projmatrix, dtype=np.float64)
+    n = g.count
+    pos = g.position.astype(np.float64)
+    active = ~g.deleted
+    tcam = pos @ vm[:3, :3].T + vm[:3, 3]
+    z = tcam[:, 2]
+    in_front = (z < -near) & active
+    fx = pm[0, 0]
+    fy = pm[1, 1]
+    safe_z = np.where(np.abs(z) > 1e-6, z, -1e-6)
+    J = np.zeros((n, 2, 3))
+    J[:, 0, 0] = fx / safe_z
+    J[:, 0, 2] = -fx * tcam[:, 0] / safe_z ** 2
+    J[:, 1, 1] = fy / safe_z
+    J[:, 1, 2] = -fy * tcam[:, 1] / safe_z ** 2
+    W = vm[:3, :3]
+    cov = g.covariance_cached()
+    cov_c = np.einsum("ij,njk,lk->nil", W, cov, W)
+    cov2 = J @ cov_c @ np.transpose(J, (0, 2, 1))
+    var_x = cov2[:, 0, 0] + 0.3
+    var_y = cov2[:, 1, 1] + 0.3
+    cov_xy = cov2[:, 0, 1]
+    xn = fx * tcam[:, 0] / safe_z
+    yn = fy * tcam[:, 1] / safe_z
+    mean = np.stack([(xn * 0.5 + 0.5) * width, (0.5 - yn * 0.5) * height], axis=1)
+    x0, x1, y0, y1, on = _ellipse_blocks(mean, var_x, var_y, width, height, radius_sigma)
+    rad = radius_sigma * np.sqrt(np.maximum(var_x + var_y, 0))
+    on &= (np.abs(xn) <= 1.3) & (np.abs(yn) <= 1.3) & in_front & (rad < max_pixel_radius)
+    det = np.maximum(var_x * var_y - cov_xy ** 2, 1e-12)
+    return {
+        "position": pos, "z": z, "mean": mean,
+        "conic": (var_y / det, -cov_xy / det, var_x / det),
+        "x0": x0, "x1": x1, "y0": y0, "y1": y1,
+        "idxs": np.nonzero(on)[0],
+        "depth_over_z": -tcam[:, 2],
+    }
+
+
+def _flat_adaptive_radius(g) -> np.ndarray:
+    """Per-gaussian screen radius (pixels) for surfel-sized points."""
+    cache = getattr(g, "_flat_radius", None)
+    if cache is not None and cache.get("n") == g.count and cache.get("s") == float(np.median(g.scale)):
+        return cache["r"]
+    s = np.median(g.scale, axis=1)
+    ext = float(np.linalg.norm(g.bounds()[1] - g.bounds()[0]))
+    res = float(np.clip(ext / max(g.count, 1) ** 0.5 / max(float(np.median(s)), 1e-9) * RESOLUTION_SCALE, 0.55, 2.5))
+    r = (s * res).astype(np.float64)
+    g._flat_radius = {"n": g.count, "s": float(np.median(g.scale)), "r": r}
+    return r
+
+
+RESOLUTION_SCALE = 1.6
+#: 0 = pure isotropic surfel disks, 1 = exact gaussian covariance
+SURFEL_MIX = 0.0
+
+
+def rasterize(
+    gaussians: GaussianObject,
+    viewmatrix: np.ndarray,
+    projmatrix: np.ndarray,
+    width: int,
+    height: int,
+    *,
+    near: float = 0.01,
+    radius_sigma: float = 2.5,
+    colors: Optional[np.ndarray] = None,
+    background=None,
+    pass_gaussian_id: bool = True,
+    max_pixel_radius: float = 600.0,
+    opacity_scale: float = 1.0,
+) -> RenderChannel:
+    """Splat ``gaussians`` through ``viewmatrix`` / ``projmatrix`` (both 4x4).
+
+    ``colors`` overrides SH evaluation (N, 3) — used for albedo / roughness /
+    metallic / normal AOV passes.  Returns linear-light colour; callers apply
+    their own tone mapping.
+    """
+    vm = np.asarray(viewmatrix, dtype=np.float64)
+    pm = np.asarray(projmatrix, dtype=np.float64)
+    if background is None:
+        bg = np.zeros((3,))
+    else:
+        bg = np.asarray(background, dtype=np.float64).reshape(3)
+    g = gaussians
+    n = g.count
+    if n == 0:
+        return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
+                             np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
+                             np.zeros(0, dtype=np.int64))
+    service = g.render_service
+    if service is not None:
+        geo = service.geometry(g, viewmatrix, projmatrix, width, height, radius_sigma)
+    else:
+        service = g.render_service
+    if service is not None:
+        geo = service.geometry(g, viewmatrix, projmatrix, width, height, radius_sigma)
+    else:
+        geo = compute_screen_geometry(g, vm, pm, width, height, radius_sigma=radius_sigma,
+                                      near=near, max_pixel_radius=max_pixel_radius)
+    counts = np.zeros(n, dtype=np.int64)
+    idxs = geo["idxs"]
+    if idxs.size == 0:
+        return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
+                             np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
+                             np.zeros(0, dtype=np.int64))
+    # per-frame values (cheap views into the cached geometry)
+    pos = geo["position"]
+    z = geo["z"]
+    mean = geo["mean"]
+    c00, c01, c11 = geo["conic"]
+    x0, x1, y0, y1 = geo["x0"], geo["x1"], geo["y0"], geo["y1"]
+    alpha = np.clip(g.opacity.astype(np.float64) * opacity_scale, 0.0, 1.0)
+    _flat_radius = _flat_adaptive_radius(g) if FLAT_SURFELS else None
+    if colors is not None:
+        col = np.asarray(colors, dtype=np.float64)
+        if col.ndim == 1:
+            col = np.repeat(col.reshape(1, -1) if col.size in (1, 3) else col.reshape(-1, 1), n, axis=0)
+        if col.shape[1] == 1:
+            col = np.repeat(col, 3, axis=1)
+    else:
+        d = pos - vm[:3, 3][None]
+        d = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+        col = eval_sh(g.sh_dc, g.sh_rest, d)
+    # --- Contribution splatting.
+    # All per-pixel work is done per *tile*: only splats whose bounding box
+    # intersects the tile are (re)projected, which keeps the running set small
+    # instead of materialising every splat-pixel pair at once.
+    colbuf = np.zeros((height, width, 3), dtype=np.float64)  # premultiplied colour
+    alpha_img = np.zeros((height, width), dtype=np.float64)  # union coverage
+    depthbuf = np.full((height, width), np.inf)
+    idbuf = np.full((height, width), -1, dtype=np.int64)
+    z_s = -z[idxs]  # camera-space -z = distance
+    order = idxs[np.argsort(-z_s)]  # far -> near
+    o_x0, o_x1, o_y0, o_y1 = x0[order], x1[order], y0[order], y1[order]
+    tile = int(TILE)
+    for ty in range(0, height, tile):
+        ty1 = min(height, ty + tile)
+        for tx in range(0, width, tile):
+            tx1 = min(width, tx + tile)
+            sel = (o_x1 >= tx) & (o_x0 <= tx1 - 1) & (o_y1 >= ty) & (o_y0 <= ty1 - 1)
+            if not sel.any():
+                continue
+            sid = order[sel]
+            bx0 = np.maximum(x0[sid], tx)
+            bx1 = np.minimum(x1[sid], tx1 - 1)
+            by0 = np.maximum(y0[sid], ty)
+            by1 = np.minimum(y1[sid], ty1 - 1)
+            wids = (bx1 - bx0 + 1).astype(np.int64)
+            cnt = wids * (by1 - by0 + 1).astype(np.int64)
+            if int(cnt.sum()) == 0:
+                continue
+            starts = np.cumsum(cnt) - cnt
+            pid = np.repeat(np.arange(len(sid)), cnt)
+            flat = np.arange(int(cnt.sum())) - np.repeat(starts, cnt)
+            src = sid[pid]
+            px = np.repeat(bx0, cnt) + flat % np.repeat(wids, cnt)
+            py = np.repeat(by0, cnt) + flat // np.repeat(wids, cnt)
+            dx = px - mean[src, 0]
+            dy = py - mean[src, 1]
+            anis = c00[src] * dx * dx + 2 * c01[src] * dx * dy + c11[src] * dy * dy
+            if _flat_radius is not None:
+                # surfel footprint: linear blend of an isotropic disk sized by
+                # the point spacing (no holes) and the true covariance lobe
+                # (keeps the surface texture frequency)
+                rr = np.maximum(_flat_radius[src], 0.6)
+                power = ((1.0 - SURFEL_MIX) * (dx * dx + dy * dy) / (rr * rr)
+                         + SURFEL_MIX * anis)
+            else:
+                power = anis
+            a = alpha[src]
+            a *= np.exp(-0.5 * power, out=power)
+            a = np.multiply(a, 1.0, out=power)
+            keep = a >= ALPHA_CUTOFF
+            src, px, py, a = src[keep], px[keep], py[keep], a[keep]
+            if src.size == 0:
+                continue
+            counts += np.bincount(src, minlength=n)
+            li = (py - ty) * (tx1 - tx) + (px - tx)
+            np.add.at(alpha_img, (ty + li // (tx1 - tx), tx + li % (tx1 - tx)), a)
+            for ci in range(3):
+                np.add.at(colbuf, (ty + li // (tx1 - tx), tx + li % (tx1 - tx), ci), a * col[src, ci])
+            # nearest splat strong enough to own the pixel
+            hit = a > ID_MIN_ALPHA
+            if hit.any():
+                hp = li[hit]
+                hy, hx = ty + hp // (tx1 - tx), tx + hp % (tx1 - tx)
+                zd = -z[src[hit]]
+                so = np.argsort(-zd, kind="stable")  # far -> near, near wins
+                depthbuf[hy[so], hx[so]] = -zd[so]
+                idbuf[hy[so], hx[so]] = src[hit][so]
+    depth_vis = np.where(np.isfinite(depthbuf), -depthbuf, 0.0).astype(np.float32)
+    a_out = np.clip(alpha_img, 0.0, 1.0).astype(np.float32)
+    # colour is premultiplied by a_out; callers that want straight colour divide
+    # by alpha (and stay safe in unobserved pixels), compositing is `color + (1-a)*bg`.
+    final = colbuf + (1.0 - a_out)[..., None] * bg
+    alpha_img = a_out
+    if not pass_gaussian_id:
+        idbuf = np.full_like(idbuf, -1)
+    return RenderChannel(
+        color=final, alpha=alpha_img, depth=depth_vis.reshape(height, width),
+        gaussian_id=idbuf.reshape(height, width), visible_counts=counts,
+    )
+
+
+def project_points(points, viewmatrix, projmatrix, width, height):
+    """Project world points to pixel coordinates (u, v) plus camera depth."""
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    t = p @ np.asarray(viewmatrix)[:3, :3].T + np.asarray(viewmatrix)[:3, 3]
+    z = t[:, 2]
+    safe = np.where(np.abs(z) > 1e-6, z, -1e-6)
+    xn = np.asarray(projmatrix)[0, 0] * t[:, 0] / safe
+    yn = np.asarray(projmatrix)[1, 1] * t[:, 1] / safe
+    u = (xn * 0.5 + 0.5) * width
+    v = (0.5 - yn * 0.5) * height
+    return u, v, -z
