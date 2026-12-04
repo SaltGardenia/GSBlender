@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
@@ -35,7 +35,24 @@ export default function App() {
   const path = resolve(raw)
   const reduced = useReducedMotionQuery()
   const [searchOpen, setSearchOpen] = useState(false)
+  const shellRef = useRef<HTMLDivElement>(null)
   const title = t(pageTitle(path))
+
+  // the rail's text line, published for the bar: the brand and the capsule both
+  // start there, which is what makes the two feel aligned instead of merely
+  // near each other
+  useEffect(() => {
+    const shell = shellRef.current
+    if (!shell) return
+    const measure = () => {
+      const row = shell.querySelector<HTMLElement>('.nav-section, .nav-item')
+      if (row) shell.style.setProperty('--rail-text', `${row.getBoundingClientRect().left}px`)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    document.fonts?.ready.then(measure).catch(() => {})
+    return () => window.removeEventListener('resize', measure)
+  }, [path, lang])
 
   const i = pageIndex(path)
   const prev = i > 0 ? PAGES[i - 1] : null
@@ -87,7 +104,7 @@ export default function App() {
 
   return (
     <>
-      <div className="shell">
+      <div className="shell" ref={shellRef}>
         {/* the rail is permanent: every page is reachable from it, always */}
         <Sidebar path={path} />
         <div className="shell__main">

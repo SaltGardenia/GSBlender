@@ -96,7 +96,11 @@ export function TopBar({
         <span>GSBlender</span>
       </a>
 
-      <nav className="navcaps" aria-label={t('Documentation')} ref={navRef}>
+      <nav
+        className="navcaps"
+        aria-label={t('Documentation')}
+        ref={navRef}
+      >
         {box && (
           <motion.span
             aria-hidden

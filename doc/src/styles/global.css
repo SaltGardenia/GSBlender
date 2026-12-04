@@ -198,11 +198,12 @@ kbd {
   top: 0;
   z-index: 40;
   display: grid;
-  /* the first cell is the rail's width and starts where the rail starts */
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) auto;
+  /* the brand column is the rail's width so the brand sits on the rail's line;
+     equal flexible columns beside the capsule keep it centred */
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px 10px 0;
+  padding: 10px 16px;
   pointer-events: none;
 }
 .dockbar > * {
@@ -210,8 +211,11 @@ kbd {
 }
 .dockbar /* the brand: its mark starts on the rail's left text line (rail padding 24px) */
 .dockbar__brand {
+  /* the mark starts on the same 37px line as the rail's rows: 16px bar padding
+     plus this lead-in */
+  grid-column: 1;
   justify-self: start;
-  margin-left: 24px;
+  margin-left: 21px;
   display: inline-flex;
   align-items: center;
   gap: 9px;
@@ -234,6 +238,7 @@ kbd {
 }
 
 .dockbar__end {
+  grid-column: 4;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -306,8 +311,12 @@ kbd {
 }
 .navcaps {
   position: relative;
-  /* a grid cell would stretch the capsule: it sizes to its own tabs */
-  justify-self: center;
+  /* centred in the whole bar, so it stays late on its own line whatever the
+     brand and the chrome weigh */
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -403,7 +412,8 @@ kbd {
   z-index: 45;
   height: 100dvh;
   width: var(--rail-w);
-  /* left padding lines the rail's copy up with the capsule's first tab */
+  /* 37px = the bar's 34px lead-in + the brand mark: one vertical line for the
+     rail's rows and the brand */
   padding: 72px 14px 14px 24px;
   display: flex;
   flex-direction: column;
@@ -414,8 +424,7 @@ kbd {
   z-index: 0;
   flex: 1;
   overflow: auto;
-  /* the rows inside start on the line of the capsule's first tab, and the
-     selection pill starts where that tab's pill does */
+  /* the rows start on the same vertical line as the bar's brand mark */
   padding: 12px 13px 24px;
   overscroll-behavior: contain;
   scrollbar-width: none;
