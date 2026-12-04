@@ -190,20 +190,21 @@ kbd {
 }
 
 /* --------------------------------------------------------------- dock bar */
-/* Three slots. The first is exactly as wide as the rail, so the brand starts on
-   the rail's text line without the bar itself being shifted; the middle one
-   centres the capsule; the last holds search and prefs. */
+/* The brand is the first item, exactly one rail wide and flush left, so it sits
+   directly above the rail and its mark lands on the rail's text line. The
+   capsule is taken out of the flow and pinned to the window's centre, which is
+   what keeps it centred whatever the brand or the chrome weigh. */
 .dockbar {
   position: sticky;
   top: 0;
   z-index: 40;
-  display: grid;
-  /* the brand column is the rail's width so the brand sits on the rail's line;
-     equal flexible columns beside the capsule keep it centred */
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
-  gap: 12px;
   padding: 10px 16px;
+  /* the bar starts where the rail ends; pulling it back by the rail's width
+     lets the brand sit over the rail while the capsule is centred on the window */
+  margin-left: calc(-1 * var(--rail-w));
+  min-height: 64px;
   pointer-events: none;
 }
 .dockbar > * {
@@ -211,10 +212,9 @@ kbd {
 }
 .dockbar /* the brand: its mark starts on the rail's left text line (rail padding 24px) */
 .dockbar__brand {
-  /* the mark starts on the same 37px line as the rail's rows: 16px bar padding
-     plus this lead-in */
-  grid-column: 1;
-  justify-self: start;
+  /* directly above the rail: its mark starts on the rail's 37px text line
+     (16px bar padding + 21px lead-in) */
+  flex: none;
   margin-left: 21px;
   display: inline-flex;
   align-items: center;
@@ -238,7 +238,7 @@ kbd {
 }
 
 .dockbar__end {
-  grid-column: 4;
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -310,10 +310,8 @@ kbd {
   border-radius: 999px;
 }
 .navcaps {
-  position: relative;
-  /* centred in the whole bar, so it stays late on its own line whatever the
-     brand and the chrome weigh */
   position: absolute;
+  /* the window's centre line, independent of the brand and the chrome */
   left: 50%;
   top: 10px;
   transform: translateX(-50%);
