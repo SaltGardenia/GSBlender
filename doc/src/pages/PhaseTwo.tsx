@@ -140,7 +140,6 @@ sdk.convert_gaussian_representation("2DGS")`,
 
 export function PhaseTwoPage() {
   const { t } = useI18n()
-
   return (
     <>
       <header className="page-head">
