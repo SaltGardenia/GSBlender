@@ -326,8 +326,8 @@ export const zh: Record<string, string> = {
   // material chapter
   'Material is read, constrained, smoothed, estimated and reconstructed. Set it on one gaussian, a set, or a region; smoothing weights distance by normal agreement and region label so a handle is never averaged into the shell behind it.':
     '材质可以被读取、约束、平滑、估计与重建。可以在单个高斯、一组高斯或一个区域上设置；平滑会按法线一致性与区域标签加权，所以把手永远不会被平均进它背后的壶身。',
-  'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.':
-    '同一机位下的金属度、粗糙度与 albedo（从右到左）。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。',
+  'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel. Metallic is stored as a scalar and reads as a dark surface on purpose: its value is the outline, not the colour.':
+    '同一机位下的金属度、粗糙度与 albedo（从右到左）。它们是逐高斯参数、经由同一几何光栅化得到，因此和 RGB 视图逐像素对齐。金属度是标量，画面偏暗是刻意的：它的数值靠轮廓体现，而不是颜色。',
 
   // geometry chapter
   'Geometry editing stays local: move/rotate/scale, region transforms, deletion, duplication and repair. For 2DGS the disk normal and tangent frame are explicit, and normal estimates can be refitted and repaired.':

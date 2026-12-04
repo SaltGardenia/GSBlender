@@ -80,7 +80,7 @@ sdk.select_by_screen_mask(mask, cameras=turntable)   # multi-view voting`}
       />
       <p className="figure-caption">
         {t(
-          'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel.',
+          'Metallic, roughness and albedo (right to left) for one pose. These are per-gaussian parameters splatted through the same geometry, so they line up with the RGB view pixel for pixel. Metallic is stored as a scalar and reads as a dark surface on purpose: its value is the outline, not the colour.',
         )}
       </p>
       <Code
