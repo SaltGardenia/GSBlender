@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import type { Heading } from './types'
@@ -39,10 +39,50 @@ export default function App() {
   const [headings] = useState(() => new HeadingStore())
   const [setHeadings] = useState(() => bindSetter(headings))
   const list = useHeadings(headings)
-  const active = useActiveHeading(list)
+  // the page's own sections, read after it renders; what the page publishes wins
+  const [visible, setVisible] = useState<Heading[]>([])
+  const seen = useRef('')
+  useEffect(() => {
+    seen.current = ''
+    const read = () => {
+      const found = [...document.querySelectorAll('#main-start h2[id]')].map((h) => ({
+        id: h.id,
+        text: h.textContent ?? '',
+        depth: 2 as const,
+      }))
+      const key = found.map((h) => h.id).join('|')
+      if (key !== seen.current) {
+        seen.current = key
+        setVisible(found)
+      }
+    }
+    read()
+    const t = window.setTimeout(read, 120)
+    return () => window.clearTimeout(t)
+  }, [path, lang])
+  const shown = list.length ? list : visible
+  const active = useActiveHeading(shown)
   const [searchOpen, setSearchOpen] = useState(false)
   const [menu, setMenu] = useState(false)
+  const [rail, setRail] = useState<RailMode>(() => readRail())
   const title = t(pageTitle(path))
+
+  useEffect(() => {
+    document.querySelector('.shell')?.setAttribute('data-rail', rail)
+    try {
+      window.localStorage.setItem(RAIL_KEY, rail)
+    } catch {
+      // storage unavailable: the choice lasts this session only
+    }
+  }, [rail])
+
+  // no room for a permanent rail next to the text
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1240px)')
+    const sync = () => setRail(mq.matches ? 'collapsed' : readRail())
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
 
   const i = pageIndex(path)
   const prev = i > 0 ? PAGES[i - 1] : null
@@ -108,8 +148,14 @@ export default function App() {
 
   return (
     <DocsContext.Provider value={ctx}>
-      <div className="shell">
-        <Sidebar path={path} open={menu} onClose={() => setMenu(false)} />
+      <div className="shell" data-rail={rail}>
+        <Sidebar
+          path={path}
+          open={menu}
+          onClose={() => setMenu(false)}
+          onCollapse={() => setRail('collapsed')}
+        />
+        {rail === 'collapsed' && <RailHandle onOpen={() => setRail('open')} />}
         <AnimatePresence>
           {menu && (
             <motion.div
@@ -124,10 +170,14 @@ export default function App() {
         </AnimatePresence>
         <div className="shell__main">
           <TopBar
+            path={path}
             layer={layer}
             pageTitle={title}
             onSearch={() => setSearchOpen(true)}
-            onMenu={() => setMenu(true)}
+            onMenu={() => {
+              if (window.matchMedia('(max-width: 900px)').matches) setMenu(true)
+              else setRail((v) => (v === 'open' ? 'collapsed' : 'open'))
+            }}
           />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false}>
@@ -163,9 +213,9 @@ export default function App() {
                 <Footer />
               </motion.main>
             </AnimatePresence>
-            {list.length > 0 && (
+            {shown.length > 0 && (
               <Toc
-                headings={list}
+                headings={shown}
                 active={active}
                 onSelect={(id) => {
                   document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -216,28 +266,51 @@ function Page({ path, onHeadings }: { path: string; onHeadings: (h: Heading[]) =
   }
 }
 
-function Sidebar({ path, open, onClose }: { path: string; open: boolean; onClose: () => void }) {
+/** Heading text without the copy-link glyph the anchor button adds. */
+const cleanHeading = (text: string) => text.replace(/\s*#\s*$/, '')
+
+type RailMode = 'open' | 'collapsed'
+const RAIL_KEY = 'gsb:rail'
+
+/** The stored choice; the default is the rail out. */
+function readRail(): RailMode {
+  try {
+    return window.localStorage.getItem(RAIL_KEY) === 'collapsed' ? 'collapsed' : 'open'
+  } catch {
+    return 'open'
+  }
+}
+
+/** Shows itself only while the rail is out of the way, top-left where it left. */
+function RailHandle({ onOpen }: { onOpen: () => void }) {
+  const { t } = useI18n()
+  return (
+    <button className="rail-handle" aria-label={t('Open navigation')} onClick={onOpen}>
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+        <path d="M2.5 5h13M2.5 9h13M2.5 13h13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    </button>
+  )
+}
+
+function Sidebar({
+  path,
+  open,
+  onClose,
+  onCollapse,
+}: {
+  path: string
+  open: boolean
+  onClose: () => void
+  onCollapse: () => void
+}) {
   const { t } = useI18n()
   const pill = useNavPill(path)
   return (
     <aside className="sidebar" data-open={open} aria-label={t('Documentation')}>
-      <div className="sidebar__head">
-        <a
-          className="brand"
-          href="/"
-          onClick={(e) => {
-            e.preventDefault()
-            onClose()
-            navigate('/')
-          }}
-        >
-          <span className="brand__mark" aria-hidden />
-          <span>GSBlender</span>
-        </a>
-        <button className="icon-btn sidebar__close" aria-label={t('Close navigation')} onClick={onClose}>
-          ✕
-        </button>
-      </div>
+      <button className="sidebar__toggle" aria-label={t('Collapse navigation')} onClick={onCollapse}>
+        <span aria-hidden>«</span>
+      </button>
       <nav className="sidebar__scroll" id="gsb-nav">
         {pill && (
           <motion.span
@@ -337,10 +410,20 @@ function Toc({
   onSelect: (id: string) => void
 }) {
   const { t } = useI18n()
-  const items = useMemo(() => headings.filter((h) => h.depth === 2), [headings])
+  const items = useMemo(() =>
+    headings.filter((h) => h.depth === 2).map((h) => ({ ...h, text: cleanHeading(h.text) })),
+  [headings])
+  const activeIndex = Math.max(0, items.findIndex((h) => h.id === active))
   return (
     <aside className="toc" aria-label={t('On this page')}>
-      <div className="toc__title">{t('On this page')}</div>
+      <div className="toc__title">
+        {t('On this page')}
+        <span className="toc__meter" aria-hidden>
+          {items.map((h, i) => (
+            <i key={h.id} data-on={i <= activeIndex} />
+          ))}
+        </span>
+      </div>
       {items.map((h) => (
         <a
           key={h.id}

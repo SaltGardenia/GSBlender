@@ -116,6 +116,7 @@ export const zh: Record<string, string> = {
     '使用方声明自己的需求（表示形式、SH 阶数、法线约定），validate_asset_compatibility 会依据 spec 回答，而不是靠猜测。',
 // ---------------------------------------------------------------- chrome --
   'Search tools and pages': '搜索工具与页面',
+  Search: '搜索',
   'Search ({mod} K)': '搜索（{mod} K）',
   'Search tools, modules and concepts…': '搜索工具、模块与概念…',
   'Search documentation': '搜索文档',
@@ -128,6 +129,8 @@ export const zh: Record<string, string> = {
   'esc close': 'esc 关闭',
   'Open navigation': '打开导航',
   'Close navigation': '关闭导航',
+  'Collapse navigation': '收起导航',
+  'You are here: {page}': '当前位置：{page}',
   'Repository on GitHub': 'GitHub 仓库',
   Theme: '外观',
   Light: '浅色',

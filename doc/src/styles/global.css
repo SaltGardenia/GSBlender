@@ -177,73 +177,53 @@ kbd {
 }
 
 /* ------------------------------------------------------------------- shell */
+/* Nothing is pinned to the window: the rail and the capsule bar float over the
+   page, so with the rail collapsed the content owns the whole width. */
 .shell {
   min-height: 100dvh;
-  display: grid;
-  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  --rail-w: 248px;
+}
+.shell[data-rail='collapsed'] {
+  --rail-w: 0px;
 }
 .shell__main {
   min-width: 0;
-  display: flex;
-  flex-direction: column;
+  padding-left: var(--rail-w);
+  transition: padding-left 340ms var(--ease);
+}
+.shell[data-rail='collapsed'] .shell__main {
+  padding-left: 0;
 }
 
-/* ------------------------------------------------------------------ topbar */
-.topbar {
+/* --------------------------------------------------------------- dock bar */
+.dockbar {
   position: sticky;
   top: 0;
   z-index: 40;
-  height: var(--topbar-h);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 20px;
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  transition: box-shadow 220ms var(--ease);
+  gap: 12px;
+  padding: 10px 16px 10px 18px;
+  pointer-events: none;
 }
-/* scroll edge instead of a hard divider */
-.topbar[data-scrolled='true'] {
-  box-shadow: 0 1px 0 var(--sep), 0 8px 24px -20px rgba(0, 0, 0, 0.35);
+.dockbar > * {
+  pointer-events: auto;
 }
 
-.crumbs {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-3);
-  min-width: 0;
-  white-space: nowrap;
-}
-.crumbs a {
-  color: var(--text-3);
-  transition: color 140ms var(--ease);
-}
-.crumbs a:hover {
-  color: var(--text);
-}
-.crumbs span[aria-current],
-.crumbs span:last-child {
-  color: var(--text);
-  font-weight: 560;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.brand {
+.dockbar__brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  height: 44px;
+  padding: 0 6px 0 4px;
   font: 620 15px/1 var(--font-display);
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
-.brand__mark,
-.brand__mark.brand__mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+.brand__mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   background:
     radial-gradient(circle at 34% 30%, #ffb6d8 0 20%, transparent 21%),
     radial-gradient(circle at 55% 52%, #9d9bff, #23233f 76%);
@@ -253,49 +233,133 @@ kbd {
   flex: none;
 }
 
-.search-trigger {
-  margin-left: auto;
+/* The capsule: one rounded material holding everything that is navigation. */
+.navcaps {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 9px;
-  flex: 1 1 260px;
-  max-width: 380px;
+  gap: 2px;
+  height: 44px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  transition: box-shadow 220ms var(--ease);
+}
+.dockbar[data-scrolled='true'] .navcaps,
+.dockbar[data-scrolled='true'] .caps,
+.dockbar[data-scrolled='true'] .search-pill {
+  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+}
+.navcaps__item {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
   height: 34px;
-  padding: 0 11px;
-  border-radius: 9px;
-  color: var(--text-3);
-  font-size: 13px;
-  background: color-mix(in oklab, var(--bg) 62%, transparent);
-  box-shadow: inset 0 0 0 1px var(--sep);
-  transition:
-    box-shadow 140ms var(--ease),
-    transform 100ms var(--ease),
-    color 140ms var(--ease);
-}
-.search-trigger:hover {
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 500;
   color: var(--text-2);
-  box-shadow: inset 0 0 0 1px var(--sep-strong);
+  white-space: nowrap;
+  transition: color 160ms var(--ease);
 }
-/* feedback lands on press, not release */
-.search-trigger:active {
-  transform: scale(0.994);
+.navcaps__item:hover {
+  color: var(--text);
+}
+.navcaps__item[aria-current='page'] {
+  color: var(--text);
+  font-weight: 600;
+}
+.navcaps__pill {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1);
+  pointer-events: none;
 }
 
-.kbd {
+/* Collapsed search: a glyph that expands into the field on demand. */
+.dockbar__end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
-  display: inline-flex;
-  gap: 3px;
 }
-.kbd kbd {
-  min-width: 18px;
-  padding: 0 5px;
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-  border-radius: 5px;
+.dockbar__brand + .navcaps {
+  margin-left: 6px;
+}
+.search-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  width: 40px;
+  padding: 0 0 0 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  color: var(--text-2);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  transition:
+    width 320ms var(--ease),
+    box-shadow 180ms var(--ease),
+    color 160ms var(--ease);
+}
+.search-pill:hover,
+.search-pill:focus-visible {
+  width: 208px;
+  color: var(--text);
+}
+.search-pill .label,
+.search-pill .kbd {
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.search-pill:hover .label,
+.search-pill:hover .kbd,
+.search-pill:focus-visible .label,
+.search-pill:focus-visible .kbd {
+  opacity: 1;
+  transition: opacity 200ms var(--ease) 90ms;
+}
+.search-pill .label {
+  font-size: 13px;
   color: var(--text-3);
-  background: color-mix(in oklab, var(--bg) 45%, transparent);
-  box-shadow: inset 0 0 0 1px var(--sep), 0 1px 0 var(--sep);
+  white-space: nowrap;
+}
+.search-pill svg {
+  flex: none;
+}
+
+/* The chrome buttons (theme, language, menu): one capsule of icon buttons. */
+.caps {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+}
+.dockbar .icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+}
+.dockbar__menu {
+  display: none;
 }
 
 .icon-btn {
@@ -316,59 +380,97 @@ kbd {
 .icon-btn:active {
   transform: scale(0.94);
 }
-.topbar__menu {
-  display: none;
-}
 
-/* ----------------------------------------------------------------- sidebar */
+/* ------------------------------------------------------------ float panel */
+/* The rail is a floating card, not a column: it never touches an edge, so the
+   page keeps reading as floating material even at full width. */
 .sidebar {
-  position: sticky;
-  top: 0;
-  height: 100dvh;
+  position: fixed;
+  z-index: 50;
+  top: 72px;
+  left: 14px;
+  bottom: 14px;
+  width: calc(var(--rail-w, 248px) - 28px);
   display: flex;
   flex-direction: column;
+  border-radius: 22px;
+  /* heavy material: behind a blur scrim, a light one shows it through the text */
   background: var(--material-heavy);
   -webkit-backdrop-filter: var(--material-blur);
   backdrop-filter: var(--material-blur);
-  border-right: 1px solid var(--sep);
-  z-index: 45;
+  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+  overflow: visible;
+  transition:
+    transform 340ms var(--ease),
+    opacity 240ms var(--ease);
 }
-.sidebar__head {
-  height: var(--topbar-h);
-  flex: none;
-  display: flex;
-  align-items: center;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--sep);
+.shell[data-rail='collapsed'] .sidebar {
+  visibility: hidden;
+  transition:
+    transform 340ms var(--ease),
+    opacity 240ms var(--ease),
+    visibility 0s linear 340ms;
+  transform: translateX(calc(-100% - 28px));
+  opacity: 0;
+  pointer-events: none;
 }
-.sidebar__close {
-  display: none;
-  margin-left: auto;
+/* the edge grip: a small tab that shows where navigation went */
+.sidebar__toggle {
+  position: absolute;
+  top: 20px;
+  right: -11px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  font: 600 10px/1 var(--mono);
+  color: var(--text-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1);
+  opacity: 0;
+  transition:
+    opacity 160ms var(--ease),
+    color 160ms var(--ease);
+}
+.sidebar:hover .sidebar__toggle,
+.sidebar__toggle:focus-visible {
+  opacity: 1;
+}
+.sidebar__toggle:hover {
+  color: var(--text);
 }
 .sidebar__scroll {
   position: relative;
+  z-index: 0;
   flex: 1;
   overflow: auto;
-  padding: 8px 10px 28px;
+  padding: 12px 8px 24px;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+.sidebar__scroll::-webkit-scrollbar {
+  display: none;
 }
 .sidebar__foot {
   flex: none;
   display: flex;
   justify-content: space-between;
-  padding: 12px 18px;
+  padding: 10px 16px 12px;
   font-size: 11.5px;
   color: var(--text-3);
   border-top: 1px solid var(--sep);
 }
 
 .nav-section {
-  padding: 14px 10px 6px;
+  padding: 14px 12px 6px;
   font: 600 10.5px/1 var(--font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3);
+}
+.nav-section:first-child {
+  padding-top: 6px;
 }
 
 .nav-item {
@@ -377,9 +479,9 @@ kbd {
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 32px;
+  height: 33px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 10px;
   color: var(--text-2);
   font-size: 13.5px;
   transition: color 140ms var(--ease);
@@ -407,8 +509,8 @@ kbd {
 }
 .nav-item__count {
   margin-left: auto;
-  padding: 3px 6px;
-  border-radius: 6px;
+  padding: 3px 7px;
+  border-radius: 999px;
   font: 500 10.5px/1 var(--mono);
   color: var(--text-3);
   background: color-mix(in oklab, var(--text) 6%, transparent);
@@ -417,13 +519,40 @@ kbd {
 .nav-pill {
   position: absolute;
   top: 0;
-  left: 10px;
-  right: 10px;
-  border-radius: 8px;
+  left: 8px;
+  right: 8px;
+  border-radius: 10px;
   background: var(--bg-elevated);
   box-shadow: var(--sh-1);
   z-index: -1;
   pointer-events: none;
+}
+
+/* the re-open handle, only while the rail is out */
+.rail-handle {
+  position: fixed;
+  z-index: 46;
+  top: 20px;
+  left: 16px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-2);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  box-shadow: var(--sh-1), inset 0 0 0 0.5px var(--hairline);
+  transition:
+    color 160ms var(--ease),
+    transform 120ms var(--ease);
+}
+.rail-handle:hover {
+  color: var(--text);
+}
+.rail-handle:active {
+  transform: scale(0.94);
 }
 
 /* ---------------------------------------------------------------- content */
@@ -432,14 +561,15 @@ kbd {
   width: 100%;
   max-width: calc(var(--reading) + var(--toc-w) + 96px);
   margin: 0 auto;
-  padding: 40px 48px 110px;
+  /* the dock bar is sticky, not fixed: it is already in flow above this */
+  padding: 16px 48px 110px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--toc-w);
   gap: 48px;
   align-items: start;
 }
 .content--wide {
-  max-width: 1180px;
+  max-width: calc(var(--tools-wide, 1180px) + var(--toc-w));
   grid-template-columns: minmax(0, 1fr);
 }
 .page {
@@ -810,12 +940,37 @@ a.card:active {
   font-size: 12.5px;
   scrollbar-width: none;
 }
+.toc__track-bg {
+  fill: var(--sep);
+}
+.toc__track-fill {
+  fill: var(--tint);
+  transition: y 220ms var(--ease);
+}
 .toc__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
   font: 600 10.5px/1 var(--font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3);
+}
+/* how far through the page's sections the reader is */
+.toc__meter {
+  display: inline-flex;
+  gap: 3px;
+}
+.toc__meter i {
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--sep-strong);
+  transition: background 220ms var(--ease);
+}
+.toc__meter i[data-on='true'] {
+  background: var(--tint);
 }
 .toc a {
   position: relative;
@@ -1233,7 +1388,7 @@ figcaption {
 .scrim {
   position: fixed;
   inset: 0;
-  z-index: 44;
+  z-index: 48;
   background: color-mix(in oklab, var(--text) 25%, transparent);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
@@ -1251,35 +1406,59 @@ figcaption {
   }
 }
 
-@media (max-width: 900px) {
-  .shell {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 1240px) {
+  /* the rail overlays the page instead of pushing it: less width than that and
+     pushing would leave a sliver of text next to the card */
+  .shell__main {
+    padding-left: 0;
   }
-  .topbar__menu {
+  .dockbar__brand {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .dockbar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .dockbar__menu {
     display: inline-grid;
   }
-  .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: min(310px, 86vw);
-    transform: translateX(-102%);
-    transition: transform 320ms var(--ease);
-    box-shadow: var(--sh-3);
+  .navcaps {
+    display: none;
+  }
+  .sidebar,
+  .shell[data-rail='collapsed'] .sidebar {
+    top: 8px;
+    left: 8px;
+    bottom: 8px;
+    width: min(300px, 84vw);
+    border-radius: 20px;
+    transform: translateX(calc(-100% - 16px));
   }
   .sidebar[data-open='true'] {
     transform: none;
+    opacity: 1;
+    pointer-events: auto;
+    /* over the blurred scrim there is nothing to read through: go solid */
+    background: var(--bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
-  .sidebar__close {
-    display: inline-grid;
-  }
-  .crumbs {
+  .sidebar__toggle {
     display: none;
   }
-  .search-trigger .label {
+  .search-pill:hover,
+  .search-pill:focus-visible {
+    width: 40px;
+  }
+  .search-pill .label,
+  .search-pill .kbd {
     display: none;
   }
   .content {
-    padding: 22px 18px 90px;
+    padding: 12px 18px 90px;
   }
   .page-head {
     --reading: 100%;
@@ -1297,8 +1476,9 @@ figcaption {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar {
-    transition: opacity 160ms var(--ease);
+  .sidebar,
+  .shell__main {
+    transition: none;
   }
   *,
   *::before,
