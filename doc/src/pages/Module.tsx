@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { groupsOf, toolsOfLayer } from '../lib/catalog'
 import type { LayerMeta, ToolDoc } from '../types'
 import { usePageHeadings } from '../lib/headings'
@@ -175,25 +175,7 @@ sdk.set_operation_budget(50); sdk.set_iteration_limit(5)`}
 export function ModulePage({ layer, onHeadings }: ModuleProps) {
   const { t } = useI18n()
   const tools = toolsOfLayer(layer.key)
-  const [query, setQuery] = useState('')
   const groups = useMemo(() => groupsOf(tools), [tools])
-
-  const matches = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return groups
-    return groups
-      .map((g) => ({
-        group: g.group,
-        tools: g.tools.filter(
-          (tool) =>
-            tool.name.toLowerCase().includes(q) ||
-            tool.id.toLowerCase().includes(q) ||
-            tool.description.toLowerCase().includes(q) ||
-            t(tool.description).toLowerCase().includes(q),
-        ),
-      }))
-      .filter((g) => g.tools.length > 0)
-  }, [groups, query, t])
 
   usePageHeadings(
     [
@@ -238,30 +220,17 @@ export function ModulePage({ layer, onHeadings }: ModuleProps) {
       {Prose ? Prose(t) : null}
 
       <H2 id="tools">{t('Tools')}</H2>
-      <div className="tools-toolbar">
-        <input
-          className="filter"
-          placeholder={t('Filter {n} tools…', { n: tools.length })}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label={t('Filter tools')}
-        />
-      </div>
-      {matches.length === 0 ? (
-        <p className="faint">{t('No tool matches “{q}”.', { q: query })}</p>
-      ) : (
-        matches.map((g) => (
-          <section key={g.group} aria-label={t(groupLabel(g.group))}>
-            <div className="group-title">
-              {t(groupLabel(g.group))}
-              <span>{g.tools.length}</span>
-            </div>
-            {g.tools.map((tool: ToolDoc) => (
-              <ToolRow key={tool.name} tool={tool} />
-            ))}
-          </section>
-        ))
-      )}
+      {groups.map((g) => (
+        <section key={g.group} aria-label={t(groupLabel(g.group))}>
+          <div className="group-title">
+            {t(groupLabel(g.group))}
+            <span>{g.tools.length}</span>
+          </div>
+          {g.tools.map((tool: ToolDoc) => (
+            <ToolRow key={tool.name} tool={tool} />
+          ))}
+        </section>
+      ))}
 
       <H2 id="rules">{t('Module conventions')}</H2>
       <Table

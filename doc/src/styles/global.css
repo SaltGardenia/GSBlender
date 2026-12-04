@@ -956,23 +956,8 @@ a.card:active {
   font: 600 14px/1.25 var(--mono);
   letter-spacing: -0.01em;
 }
-.tool__chev {
-  margin-left: auto;
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  font: 500 14px/1 var(--mono);
-  color: var(--text-3);
-  transition: background 140ms var(--ease);
-}
-.tool__head:hover .tool__chev {
-  background: color-mix(in oklab, var(--text) 7%, transparent);
-  color: var(--text);
-}
-.tool__fold {
-  overflow: hidden;
+.tool__head {
+  padding-bottom: 0;
 }
 .tool__body {
   padding: 0 14px 14px;
@@ -1431,27 +1416,6 @@ a.anchor-pill:hover {
   border-bottom: 1px solid var(--sep);
 }
 
-.tool__fold {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 280ms var(--ease);
-}
-.tool__fold[data-open='true'] {
-  grid-template-rows: 1fr;
-}
-.tool__fold > .tool__body {
-  overflow: hidden;
-  min-height: 0;
-  opacity: 0;
-  transform: translateY(-2px);
-  transition:
-    opacity 200ms var(--ease),
-    transform 240ms var(--ease);
-}
-.tool__fold[data-open='true'] > .tool__body {
-  opacity: 1;
-  transform: none;
-}
 .tool__body {
   padding: 0 14px 14px;
   border-top: 1px solid transparent;
@@ -1464,13 +1428,6 @@ a.anchor-pill:hover {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tool__fold,
-  .tool__fold > .tool__body {
-    transition-duration: 1ms;
-  }
 }
 
 .tool[data-hue] {

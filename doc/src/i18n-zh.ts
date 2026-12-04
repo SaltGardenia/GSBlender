@@ -14,8 +14,8 @@ export const zh: Record<string, string> = {
   ') and': '）以及',
   '.': '。',
   'Filter tools': '筛选工具',
-  'Every public tool, with required arguments inline and the full parameter list on expand. Deep-link any tool with':
-    '全部公开工具：行内给出必填参数，展开可见完整参数表。任何工具都可用',
+  'Every public tool with its description, signature and full parameter list. Deep-link any tool with':
+    '全部公开工具，逐一给出说明、调用签名和完整参数表。任何工具都可用',
   'Read the evaluation chapter for which tool returns which family, and what it refuses to claim without GT.':
     '阅读评价章节，了解哪个工具返回哪一类指标，以及没有真值时它拒绝声称什么。',
   'The package exposes a console script (': '安装后会提供命令行入口（',
