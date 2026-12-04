@@ -29,3 +29,6 @@ outputs/
 # Internal verification logs / batch renders
 runs/
 *.log
+
+# Documentation site (doc/) — its own build output
+doc/dist/

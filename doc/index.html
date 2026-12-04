@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="GSBlender developer documentation — AI-native toolkit for inspecting, editing, rendering and evaluating 3D Gaussian Splatting assets in Blender."
+    />
+    <title>GSBlender · Documentation</title>
+    <script>
+      // Resolve appearance and language before first paint, so a dark or Chinese
+      // choice never flashes the default theme.
+      ;(() => {
+        try {
+          const theme = localStorage.getItem('gsb:theme')
+          const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          const resolved = theme === 'light' || theme === 'dark' ? theme : dark ? 'dark' : 'light'
+          document.documentElement.dataset.theme = resolved
+          document.documentElement.style.colorScheme = resolved
+          const lang = localStorage.getItem('gsb:lang')
+          if (lang === 'zh' || lang === 'en') document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+        } catch (e) {
+          /* storage unavailable: the app resolves defaults itself */
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
