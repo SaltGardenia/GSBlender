@@ -93,15 +93,6 @@ export function Overview() {
         </div>
       </header>
 
-      <figure className="hero-figure">
-        <img src="/p2-grounding.png" alt={t("The same asset selected four ways: by point, by pixel, by a 2D box, and as loaded")} loading="eager" />
-        <figcaption>
-          {t(
-            'One reconstruction, four ways to address it: a point on the surface, a pixel, a 2D box on the camera, and the asset itself.',
-          )}
-        </figcaption>
-      </figure>
-
       <h2 id="results" data-heading="2">
         {t('What it can do, shown on a real asset')}
       </h2>
@@ -213,6 +204,15 @@ sdk.evaluate_region_quality("metal_handle")`}
           )}
         </li>
       </ul>
+
+      <figure className="hero-figure">
+        <img src="/p2-grounding.png" alt={t("The same asset selected four ways: by point, by pixel, by a 2D box, and as loaded")} loading="lazy" />
+        <figcaption>
+          {t(
+            'One reconstruction, four ways to address it: a point on the surface, a pixel, a 2D box on the camera, and the asset itself.',
+          )}
+        </figcaption>
+      </figure>
     </>
   )
 }

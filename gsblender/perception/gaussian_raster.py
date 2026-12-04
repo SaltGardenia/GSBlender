@@ -348,8 +348,23 @@ def rasterize(
 
 
 def project_points(points, viewmatrix, projmatrix, width, height):
-    """Project world points to pixel coordinates (u, v) plus camera depth."""
+    """Project world points to pixel coordinates (u, v) plus camera depth.
+
+    ``projmatrix`` may be a full :func:`~gsblender.core.mathutils.perspective`
+    matrix (``[0, 0] = near / right``) or a bare copy of ``Camera.projection``;
+    only its first two entries matter, and each backend normalised them
+    differently, which is exactly how tool-made figures could end up mirrored.
+    The ratio ``[1, 1] / [0, 0]`` is convention free, so the aspect is taken from
+    it and the scale from the toolkit's own projection — one answer for both.
+    """
+    from gsblender.core.mathutils import perspective
+
     p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    ref = perspective(45.0, width, height)
+    ratio = float(np.asarray(projmatrix)[1, 1]) / float(np.asarray(projmatrix)[0, 0] or 1.0)
+    projmatrix = np.array(ref)
+    projmatrix[0, 0] = ref[0, 0]
+    projmatrix[1, 1] = ref[0, 0] * ratio
     t = p @ np.asarray(viewmatrix)[:3, :3].T + np.asarray(viewmatrix)[:3, 3]
     z = t[:, 2]
     safe = np.where(np.abs(z) > 1e-6, z, -1e-6)

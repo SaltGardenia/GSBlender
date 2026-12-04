@@ -1598,8 +1598,12 @@ html[lang='zh-CN'] .lede {
   color: var(--text-3);
 }
 
+/* wider than the text column: a sheet of four panels reads as one picture and
+   must not collapse into a dark tile next to the prose */
 .hero-figure {
-  margin: 30px 0 8px;
+  /* the reading column, plus the gutter on either side, bounded by the page */
+  width: min(100% + 96px, calc(100vw - var(--rail-w) - 96px), 1040px);
+  margin: 30px auto 8px;
   border-radius: var(--r-xl);
   overflow: hidden;
   background: #0e0e12;
