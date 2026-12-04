@@ -1,0 +1,520 @@
+"""Geometry editing (GE-01 ... GE-18).
+
+3DGS gaussians are the only geometry the toolkit owns; 2DGS-specific tools
+(disk normal, tangent frame) read/write the same GaussianObject fields plus a
+``disk_normal`` array, never forcing a 2DGS covariance structure onto 3DGS.
+Only local repair is in scope (the plan explicitly keeps geometry editing
+minimal): fix orientation, detect inconsistency, check coverage.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+import numpy as np
+
+from gsblender.core.gaussian import GaussianObject, mat_to_quat_batch, rodrigues_to_mat_batch
+from gsblender.core.mathutils import normalize, rotation_axis_angle
+from gsblender.core.pointcloud import knn
+from gsblender.core.results import GSBlenderError
+
+
+class GeometryEngine:
+    def __init__(self, session):
+        self.session = session
+
+    # ------------------------------------------------------------ plumbing
+    def _resolve(self, object_id, region_id, indices):
+        g = self.session.get(object_id)
+        if region_id is not None:
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+            return g, np.nonzero(rs.mask(region_id))[0]
+        return g, self.session.selection.indices(g.name, indices)
+
+    def _edit(self, action: str, target: str, idx: np.ndarray, fn) -> Dict[str, Any]:
+        before = self.session.actions.snapshot()
+        try:
+            out = fn()
+        except Exception:
+            from gsblender.history.actions import _set_field
+
+            for oid, snap in before.items():
+                gg = self.session.objects.get(oid)
+                if gg is None:
+                    continue
+                for f, v in snap.items():
+                    if v is not None:
+                        _set_field(gg, f, v.copy())
+            raise
+        rec = self.session.actions.commit(action, target, {"indices": idx}, before, indices=idx)
+        out["action_id"] = rec.action_id
+        out["state_version"] = self.session.version
+        return out
+
+    # ------------------------------------------------------- GE-01 .. GE-10
+    def set_position(self, position, indices=None, object_id: Optional[str] = None,
+                     region_id: Optional[str] = None, delta: bool = False) -> Dict[str, Any]:
+        """GE-01: set (or offset) gaussian positions."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        pos = np.asarray(position, dtype=np.float64).reshape(-1, 3)
+
+        def fn():
+            p = np.array(g.position)
+            if delta:
+                p[idx] += pos
+            else:
+                p[idx] = pos if len(pos) == 1 else pos
+            g.position = p
+            return {"updated": int(len(idx))}
+
+        return self._edit("set_position", region_id or g.name, idx, fn)
+
+    def set_rotation(self, quaternion=None, euler_deg=None, indices=None, object_id: Optional[str] = None,
+                     region_id: Optional[str] = None, delta: bool = False) -> Dict[str, Any]:
+        """GE-02: set gaussian orientation (quaternion wxyz or XYZ euler degrees)."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        if euler_deg is not None:
+            from gsblender.core.mathutils import euler_zyx_deg
+
+            R = euler_zyx_deg(np.asarray(euler_deg, float))
+            q = mat_to_quat_batch(R[None])[0]
+        elif quaternion is not None:
+            q = np.asarray(quaternion, float).reshape(-1)
+        else:
+            raise GSBlenderError("provide quaternion or euler_deg", code="bad_args")
+        q = q / max(np.linalg.norm(q), 1e-12)
+
+        def fn():
+            if delta:
+                dq = mat_to_quat_batch(rodrigues_to_mat_batch(q[None]))
+                # q_delta * q_current
+                R = rodrigues_to_mat_batch(g.rotation[idx].astype(np.float64))
+                newR = dq[0] @ R
+                g.rotation[idx] = mat_to_quat_batch(newR).astype(np.float32)
+            else:
+                g.rotation[idx] = q
+            return {"updated": int(len(idx)), "quaternion": q.tolist()}
+
+        return self._edit("set_rotation", region_id or g.name, idx, fn)
+
+    def set_scale(self, scale, indices=None, object_id: Optional[str] = None,
+                  region_id: Optional[str] = None, relative: bool = False) -> Dict[str, Any]:
+        """GE-03: set (absolute or relative) gaussian scale."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        s = np.asarray(scale, dtype=np.float64).reshape(-1)
+        if s.size == 1:
+            s = np.repeat(s, 3)
+        if s.size != 3:
+            raise GSBlenderError("scale must be a scalar or [sx, sy, sz]", code="bad_args")
+
+        def fn():
+            arr = np.array(g.scale)
+            arr[idx] = np.maximum(arr[idx] * s if relative else s, 1e-9)
+            g.scale = arr
+            return {"updated": int(len(idx)), "scale": s.tolist()}
+
+        return self._edit("set_scale", region_id or g.name, idx, fn)
+
+    def set_opacity(self, opacity, indices=None, object_id: Optional[str] = None,
+                    region_id: Optional[str] = None, relative: bool = False) -> Dict[str, Any]:
+        """GE-04."""
+        g, idx = self._resolve(object_id, region_id, indices)
+
+        def fn():
+            arr = np.array(g.opacity)
+            arr[idx] = np.clip(arr[idx] * opacity if relative else opacity, 0, 1)
+            g.opacity = arr
+            return {"updated": int(len(idx)), "opacity": float(opacity)}
+
+        return self._edit("set_opacity", region_id or g.name, idx, fn)
+
+    def set_normal(self, normals, indices=None, object_id: Optional[str] = None,
+                   region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-05: write surface normals (also stores ``disk_normal`` for 2DGS)."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        n = np.asarray(normals, dtype=np.float64).reshape(-1, 3)
+        if len(n) == 1:
+            n = np.repeat(n, len(idx), axis=0)
+
+        def fn():
+            nrm = g.ensure_normal().copy()
+            nrm[idx] = normalize(n)
+            g.normal = nrm
+            g.normal_estimated = False
+            return {"updated": int(len(idx))}
+
+        return self._edit("set_normal", region_id or g.name, idx, fn)
+
+    def transform_region(self, region_id: str, translation=None, rotation_deg=None, scale=None,
+                         pivot=None, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-06: rigid transform of a whole region around its pivot."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+        idx = np.nonzero(rs.mask(region_id))[0]
+        if len(idx) == 0:
+            return {"region": region_id, "updated": 0}
+        if pivot is None:
+            pivot = g.position[idx].mean(0)
+        pivot = np.asarray(pivot, float)
+        M = np.eye(4)
+        if rotation_deg is not None:
+            R = rotation_axis_angle(np.asarray(rotation_deg, float)[:3], np.deg2rad(float(np.asarray(rotation_deg)[3])))
+            M[:3, :3] = R
+        if scale is not None:
+            M[:3, :3] = M[:3, :3] * float(scale)
+        M[:3, 3] = pivot - M[:3, :3] @ pivot + (np.asarray(translation, float) if translation is not None else 0.0)
+
+        def fn():
+            g.apply_transform(M, idx)
+            # keep the material region aligned with the moved geometry
+            if rs is not None and region_id in rs.material:
+                reg = rs.material[region_id]
+                reg.material_target.setdefault("transform", {}).update(
+                    {"matrix": M, "pivot": pivot})
+            return {"region": region_id, "updated": int(len(idx)), "matrix": M}
+
+        return self._edit("transform_region", region_id, idx, fn)
+
+    def delete_gaussians(self, indices=None, object_id: Optional[str] = None,
+                         region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-07: mark gaussians deleted (compacted lazily; ids stay stable until then)."""
+        g, idx = self._resolve(object_id, region_id, indices)
+
+        def fn():
+            n = g.delete(idx)
+            return {"deleted": n, "remaining": int((~g.deleted).sum())}
+
+        return self._edit("delete_gaussians", region_id or g.name, idx, fn)
+
+    def duplicate_gaussians(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                            offset=(0.0, 0.0, 0.0)) -> Dict[str, Any]:
+        """GE-08: append copies of the selected gaussians (ids of copies = appended tail)."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        if len(idx) == 0:
+            return {"duplicated": 0}
+
+        def fn():
+            sub = g.subset(idx)
+            n0 = g.count
+            g.position = np.concatenate([g.position, sub.position + np.asarray(offset, float)])
+            g.rotation = np.concatenate([g.rotation, sub.rotation])
+            g.scale = np.concatenate([g.scale, sub.scale])
+            g.opacity = np.concatenate([g.opacity, sub.opacity])
+            g.sh_dc = np.concatenate([g.sh_dc, sub.sh_dc])
+            if g.sh_rest.size:
+                g.sh_rest = np.concatenate([g.sh_rest, sub.sh_rest])
+            g.albedo = np.concatenate([g.albedo, sub.albedo])
+            g.roughness = np.concatenate([g.roughness, sub.roughness])
+            g.metallic = np.concatenate([g.metallic, sub.metallic])
+            if g.normal is not None:
+                g.normal = np.concatenate([g.normal, sub.normal])
+            g.deleted = np.concatenate([g.deleted, np.zeros(len(idx), dtype=bool)])
+            g.compute_covariance_scale()
+            return {"duplicated": int(len(idx)), "new_ids": [n0, n0 + len(idx) - 1]}
+
+        out = self._edit("duplicate_gaussians", region_id or g.name, idx, fn)
+        return out
+
+    def filter_gaussians(self, predicate: str = "opacity", low: Optional[float] = None, high: Optional[float] = None,
+                         action: str = "select", object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-09: rule-based filter; ``action`` is ``select``, ``delete`` or ``hide`` (opacity 0)."""
+        g = self.session.get(object_id)
+        if region_id is not None:
+            base = np.nonzero(self.session.regions[g.name].mask(region_id))[0]
+        else:
+            base = np.nonzero(~g.deleted)[0]
+        vals = {
+            "opacity": g.opacity,
+            "scale": g.scale.max(axis=1),
+            "roughness": g.roughness,
+            "metallic": g.metallic,
+            "luminance": g.albedo @ np.array([0.2126, 0.7152, 0.0722]),
+        }.get(predicate)
+        if vals is None:
+            raise GSBlenderError(f"unknown predicate {predicate!r}", code="bad_predicate")
+        keep = np.ones(len(base), dtype=bool)
+        if low is not None:
+            keep &= vals[base] >= low
+        if high is not None:
+            keep &= vals[base] <= high
+        hit = base[~keep]
+        if action == "select":
+            m = np.zeros(g.count, dtype=bool)
+            m[hit] = True
+            self.session.selection.masks[g.name] = m
+            return {"filtered": int(len(hit)), "selected": int(m.sum())}
+        if action == "delete":
+            return self.delete_gaussians(hit, g.name)
+        if action == "hide":
+            return self.set_opacity(0.0, hit, g.name)
+        raise GSBlenderError(f"unknown action {action!r}", code="bad_action")
+
+    def repair_gaussians(self, object_id: Optional[str] = None, max_scale_ratio: float = 600.0,
+                         min_opacity: float = 0.005, clamp_scales: bool = True) -> Dict[str, Any]:
+        """GE-10: fix NaNs, degenerate (flat) gaussians, extreme scales, invisible splats."""
+        g = self.session.get(object_id)
+
+        def fn():
+            issues = {}
+            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(g.scale).all(1) | ~np.isfinite(g.rotation).all(1)
+            issues["nonfinite"] = int(bad.sum())
+            ratio = g.scale.max(1) / np.maximum(g.scale.min(1), 1e-12)
+            flat = ratio > max_scale_ratio
+            issues["degenerate"] = int(flat.sum())
+            tiny = g.scale.max(1) < 1e-7
+            issues["subpixel"] = int(tiny.sum())
+            invisible = g.opacity < min_opacity
+            issues["invisible"] = int(invisible.sum())
+            if clamp_scales and (flat | tiny).any():
+                s = np.array(g.scale)
+                med = float(np.median(s[np.isfinite(s)]))
+                s[tiny] = max(med * 1e-3, 1e-8)
+                hi = np.full(3, med * 8)
+                s[flat] = np.minimum(s[flat], hi)
+                g.scale = s
+            n = g.delete(bad | tiny)
+            return {"objects": g.name, "issues": issues, "deleted": int(n), "remaining": int((~g.deleted).sum())}
+
+        return self._edit("repair_gaussians", g.name, np.zeros(0, np.int64), fn)
+
+    # ------------------------------------------------------- GE-11 .. GE-18
+    def _ensure_disk(self, g: GaussianObject) -> np.ndarray:
+        if g.disk_normal is None:
+            if g.representation == "2DGS":
+                g.disk_normal = g.ensure_normal().copy()
+            else:
+                g.disk_normal = g.estimate_normal()
+        return g.disk_normal
+
+    def get_disk_normal(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-11."""
+        g, idx = self._resolve(object_id, region_id, None)
+        d = self._ensure_disk(g)[idx]
+        return {"object": g.name, "representation": g.representation, "count": int(len(idx)),
+                "mean": d.mean(0) if len(idx) else None, "sample": d[:10].tolist()}
+
+    def set_disk_normal(self, normals, indices=None, object_id: Optional[str] = None,
+                        region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-12."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        n = normalize(np.asarray(normals, dtype=np.float64).reshape(-1, 3))
+
+        def fn():
+            self._ensure_disk(g)
+            dn = np.array(g.disk_normal)
+            dn[idx] = n if len(n) > 1 else n[0]
+            g.disk_normal = dn
+            # 2DGS: the thinnest gaussian axis must follow the disk normal
+            Rs = rodrigues_to_mat_batch(g.rotation[idx].astype(np.float64))
+            thin = np.argmin(g.scale[idx], axis=1)
+            target = dn[idx]
+            for k in range(len(idx)):
+                axis = Rs[k][:, thin[k]]
+                cur = axis / max(np.linalg.norm(axis), 1e-12)
+                c = float(np.clip(np.dot(cur, target[k]), -1, 1))
+                if abs(c) < 1:
+                    ax = np.cross(cur, target[k])
+                    if np.linalg.norm(ax) > 1e-9:
+                        R = rotation_axis_angle(ax, np.arccos(c))
+                        Rs[k] = R @ Rs[k]
+            g.rotation[idx] = mat_to_quat_batch(Rs).astype(np.float32)
+            g.normal = None
+            return {"updated": int(len(idx))}
+
+        return self._edit("set_disk_normal", region_id or g.name, idx, fn)
+
+    def get_tangent_frame(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                          indices=None) -> Dict[str, Any]:
+        """GE-13: tangent frame (n, t1, t2, 2D scale) for 2DGS disks."""
+        g, idx = self._resolve(object_id, region_id, indices)
+        n = self._ensure_disk(g)[idx]
+        helper = np.where(np.abs(n[:, 2:3]) < 0.9, np.array([[0.0, 0.0, 1.0]]), np.array([[0.0, 1.0, 0.0]]))
+        t1 = normalize(np.cross(n, helper))
+        t2 = np.cross(n, t1)
+        in_plane = np.sort(g.scale[idx], axis=1)[:, 1:]
+        return {
+            "object": g.name, "count": int(len(idx)),
+            "normals": n[:10].tolist(), "t1": t1[:10].tolist(), "t2": t2[:10].tolist(),
+            "disk_scale_mean": in_plane.mean(0) if len(idx) else None,
+            "thickness_mean": float(np.sort(g.scale[idx], axis=1)[:, 0].mean()) if len(idx) else None,
+        }
+
+    def adjust_disk_scale(self, scale_factor: float = 1.0, indices=None, object_id: Optional[str] = None,
+                          region_id: Optional[str] = None) -> Dict[str, Any]:
+        """GE-14: scale only the two in-plane axes of each disk."""
+        g, idx = self._resolve(object_id, region_id, indices)
+
+        def fn():
+            s = np.array(g.scale)
+            order = np.argsort(s[idx], axis=1)
+            sub = s[idx].copy()
+            rows = np.arange(len(idx))
+            sub[rows[:, None], order[:, 1:]] *= scale_factor
+            s[idx] = sub
+            g.scale = s
+            return {"updated": int(len(idx)), "scale_factor": scale_factor}
+
+        return self._edit("adjust_disk_scale", region_id or g.name, idx, fn)
+
+    def estimate_surface_normal(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                k: int = 12, orient_outward: bool = True) -> Dict[str, Any]:
+        """GE-15: re-estimate surface normals from local PCA (noise robust)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) < 3:
+            return {"updated": int(len(idx)), "method": "too few points"}
+        pts = g.position[idx].astype(np.float64)
+        nn, _ = knn(pts, pts, min(k, len(idx) - 1))
+        out = np.zeros_like(pts)
+        center = pts.mean(0)
+        for i in range(len(idx)):
+            nb = nn[i]
+            nb = nb[nb >= 0]
+            if len(nb) < 3:
+                out[i] = g.ensure_normal()[idx[i]]
+                continue
+            q = pts[nb] - pts[nb].mean(0)
+            _, _, vt = np.linalg.svd(q, full_matrices=False)
+            nvec = vt[-1]
+            if orient_outward and np.dot(nvec, pts[nb].mean(0) - center) < 0:
+                nvec = -nvec
+            out[i] = nvec
+
+        def fn():
+            nrm = g.ensure_normal().copy()
+            nrm[idx] = normalize(out)
+            g.normal = nrm
+            g.normal_estimated = True
+            return {"updated": int(len(idx)), "method": "local_pca", "k": k}
+
+        return self._edit("estimate_surface_normal", region_id or g.name, idx, fn)
+
+    def detect_surface_inconsistency(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                     k: int = 8, angle_threshold: float = 75.0) -> Dict[str, Any]:
+        """GE-16: find gaussians whose normal disagrees with their neighbours."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) < 3:
+            return {"inconsistent": 0}
+        pts = g.position[idx]
+        nb, _ = knn(pts, pts, min(k, len(pts) - 1))
+        nrm = g.ensure_normal()[idx]
+        # pairwise normal agreement with the neighbour set (padded -1 ids
+        # contribute dot = 1 so they never flag a gaussian)
+        padded = nrm[np.maximum(nb, 0)]
+        dots = np.einsum("nkd,nkd->nk", padded, np.broadcast_to(nrm[:, None, :], padded.shape))
+        dots = np.where(nb >= 0, dots, 1.0)
+        mean_dot = dots.mean(axis=1)
+        bad = mean_dot < np.cos(np.deg2rad(angle_threshold))
+        return {
+            "object": g.name,
+            "region": region_id,
+            "checked": int(len(idx)),
+            "inconsistent": int(bad.sum()),
+            "ratio": float(bad.mean()),
+            "indices_sample": idx[bad][:50].tolist(),
+            "flipped": int((mean_dot < 0).sum()),
+        }
+
+    def repair_surface_orientation(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                   k: int = 8) -> Dict[str, Any]:
+        """GE-17: flip normals that oppose their neighbourhood majority."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) < 3:
+            return {"fixed": 0}
+
+        def fn():
+            pts = g.position[idx]
+            nb, _ = knn(pts, pts, min(k, len(pts) - 1))
+            nrm = g.ensure_normal().copy()
+            sub = nrm[idx].astype(np.float64)
+            fixed = 0
+            for i in range(len(idx)):
+                v = nb[i]
+                v = v[v >= 0]
+                if len(v) == 0:
+                    continue
+                if np.dot(sub[i], nrm[v].mean(0)) < 0:
+                    sub[i] = -sub[i]
+                    fixed += 1
+            nrm[idx] = sub.astype(np.float32)
+            g.normal = nrm
+            return {"fixed": int(fixed), "checked": int(len(idx))}
+
+        return self._edit("repair_surface_orientation", region_id or g.name, idx, fn)
+
+    def check_surface_coverage(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                               cells: int = 12) -> Dict[str, Any]:
+        """GE-18: occupancy of a voxel grid over the bounding box (surface gaps)."""
+        g, idx = self._resolve(object_id, region_id, None)
+        if len(idx) == 0:
+            return {"coverage": 0.0}
+        p = g.position[idx]
+        lo, hi = p.min(0), p.max(0)
+        ext = np.maximum(hi - lo, 1e-9)
+        ijk = np.floor((p - lo) / ext * cells).astype(int)
+        ijk = np.clip(ijk, 0, cells - 1)
+        key = (ijk[:, 0] * cells + ijk[:, 1]) * cells + ijk[:, 2]
+        occupied = len(np.unique(key))
+        cells_total = cells ** 3
+        # occupied shell cells vs. all: report density relative to occupied
+        counts = np.bincount(key, minlength=cells_total)
+        occ = counts[counts > 0]
+        return {
+            "object": g.name,
+            "region": region_id,
+            "occupied_cells": int(occupied),
+            "total_cells": int(cells_total),
+            "bbox_fill_ratio": float(occupied / cells_total),
+            "sparse_cells": int((occ < np.median(occ) * 0.25).sum()),
+            "mean_points_per_occupied_cell": float(occ.mean()),
+        }
+
+    # ----------------------------------------------------------- GE-19-ish
+    def validate_material_geometry(self, region_id: str, object_id: Optional[str] = None,
+                                   check_normal: bool = True, check_surface_connectivity: bool = True,
+                                   check_boundary: bool = True) -> Dict[str, Any]:
+        """Geometry/material pre-flight checks used before a region edit is committed."""
+        g = self.session.get(object_id)
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+        m = rs.mask(region_id)
+        idx = np.nonzero(m)[0]
+        result: Dict[str, Any] = {"region": region_id, "count": int(len(idx)), "checks": {}, "ok": True}
+        if len(idx) < 2:
+            result["ok"] = False
+            result["checks"]["size"] = {"ok": False, "message": "region is empty or trivially small"}
+            return result
+        nrm = g.ensure_normal()[idx]
+        if check_normal:
+            mc = float(np.linalg.norm(nrm.mean(0)))
+            consistent = mc > 0.3
+            result["checks"]["normal"] = {"ok": consistent, "mean_normal_length": mc}
+            result["ok"] &= consistent
+        if check_surface_connectivity:
+            from gsblender.selection.regions import _connected_components
+
+            comps = _connected_components(g, idx)
+            ok = len(comps) <= 3
+            result["checks"]["connectivity"] = {"ok": ok, "components": len(comps),
+                                                "sizes": sorted([len(c) for c in comps], reverse=True)[:5]}
+            result["ok"] &= ok
+        if check_boundary:
+            from gsblender.core.selection_util import boundary_band
+
+            band = boundary_band(g, m)
+            mixed = 0
+            if band.any():
+                nb, _ = knn(g.position, g.position[np.nonzero(band)[0]], 4)
+                for k in range(nb.shape[0]):
+                    v = nb[k][nb[k] >= 0]
+                    mixed += int(sum(1 for j in v if not m[j]))
+            ratio = mixed / max(1, band.sum() * 4)
+            ok = ratio < 0.9
+            result["checks"]["boundary"] = {"ok": ok, "boundary_gaussians": int(band.sum()),
+                                            "cross_region_edges": int(mixed), "cross_ratio": ratio}
+            result["ok"] &= ok
+        return result

@@ -1,0 +1,34 @@
+# Local assets (3DGS reconstructions / Blender scenes) are not part of the library
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Run artefacts
+runs/
+outputs/
+*.exr
+!tests/fixtures/*.exr
+
+# Editors
+.vscode/
+.idea/
+
+# Internal notes used during development (not part of the library)
+.agent/
+
+# Internal verification logs / batch renders
+runs/
+*.log
+
+# Documentation site (doc/) — its own build output
+doc/dist/

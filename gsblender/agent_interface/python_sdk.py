@@ -1,0 +1,699 @@
+"""Python SDK (10.1 / 10.2): one stable, task-oriented surface.
+
+Every tool of the development plan is available as a method, returns a plain
+JSON-safe ``dict`` and is listed in :data:`TOOL_SPECS` with its plan ID, the
+session it dispatches to and a short task-oriented description.  The MCP
+server and the HTTP API are generated from the same table, so all three
+interfaces stay identical.
+
+Example::
+
+    sdk = GSBlender()
+    sdk.load_asset("kettle.ply", name="Kettle")
+    sdk.focus_object("Kettle")
+    sdk.create_region("handle", polygon=[[...]])
+    sdk.set_material(target="region", region_id="handle", metallic=0.9, roughness=0.25)
+    sdk.evaluate_region_quality("handle")
+"""
+
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from gsblender.core.results import GSBlenderError, ToolResult
+from gsblender.core.session import Session, SessionConfig
+
+
+class GSBlender:
+    """High level Python SDK for one agent session."""
+
+    workdir: str = None  # class level default, precedence: explicit arg > workdir.txt > runs
+
+    def __init__(self, workdir: Optional[str] = None, blender=None, config: Optional[SessionConfig] = None,
+                 **config_kw):
+        if config is None:
+            config = SessionConfig(**config_kw)
+        wd = workdir or self.workdir or _default_workdir()
+        config.blender_connection = blender if blender is not None else config.blender_connection
+        self.session = Session(config, workdir=wd)
+        self._cache: Dict[str, Any] = {}
+
+    # ------------------------------------------------------------ lifecycle
+    def load_asset(self, path, name: Optional[str] = None, representation: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.load(path, name, representation=representation)
+        return {"object": g.name, "representation": g.representation, "gaussian_count": g.count,
+                "bounds": g.bounds(), "source": str(path)}
+
+    def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None) -> Dict[str, Any]:
+        g = self.session.get(object_id)
+        out = Path(path) if path else (self.session.artifact_dir("assets") /
+                                       f"{g.name}.{'ply' if format in (None, 'ply') else format}")
+        g.save(out)
+        return {"object": g.name, "path": str(out), "gaussian_count": g.count}
+
+    def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
+        return tool_specs(group, layer)
+
+    def close(self) -> None:
+        """Drop cached/derived arrays and close the session directory."""
+        self._cache.clear()
+        self.session.selection.reset()
+
+    # ------------------------------------------------- patches for dispatch
+    # The methods below are intentionally thin: they keep the SDK readable for
+    # humans while TOOL_SPECS drives programmatic discovery.
+    def get_scene_info(self): return self.session.get_scene_info()
+    def list_objects(self): return self.session.list_objects()
+    def get_object_info(self, object_id=None): return self.session.get_object_info(object_id)
+    def get_selected_objects(self): return self.session.get_selected_objects()
+    def get_object_hierarchy(self): return self.session.get_object_hierarchy()
+    def get_object_bounds(self, object_id=None): return self.session.get_object_bounds(object_id)
+    def get_object_transform(self, object_id=None): return self.session.get_object_transform(object_id)
+    def get_scene_lighting(self): return self.session.get_scene_lighting()
+
+    def get_gaussian_count(self, object_id=None): return self.session.get_gaussian_count(object_id)
+    def get_gaussian_attributes(self, object_id=None, names=None): return self.session.get_gaussian_attributes(object_id, names)
+    def get_gaussian_statistics(self, object_id=None): return self.session.get_gaussian_statistics(object_id)
+    def get_sh_attributes(self, object_id=None): return self.session.get_sh_attributes(object_id)
+    def get_gaussian_distribution(self, object_id=None, bins=16): return self.session.get_gaussian_distribution(object_id, bins)
+    def get_gaussian_visibility(self, object_id=None, camera_id=None): return self.session.get_gaussian_visibility(object_id, camera_id)
+    def get_gaussian_normal(self, object_id=None): return self.session.get_gaussian_normal(object_id)
+    def get_gaussian_material(self, object_id=None, region_id=None): return self.session.get_gaussian_material(object_id, region_id)
+
+    # ------------------------------------------------------------------ CO
+    def get_camera_info(self, camera_id=None): return self.session.views.cameras.get_camera_info(camera_id)
+    def set_camera_pose(self, position=None, target=None, camera_id=None, fov_x_deg=None, resolution=None, up=None):
+        return self.session.views.cameras.set_camera_pose(position, target, up, camera_id, fov_x_deg, resolution)
+    def orbit_camera(self, delta_azimuth=0.0, delta_elevation=0.0, pivot=None, camera_id=None, object_id=None):
+        return self.session.views.cameras.orbit_camera(delta_azimuth, delta_elevation, pivot, camera_id, object_id)
+    def zoom_camera(self, factor, pivot=None, camera_id=None, object_id=None):
+        return self.session.views.cameras.zoom_camera(factor, pivot, camera_id, object_id)
+    def focus_object(self, object_id=None, camera_id=None, direction=None):
+        return self.session.views.cameras.focus_object(object_id, camera_id, direction)
+    def focus_region(self, region_id, object_id=None, camera_id=None):
+        return self.session.views.cameras.focus_region(region_id, object_id, camera_id)
+    def set_camera_fov(self, fov_x_deg, camera_id=None): return self.session.views.cameras.set_camera_fov(fov_x_deg, camera_id)
+    def save_camera_pose(self, name=None, camera_id=None): return self.session.views.cameras.save_camera_pose(name, camera_id)
+
+    def generate_orbit_views(self, object_id=None, num_views=36, azimuth_range=(0, 360), elevation=10.0,
+                             radius=None, resolution=None, fov_x_deg=None):
+        cams = self.session.views.cameras.generate_orbit_views(object_id, num_views, azimuth_range, elevation,
+                                                               radius, resolution, fov_x_deg)
+        return {"cameras": [c.name for c in cams], "num_views": len(cams)}
+    def generate_turntable_video(self, **kw):
+        out = self.session.views.generate_turntable_video(**kw)
+        return out
+    def generate_spherical_views(self, object_id=None, num_views=64, radius=None, resolution=None):
+        cams = self.session.views.cameras.generate_spherical_views(object_id, num_views, radius, resolution)
+        return {"cameras": [c.name for c in cams], "num_views": len(cams)}
+    def generate_local_views(self, region_id, object_id=None, num_views=8, distance=None, resolution=None):
+        cams = self.session.views.cameras.generate_local_views(region_id, object_id, num_views, distance, resolution=resolution)
+        return {"cameras": [c.name for c in cams], "region": region_id}
+    def adaptive_view_sampling(self, object_id=None, max_views=24, initial_views=8, target_coverage=0.95):
+        return self.session.views.adaptive_view_sampling(object_id, max_views, initial_views, target_coverage)
+    def get_view_coverage(self, object_id=None, cameras=None, resolution=None):
+        return self.session.views.get_view_coverage(object_id, cameras, resolution)
+    def get_view_visibility(self, object_id=None, camera_id=None):
+        cams = None
+        if camera_id is not None:
+            cams = [self.session.views.get_camera(camera_id)]
+        return self.session.perception.get_view_visibility(object_id, cams)
+
+    def render_rgb(self, camera_id=None, object_id=None): return self._channel("rgb", camera_id, object_id)
+    def render_depth(self, camera_id=None, object_id=None): return self._channel("depth", camera_id, object_id)
+    def render_normal(self, camera_id=None, object_id=None): return self._channel("normal", camera_id, object_id)
+    def render_alpha(self, camera_id=None, object_id=None): return self._channel("alpha", camera_id, object_id)
+    def render_albedo(self, camera_id=None, object_id=None): return self._channel("albedo", camera_id, object_id)
+    def render_roughness(self, camera_id=None, object_id=None): return self._channel("roughness", camera_id, object_id)
+    def render_metallic(self, camera_id=None, object_id=None): return self._channel("metallic", camera_id, object_id)
+    def render_gaussian_id(self, camera_id=None, object_id=None): return self._channel("gaussian_id", camera_id, object_id)
+    def render_region_id(self, camera_id=None, object_id=None): return self._channel("region_id", camera_id, object_id)
+    def render_visibility(self, camera_id=None, object_id=None): return self._channel("visibility", camera_id, object_id)
+
+    def _channel(self, channel: str, camera_id=None, object_id=None) -> Dict[str, Any]:
+        cam = self.session.views.get_camera(camera_id)
+        chs = [channel] + (["gaussian_id"] if channel in ("albedo", "roughness", "metallic", "region_id", "normal") else [])
+        obs = self.session.perception.render(cam, object_id, channels=chs, save=False)
+        self.session.perception.save_observation(obs, prefix=f"{channel}_{cam.name}")
+        return obs.describe()
+
+    def inspect_pixel(self, x: int, y: int, camera_id=None, object_id=None):
+        custom = self.session.views.get_camera(camera_id)
+        return self.session.perception.gaussian_id_at(x, y, custom, object_id)
+
+    # ------------------------------------------------------------------ GS
+    def select_all_gaussians(self, object_id=None): return self.session.selection.select_all_gaussians(object_id)
+    def select_gaussian_by_id(self, ids, object_id=None, add=False): return self.session.selection.select_gaussian_by_id(ids, object_id, add)
+    def select_gaussians_by_bounds(self, min_corner=None, max_corner=None, center=None, radius=None, object_id=None, add=False):
+        return self.session.selection.select_gaussians_by_bounds(min_corner, max_corner, object_id, add, center, radius)
+    def select_gaussians_by_position(self, axis="z", low=None, high=None, object_id=None, add=False):
+        return self.session.selection.select_gaussians_by_position(axis, low, high, object_id, add)
+    def select_gaussians_by_normal(self, direction=(0, 0, 1), max_angle_deg=30.0, object_id=None, add=False):
+        return self.session.selection.select_gaussians_by_normal(direction, max_angle_deg, object_id, add)
+    def select_gaussians_by_opacity(self, low=None, high=None, object_id=None, add=False):
+        return self.session.selection.select_gaussians_by_opacity(low, high, object_id, add)
+    def select_gaussians_by_scale(self, min_scale=None, max_scale=None, axis=None, object_id=None, add=False):
+        return self.session.selection.select_gaussians_by_scale(min_scale, max_scale, axis, object_id, add)
+    def select_visible_gaussians(self, object_id=None, camera_id=None, add=False):
+        return self.session.selection.select_visible_gaussians(object_id, camera_id, add=add)
+    def select_by_screen_mask(self, mask, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
+        return self.session.selection.select_by_screen_mask(mask, object_id, camera_id, cameras, threshold, add=add)
+    def select_by_polygon(self, points, object_id=None, camera_id=None, threshold=0.5, add=False, point_mode="pixel"):
+        return self.session.selection.select_by_polygon(points, object_id, camera_id, threshold, add, point_mode)
+    def select_by_brush(self, center, radius, object_id=None, camera_id=None, mode="pixel", depth_tolerance=None, add=False):
+        return self.session.selection.select_by_brush(center, radius, object_id, camera_id, mode, depth_tolerance, add)
+    def select_by_region_id(self, region_id, object_id=None, add=False):
+        return self.session.selection.select_by_region_id(region_id, object_id, add)
+    def select_by_image_embedding(self, prompt, embedder, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
+        return self.session.selection.select_by_image_embedding(prompt, object_id, camera_id, embedder, cameras, threshold, add)
+    def select_by_text_prompt(self, prompt, embedder, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
+        return self.session.selection.select_by_text_prompt(prompt, object_id, camera_id, embedder, cameras, threshold, add)
+    def select_by_reference_image(self, reference, embedder, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
+        return self.session.selection.select_by_reference_image(reference, object_id, camera_id, embedder, cameras, threshold, add)
+
+    def create_region(self, region_id, indices=None, mask=None, object_id=None, kind="material", parent=None,
+                      description="", polygon=None, camera_id=None, threshold=0.5, **kw) -> Dict[str, Any]:
+        """Create a material region from indices/mask/polygon/current selection."""
+        if polygon is not None:
+            self.session.selection.select_by_polygon(polygon, object_id, camera_id, threshold)
+            g = self.session.get(object_id)
+            mask = self.session.selection.mask(g.name)
+        return self.session.region_manager.create_region(region_id, indices, mask, object_id, kind, parent,
+                                                         description, **kw)
+    def merge_regions(self, names, new_name=None, object_id=None): return self.session.region_manager.merge_regions(names, new_name, True, object_id)
+    def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
+        return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
+    def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
+    def rename_region(self, region_id, new_name, object_id=None): return self.session.region_manager.rename_region(region_id, new_name, object_id)
+    def get_region_info(self, region_id, object_id=None): return self.session.region_manager.get_region_info(region_id, object_id)
+    def get_region_statistics(self, region_id, object_id=None): return self.session.region_manager.get_region_statistics(region_id, object_id)
+    def get_region_neighbors(self, region_id, object_id=None): return self.session.region_manager.get_region_neighbors(region_id, object_id)
+    def get_region_boundary(self, region_id, object_id=None): return self.session.region_manager.get_region_boundary(region_id, object_id)
+    def propagate_region_multiview(self, region_id, object_id=None, num_views=12, growth=0.15):
+        return self.session.region_manager.propagate_region_multiview(region_id, object_id, num_views, growth)
+
+    # ------------------------------------------------------------------ ME
+    def get_material(self, object_id=None, region_id=None): return self.session.materials.get_material(object_id, region_id)
+    def get_albedo(self, object_id=None, region_id=None): return self.session.materials.get_albedo(object_id, region_id)
+    def get_roughness(self, object_id=None, region_id=None): return self.session.materials.get_roughness(object_id, region_id)
+    def get_metallic(self, object_id=None, region_id=None): return self.session.materials.get_metallic(object_id, region_id)
+    def get_brdf_type(self): return self.session.materials.get_brdf_type()
+    def get_material_distribution(self, object_id=None, region_id=None): return self.session.materials.get_material_distribution(object_id, region_id)
+    def get_material_histogram(self, field="roughness", bins=32, object_id=None, region_id=None):
+        return self.session.materials.get_material_histogram(field, bins, object_id, region_id)
+    def get_material_uncertainty(self, object_id=None, region_id=None): return self.session.materials.get_material_uncertainty(object_id, region_id)
+
+    def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
+        return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
+    def set_roughness(self, roughness, indices=None, object_id=None, region_id=None, scale=1.0):
+        return self.session.materials.set_roughness(roughness, indices, object_id, region_id, scale)
+    def set_metallic(self, metallic, indices=None, object_id=None, region_id=None, scale=1.0):
+        return self.session.materials.set_metallic(metallic, indices, object_id, region_id, scale)
+    def set_material(self, target="region", region_id=None, albedo=None, roughness=None, metallic=None,
+                     indices=None, object_id=None, albedo_scale=None, roughness_scale=None,
+                     metallic_scale=None) -> Dict[str, Any]:
+        """ME-12: set a material.  Scalar values or per-channel ``*_scale`` multipliers
+        (relative to the reconstructed map, e.g. ``roughness_scale=1.3`` makes the
+        whole surface 30 % rougher)."""
+        return self.session.materials.set_material(target, region_id, albedo, roughness, metallic,
+                                                   indices, object_id,
+                                                   albedo_scale=albedo_scale,
+                                                   roughness_scale=roughness_scale,
+                                                   metallic_scale=metallic_scale)
+    def set_material_range(self, field, low, high, indices=None, object_id=None, region_id=None):
+        return self.session.materials.set_material_range(field, low, high, indices, object_id, region_id)
+    def adjust_material(self, field="roughness", delta=0.0, scale=1.0, indices=None, object_id=None, region_id=None):
+        return self.session.materials.adjust_material(field, delta, scale, indices, object_id, region_id)
+    def copy_material(self, source_region_id=None, target_region_id=None, object_id=None, source_object_id=None):
+        return self.session.materials.copy_material(source_region_id, target_region_id, object_id=object_id, source_object_id=source_object_id)
+    def assign_material(self, material, region_id, object_id=None): return self.session.materials.assign_material(material, region_id, object_id)
+    def interpolate_material(self, a_region, b_region, t=0.5, object_id=None): return self.session.materials.interpolate_material(a_region, b_region, t, object_id)
+    def normalize_material(self, indices=None, object_id=None, region_id=None): return self.session.materials.normalize_material(indices, object_id, region_id)
+    def set_material_prior(self, region_id=None, albedo=None, roughness=None, metallic=None, object_id=None, strength=1.0):
+        return self.session.materials.set_material_prior(albedo, roughness, metallic, region_id, object_id, strength)
+    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None):
+        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id)
+    def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8):
+        return self.session.materials.smooth_material(region_id, object_id, strength, iterations, k)
+    def preserve_boundary(self, region_id, object_id=None): return self.session.materials.preserve_boundary(region_id, object_id=object_id)
+    def enforce_region_consistency(self, region_id=None, object_id=None): return self.session.materials.enforce_region_consistency(region_id, object_id)
+    def detect_material_outliers(self, region_id=None, object_id=None): return self.session.materials.detect_material_outliers(region_id, object_id)
+    def restore_material_region(self, region_id, object_id=None): return self.session.materials.restore_material_region(region_id, object_id)
+    def compare_material_versions(self, checkpoint_a=None, checkpoint_b=None, object_id=None, region_id=None):
+        return self.session.materials.compare_material_versions(checkpoint_a, checkpoint_b, object_id, region_id)
+
+    def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
+    def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
+    def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
+    def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
+    def reconstruct_material(self, object_id=None, region_id=None): return self.session.materials.reconstruct_material(object_id, region_id)
+    def reconstruct_region_material(self, region_id, object_id=None): return self.session.materials.reconstruct_region_material(region_id, object_id)
+    def fuse_multiview_material(self, object_id=None, region_id=None, num_views=12):
+        return self.session.materials.fuse_multiview_material(object_id, region_id, num_views)
+    def estimate_material_confidence(self, object_id=None, region_id=None, num_views=12):
+        return self.session.materials.estimate_material_confidence(object_id, region_id, num_views)
+
+    # ------------------------------------------------------------------ GE
+    def set_position(self, position, indices=None, object_id=None, region_id=None, delta=False):
+        return self.session.geometry.set_position(position, indices, object_id, region_id, delta)
+    def set_rotation(self, quaternion=None, euler_deg=None, indices=None, object_id=None, region_id=None, delta=False):
+        return self.session.geometry.set_rotation(quaternion, euler_deg, indices, object_id, region_id, delta)
+    def set_scale(self, scale, indices=None, object_id=None, region_id=None, relative=False):
+        return self.session.geometry.set_scale(scale, indices, object_id, region_id, relative)
+    def set_opacity(self, opacity, indices=None, object_id=None, region_id=None, relative=False):
+        return self.session.geometry.set_opacity(opacity, indices, object_id, region_id, relative)
+    def set_normal(self, normals, indices=None, object_id=None, region_id=None):
+        return self.session.geometry.set_normal(normals, indices, object_id, region_id)
+    def transform_region(self, region_id, translation=None, rotation_deg=None, scale=None, pivot=None, object_id=None):
+        return self.session.geometry.transform_region(region_id, translation, rotation_deg, scale, pivot, object_id)
+    def delete_gaussians(self, indices=None, object_id=None, region_id=None):
+        return self.session.geometry.delete_gaussians(indices, object_id, region_id)
+    def duplicate_gaussians(self, indices=None, object_id=None, region_id=None, offset=(0, 0, 0)):
+        return self.session.geometry.duplicate_gaussians(indices, object_id, region_id, offset)
+    def filter_gaussians(self, predicate="opacity", low=None, high=None, action="select", object_id=None, region_id=None):
+        return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
+    def repair_gaussians(self, object_id=None): return self.session.geometry.repair_gaussians(object_id)
+    def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
+    def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
+        return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
+    def get_tangent_frame(self, object_id=None, region_id=None, indices=None):
+        return self.session.geometry.get_tangent_frame(object_id, region_id, indices)
+    def adjust_disk_scale(self, scale_factor=1.0, indices=None, object_id=None, region_id=None):
+        return self.session.geometry.adjust_disk_scale(scale_factor, indices, object_id, region_id)
+    def estimate_surface_normal(self, object_id=None, region_id=None, k=12):
+        return self.session.geometry.estimate_surface_normal(object_id, region_id, k)
+    def detect_surface_inconsistency(self, object_id=None, region_id=None):
+        return self.session.geometry.detect_surface_inconsistency(object_id, region_id)
+    def repair_surface_orientation(self, object_id=None, region_id=None):
+        return self.session.geometry.repair_surface_orientation(object_id, region_id)
+    def check_surface_coverage(self, object_id=None, region_id=None): return self.session.geometry.check_surface_coverage(object_id, region_id)
+    def validate_material_geometry(self, region_id, object_id=None):
+        return self.session.geometry.validate_material_geometry(region_id, object_id)
+
+    # ------------------------------------------------------------------ PR
+    def render_current_scene(self, camera_id=None, object_id=None, channels=("rgb",)):
+        return self.session.pipeline.render_current_scene(camera_id, object_id, channels)
+    def render_material_preview(self, object_id=None, region_id=None, camera_id=None):
+        return self.session.pipeline.render_material_preview(object_id, region_id, camera_id)
+    def render_novel_view(self, camera_id=None, position=None, target=None, object_id=None):
+        return self.session.pipeline.render_novel_view(camera_id, position, target, object_id)
+    def render_novel_lighting(self, camera_id=None, preset=None, hdri=None, intensity=None, object_id=None):
+        return self.session.pipeline.render_novel_lighting(camera_id, preset, hdri, intensity, object_id)
+    def render_region_closeup(self, region_id, object_id=None, resolution=(1024, 1024)):
+        return self.session.pipeline.render_region_closeup(region_id, object_id, resolution)
+    def render_aov(self, camera_id=None, channels=("rgb", "depth", "normal"), object_id=None, physical=False):
+        return self.session.pipeline.render_aov(camera_id, channels, object_id, physical=physical)
+    def set_render_quality(self, level="medium"): return self.session.pipeline.set_render_quality(level)
+    def set_sampling(self, samples=1): return self.session.pipeline.set_sampling(samples)
+    def get_render_statistics(self): return self.session.pipeline.get_render_statistics()
+
+    def get_environment(self): return self.session.environment.get_environment()
+    def set_environment(self, preset=None, hdri=None, intensity=None): return self.session.environment.set_environment(preset, hdri, intensity)
+    def rotate_environment(self, degrees): return self.session.environment.rotate_environment(degrees)
+    def set_environment_intensity(self, intensity): return self.session.environment.set_environment_intensity(intensity)
+    def set_direct_light(self, index=0, strength=None, color=None, temperature=None, position=None, size=None, add=None):
+        return self.session.environment.set_direct_light(index, strength, color, temperature, position, size, add)
+    def set_light_direction(self, direction, index=0): return self.session.environment.set_light_direction(direction, index)
+    def set_light_temperature(self, kelvin, index=0): return self.session.environment.set_light_temperature(kelvin, index)
+    def create_test_lighting(self, preset="studio"): return self.session.environment.create_test_lighting(preset)
+    def compare_environments(self, presets=("studio", "outdoor", "indoor"), object_id=None, camera_id=None):
+        return self.session.environment.compare_environments(presets, object_id, camera_id)
+
+    def _irgs(self):
+        from gsblender.renderer.pipeline import get_irgs
+
+        return get_irgs(self.session)
+
+    def initialize_irgs(self, samples=1, brdf="metallic_ggx", device="cpu"):
+        return self._irgs().initialize(samples, brdf, device)
+    def load_irgs_asset(self, object_id=None): return self._irgs().load_irgs_asset(object_id)
+    def set_brdf_parameters(self, brdf=None, **params): return self._irgs().set_brdf_parameters(brdf, **params)
+    def trace_gaussian_rays(self, camera_id=None, object_id=None):
+        return self._irgs().trace_gaussian_rays(self.session.views.get_camera(camera_id), object_id)
+    def query_incident_radiance(self, pixels, camera_id=None, object_id=None):
+        return self._irgs().query_incident_radiance(pixels, self.session.views.get_camera(camera_id), object_id)
+    def _component_render(self, component: str, camera_id=None, object_id=None, save: bool = True) -> Dict[str, Any]:
+        cam = self.session.views.get_camera(camera_id)
+        obs = self._irgs().render_component(cam, component, object_id, channels=["rgb"])
+        if save:
+            self.session.perception.save_observation(obs, prefix=f"{component}_{cam.name}")
+        return obs.describe()
+
+    def render_direct_illumination(self, camera_id=None, object_id=None):
+        return self._component_render("direct", camera_id, object_id)
+    def render_indirect_illumination(self, camera_id=None, object_id=None):
+        return self._component_render("indirect", camera_id, object_id)
+    def render_specular(self, camera_id=None, object_id=None):
+        return self._component_render("specular", camera_id, object_id)
+    def render_diffuse(self, camera_id=None, object_id=None):
+        return self._component_render("diffuse", camera_id, object_id)
+    def render_brdf_components(self, camera_id=None, object_id=None):
+        out = {comp: self._component_render(comp, camera_id, object_id) for comp in ("diffuse", "specular", "full")}
+        out["brdf"] = self._irgs().brdf.describe()
+        return out
+    def render_full_equation(self, camera_id=None, object_id=None):
+        return self._component_render("full", camera_id, object_id)
+
+    # ------------------------------------------------------------------ EV
+    def calculate_psnr(self, image_a, image_b): return self.session.evaluator.calculate_psnr(image_a, image_b)
+    def calculate_ssim(self, image_a, image_b): return self.session.evaluator.calculate_ssim(image_a, image_b)
+    def calculate_lpips(self, image_a, image_b): return self.session.evaluator.calculate_lpips(image_a, image_b)
+    def calculate_image_error(self, image_a, image_b): return self.session.evaluator.calculate_image_error(image_a, image_b)
+    def compare_renderings(self, camera_id=None, image_a=None, image_b=None, object_id=None):
+        return self.session.evaluator.compare_renderings(camera_id, image_a, image_b, object_id)
+    def detect_render_artifacts(self, image=None, camera_id=None, object_id=None):
+        return self.session.evaluator.detect_render_artifacts(image, camera_id, object_id)
+    def evaluate_albedo(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_albedo(region_id, object_id)
+    def evaluate_roughness(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_roughness(region_id, object_id)
+    def evaluate_metallic(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_metallic(region_id, object_id)
+    def evaluate_material_consistency(self, region_id=None, object_id=None):
+        return self.session.evaluator.evaluate_material_consistency(region_id, object_id)
+    def evaluate_material_boundary(self, region_id, other_region_id=None, object_id=None):
+        return self.session.evaluator.evaluate_material_boundary(region_id, other_region_id, object_id)
+    def evaluate_material_plausibility(self, region_id=None, object_id=None):
+        return self.session.evaluator.evaluate_material_plausibility(region_id, object_id)
+    def evaluate_region_quality(self, region_id, object_id=None): return self.session.evaluator.evaluate_region_quality(region_id, object_id)
+    def evaluate_material_uncertainty(self, region_id=None, object_id=None):
+        return self.session.evaluator.evaluate_material_uncertainty(region_id, object_id)
+    def evaluate_novel_lighting(self, reference=None, camera_id=None, preset="outdoor", object_id=None):
+        return self.session.evaluator.evaluate_novel_lighting(reference, camera_id, preset, object_id)
+    def evaluate_novel_view(self, camera_id=None, reference=None, object_id=None):
+        return self.session.evaluator.evaluate_novel_view(camera_id, reference, object_id)
+    def evaluate_specular_response(self, object_id=None, camera_id=None):
+        return self.session.evaluator.evaluate_specular_response(object_id, camera_id)
+    def evaluate_diffuse_response(self, object_id=None, camera_id=None):
+        return self.session.evaluator.evaluate_diffuse_response(object_id, camera_id)
+    def evaluate_shadow_consistency(self, object_id=None): return self.session.evaluator.evaluate_shadow_consistency(object_id)
+    def evaluate_indirect_light(self, object_id=None): return self.session.evaluator.evaluate_indirect_light(object_id)
+    def evaluate_physical_validity(self, object_id=None): return self.session.evaluator.evaluate_physical_validity(object_id)
+    def generate_diagnostic_report(self, object_id=None, path=None):
+        return self.session.evaluator.generate_diagnostic_report(object_id, path)
+    def diagnose_scene(self, object_id=None, checks=None): return self.session.evaluator.diagnose_scene(object_id, checks)
+
+    # ------------------------------------------------------------------ HC
+    def get_operation_history(self, limit=50, action=None): return self.session.actions.get_operation_history(limit, action)
+    def get_operation_detail(self, action_id): return self.session.actions.get_operation_detail(action_id)
+    def undo_action(self): return self.session.actions.undo_action()
+    def redo_action(self): return self.session.actions.redo_action()
+    def rollback_iteration(self, iteration): return self.session.actions.rollback_iteration(iteration)
+    def create_checkpoint(self, name=None): return self.session.actions.create_checkpoint(name)
+    def restore_checkpoint(self, name): return self.session.actions.restore_checkpoint(name)
+    def compare_checkpoints(self, a, b): return self.session.actions.compare_checkpoints(a, b)
+    def export_operation_log(self, path=None): return self.session.actions.export_operation_log(path)
+
+    def get_task_status(self): return self.session.control.get_task_status()
+    def pause_task(self): return self.session.control.pause_task()
+    def resume_task(self): return self.session.control.resume_task()
+    def stop_task(self): return self.session.control.stop_task()
+    def set_iteration_limit(self, limit=None): return self.session.control.set_iteration_limit(limit)
+    def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
+    def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
+
+    def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None) -> ToolResult:
+        """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes)."""
+        fn = getattr(self, action, None)
+        if fn is None or action not in TOOL_SPECS:
+            raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
+        args = dict(args or {})
+        n_actions = len(self.session.actions.records)
+        result = fn(**args)
+        action_id = result.get("action_id") if isinstance(result, dict) else None
+        if action_id is None and len(self.session.actions.records) > n_actions:
+            action_id = self.session.actions.records[-1].action_id
+        checked = None
+        if verify is not None and callable(verify):
+            checked = bool(verify(result, self))
+        if checked is False and len(self.session.actions.records) > n_actions:
+            self.session.actions.undo_action()
+        tr = ToolResult(success=True, action=action, action_id=action_id,
+                        target=args.get("region_id") or args.get("object_id"),
+                        result=result, verified=checked, accepted=checked is not False,
+                        state_version=self.session.version)
+        if checked is False:
+            tr.warnings.append("verification failed; change rolled back")
+        return tr
+
+    def validate_action(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """HC-16."""
+        args = dict(args or {})
+        problems = []
+        fn = getattr(self, action, None)
+        if fn is None or action not in TOOL_SPECS:
+            return {"valid": False, "problems": [f"unknown action {action!r}"]}
+        spec = TOOL_SPECS[action]
+        sig = inspect.signature(fn)
+        for pname, param in sig.parameters.items():
+            if param.default is inspect.Parameter.empty and pname not in args:
+                problems.append(f"missing argument {pname!r}")
+        for pname in ("object_id",):
+            if args.get(pname) is not None and args[pname] not in self.session.objects:
+                problems.append(f"unknown object {args[pname]!r}")
+        rid = args.get("region_id")
+        if rid is not None:
+            ok = any(rid in rs.material or rid in rs.component for rs in self.session.regions.values())
+            if not ok:
+                problems.append(f"unknown region {rid!r}")
+        budget = self.session.control.get_task_status()["budget_left"]
+        if budget is not None and budget <= 0:
+            problems.append("operation budget exhausted")
+        return {"valid": not problems, "problems": problems, "action": action, "plan_id": spec["id"],
+                "would_consume": 1, "budget_left": budget}
+
+
+# ---------------------------------------------------------------- tool table
+def _spec(id_: str, layer: str, group: str, dispatch: str, description: str, **extra) -> Dict[str, Any]:
+    return {"id": id_, "layer": layer, "group": group, "dispatch": dispatch,
+            "description": description, **extra}
+
+
+TOOL_SPECS: Dict[str, Dict[str, Any]] = {
+    # Scene Understanding
+    "get_scene_info": _spec("SU-01", "core", "scene", "sdk", "Summarise the loaded scene (objects, regions, lighting state)."),
+    "list_objects": _spec("SU-02", "core", "scene", "sdk", "List all objects in the session (and Blender scene if connected)."),
+    "get_object_info": _spec("SU-03", "core", "scene", "sdk", "Describe one gaussian asset for an agent (counts, ranges, material status)."),
+    "get_selected_objects": _spec("SU-04", "core", "scene", "sdk", "Report the current gaussian selection."),
+    "get_object_hierarchy": _spec("SU-05", "core", "scene", "sdk", "Parent/child hierarchy of the scene."),
+    "get_object_bounds": _spec("SU-06", "core", "scene", "sdk", "Axis aligned bounds including gaussian extent."),
+    "get_object_transform": _spec("SU-07", "core", "scene", "sdk", "Position / rotation / scale of an object."),
+    "get_scene_lighting": _spec("SU-08", "core", "scene", "sdk", "Describe environment and direct lights."),
+    "get_gaussian_count": _spec("SU-09", "core", "gaussian", "sdk", "Gaussian count (total / active / deleted)."),
+    "get_gaussian_attributes": _spec("SU-10", "core", "gaussian", "sdk", "List gaussian attributes with shapes and edit tools."),
+    "get_gaussian_statistics": _spec("SU-11", "core", "gaussian", "sdk", "Statistics of position/scale/opacity/material."),
+    "get_sh_attributes": _spec("SU-12", "core", "gaussian", "sdk", "Spherical harmonics degree and coefficient stats."),
+    "get_gaussian_distribution": _spec("SU-13", "core", "gaussian", "sdk", "Spatial distribution (PCA axes, histograms)."),
+    "get_gaussian_visibility": _spec("SU-14", "core", "gaussian", "sdk", "Visibility statistics of gaussians."),
+    "get_gaussian_normal": _spec("SU-15", "core", "gaussian", "sdk", "Normals or normal-estimate statistics."),
+    "get_gaussian_material": _spec("SU-16", "core", "gaussian", "sdk", "Material parameters of an object or region."),
+    # Camera & observation
+    "get_camera_info": _spec("CO-01", "perception", "camera", "sdk", "Camera intrinsics and extrinsics."),
+    "set_camera_pose": _spec("CO-02", "perception", "camera", "sdk", "Place the camera at a position looking at a target."),
+    "orbit_camera": _spec("CO-03", "perception", "camera", "sdk", "Orbit the camera around the object."),
+    "zoom_camera": _spec("CO-04", "perception", "camera", "sdk", "Zoom in or out (factor < 1 moves closer)."),
+    "focus_object": _spec("CO-05", "perception", "camera", "sdk", "Frame the whole object."),
+    "focus_region": _spec("CO-06", "perception", "camera", "sdk", "Frame a material region."),
+    "set_camera_fov": _spec("CO-07", "perception", "camera", "sdk", "Change horizontal field of view."),
+    "save_camera_pose": _spec("CO-08", "perception", "camera", "sdk", "Save the current pose under a name."),
+    "generate_orbit_views": _spec("CO-09", "perception", "views", "sdk", "Generate a ring of orbit cameras."),
+    "generate_turntable_video": _spec("CO-10", "perception", "views", "sdk", "Render a continuous turntable (frames + video)."),
+    "generate_spherical_views": _spec("CO-11", "perception", "views", "sdk", "Spherical (pole-covering) camera set."),
+    "generate_local_views": _spec("CO-12", "perception", "views", "sdk", "Close-up views of a region."),
+    "adaptive_view_sampling": _spec("CO-13", "perception", "views", "sdk", "Add views where the surface is unobserved."),
+    "get_view_coverage": _spec("CO-14", "perception", "views", "sdk", "Surface coverage of the current camera set."),
+    "get_view_visibility": _spec("CO-15", "perception", "views", "sdk", "Per gaussian visibility across views."),
+    "render_rgb": _spec("CO-16", "perception", "render", "sdk", "RGB image of the current view."),
+    "render_depth": _spec("CO-17", "perception", "render", "sdk", "Depth map of the current view."),
+    "render_normal": _spec("CO-18", "perception", "render", "sdk", "Normal map of the current view."),
+    "render_alpha": _spec("CO-19", "perception", "render", "sdk", "Alpha (coverage) map."),
+    "render_albedo": _spec("CO-20", "perception", "render", "sdk", "Albedo map (view independent)."),
+    "render_roughness": _spec("CO-21", "perception", "render", "sdk", "Roughness map."),
+    "render_metallic": _spec("CO-22", "perception", "render", "sdk", "Metallic map."),
+    "render_gaussian_id": _spec("CO-23", "perception", "render", "sdk", "Integer Gaussian ID map (pixel <-> gaussian)."),
+    "render_region_id": _spec("CO-24", "perception", "render", "sdk", "Region ID map."),
+    "render_visibility": _spec("CO-25", "perception", "render", "sdk", "Per-pixel visibility map."),
+    # Selection
+    "select_all_gaussians": _spec("GS-01", "selection", "select", "sdk", "Select all gaussians."),
+    "select_gaussian_by_id": _spec("GS-02", "selection", "select", "sdk", "Select gaussians by id."),
+    "select_gaussians_by_bounds": _spec("GS-03", "selection", "select", "sdk", "Select by box / sphere."),
+    "select_gaussians_by_position": _spec("GS-04", "selection", "select", "sdk", "Select by coordinate range."),
+    "select_gaussians_by_normal": _spec("GS-05", "selection", "select", "sdk", "Select by normal direction."),
+    "select_gaussians_by_opacity": _spec("GS-06", "selection", "select", "sdk", "Select by opacity."),
+    "select_gaussians_by_scale": _spec("GS-07", "selection", "select", "sdk", "Select by scale."),
+    "select_visible_gaussians": _spec("GS-08", "selection", "select", "sdk", "Select gaussians visible from a camera."),
+    "select_by_screen_mask": _spec("GS-09", "selection", "visual", "sdk", "Select through a 2D mask with multi-view voting."),
+    "select_by_polygon": _spec("GS-10", "selection", "visual", "sdk", "Select through a screen polygon."),
+    "select_by_brush": _spec("GS-11", "selection", "visual", "sdk", "Brush selection (optional depth tolerance)."),
+    "select_by_region_id": _spec("GS-12", "selection", "visual", "sdk", "Select a region's gaussians."),
+    "select_by_image_embedding": _spec("GS-13", "selection", "semantic", "sdk", "Select using an image/text embedding model.", requires="segmentation model"),
+    "select_by_text_prompt": _spec("GS-14", "selection", "semantic", "sdk", "Select with a natural language prompt.", requires="text-promptable segmenter"),
+    "select_by_reference_image": _spec("GS-15", "selection", "semantic", "sdk", "Select using a reference image.", requires="matching embedder"),
+    "create_region": _spec("GS-16", "selection", "region", "sdk", "Create a material/component region from a selection, mask or polygon."),
+    "merge_regions": _spec("GS-17", "selection", "region", "sdk", "Merge regions."),
+    "split_region": _spec("GS-18", "selection", "region", "sdk", "Split a region by connectivity / material / position."),
+    "delete_region": _spec("GS-19", "selection", "region", "sdk", "Delete a region definition."),
+    "rename_region": _spec("GS-20", "selection", "region", "sdk", "Rename a region."),
+    "get_region_info": _spec("GS-21", "selection", "region", "sdk", "Region description and hierarchy."),
+    "get_region_statistics": _spec("GS-22", "selection", "region", "sdk", "Region-level gaussian and material statistics."),
+    "get_region_neighbors": _spec("GS-23", "selection", "region", "sdk", "Regions touching this region."),
+    "get_region_boundary": _spec("GS-24", "selection", "region", "sdk", "Boundary gaussians of a region."),
+    "propagate_region_multiview": _spec("GS-25", "selection", "region", "sdk", "Grow a region label across views."),
+    # Material
+    "get_material": _spec("ME-01", "material", "read", "sdk", "Material of a region."),
+    "get_albedo": _spec("ME-02", "material", "read", "sdk", "Albedo of a region."),
+    "get_roughness": _spec("ME-03", "material", "read", "sdk", "Roughness of a region."),
+    "get_metallic": _spec("ME-04", "material", "read", "sdk", "Metallic of a region."),
+    "get_brdf_type": _spec("ME-05", "material", "read", "sdk", "Active BRDF adapter."),
+    "get_material_distribution": _spec("ME-06", "material", "read", "sdk", "Material parameter distribution."),
+    "get_material_histogram": _spec("ME-07", "material", "read", "sdk", "Histogram of one material parameter."),
+    "get_material_uncertainty": _spec("ME-08", "material", "read", "sdk", "Material uncertainty from reconstruction confidence."),
+    "set_albedo": _spec("ME-09", "material", "edit", "sdk", "Set base colour of a region / gaussian set.", mutates=True),
+    "set_roughness": _spec("ME-10", "material", "edit", "sdk", "Set roughness.", mutates=True),
+    "set_metallic": _spec("ME-11", "material", "edit", "sdk", "Set metallic.", mutates=True),
+    "set_material": _spec("ME-12", "material", "edit", "sdk", "Set albedo + roughness + metallic in one transaction.", mutates=True),
+    "set_material_range": _spec("ME-13", "material", "edit", "sdk", "Rescale a parameter into a range.", mutates=True),
+    "adjust_material": _spec("ME-14", "material", "edit", "sdk", "Relative adjust (scale + offset).", mutates=True),
+    "copy_material": _spec("ME-15", "material", "edit", "sdk", "Copy material between regions.", mutates=True),
+    "assign_material": _spec("ME-16", "material", "edit", "sdk", "Assign a material dict to a region.", mutates=True),
+    "interpolate_material": _spec("ME-17", "material", "edit", "sdk", "Interpolate two region materials.", mutates=True),
+    "normalize_material": _spec("ME-18", "material", "edit", "sdk", "Clamp parameters into physical range.", mutates=True),
+    "set_material_prior": _spec("ME-19", "material", "advanced", "sdk", "Store a region material prior.", mutates=True),
+    "set_parameter_constraint": _spec("ME-20", "material", "advanced", "sdk", "Constrain a parameter to a range.", mutates=True),
+    "smooth_material": _spec("ME-21", "material", "advanced", "sdk", "Surface-aware material smoothing.", mutates=True),
+    "preserve_boundary": _spec("ME-22", "material", "advanced", "sdk", "Lock region boundary band.", mutates=True),
+    "enforce_region_consistency": _spec("ME-23", "material", "advanced", "sdk", "Pull region parameters to their median.", mutates=True),
+    "detect_material_outliers": _spec("ME-24", "material", "advanced", "sdk", "Robust outlier detection.", mutates=False),
+    "restore_material_region": _spec("ME-25", "material", "advanced", "sdk", "Restore a region to its pre-edit material.", mutates=True),
+    "compare_material_versions": _spec("ME-26", "material", "advanced", "sdk", "Compare material versions / checkpoints."),
+    "classify_material": _spec("ME-27", "material", "reconstruct", "sdk", "Classify the material type of a region."),
+    "estimate_albedo": _spec("ME-28", "material", "reconstruct", "sdk", "Estimate albedo (remove specular SH).", mutates=True),
+    "estimate_roughness": _spec("ME-29", "material", "reconstruct", "sdk", "Estimate roughness.", mutates=True),
+    "estimate_metallic": _spec("ME-30", "material", "reconstruct", "sdk", "Estimate metallic.", mutates=True),
+    "reconstruct_material": _spec("ME-31", "material", "reconstruct", "sdk", "Full material reconstruction.", mutates=True),
+    "reconstruct_region_material": _spec("ME-32", "material", "reconstruct", "sdk", "Region material reconstruction incl. unobserved.", mutates=True),
+    "fuse_multiview_material": _spec("ME-33", "material", "reconstruct", "sdk", "Multi-view material fusion.", mutates=True),
+    "estimate_material_confidence": _spec("ME-34", "material", "reconstruct", "sdk", "Per-gaussian material confidence.", mutates=True),
+    # Geometry
+    "set_position": _spec("GE-01", "geometry", "edit", "sdk", "Move gaussians.", mutates=True),
+    "set_rotation": _spec("GE-02", "geometry", "edit", "sdk", "Rotate gaussians.", mutates=True),
+    "set_scale": _spec("GE-03", "geometry", "edit", "sdk", "Rescale gaussians.", mutates=True),
+    "set_opacity": _spec("GE-04", "geometry", "edit", "sdk", "Set opacity.", mutates=True),
+    "set_normal": _spec("GE-05", "geometry", "edit", "sdk", "Set normals.", mutates=True),
+    "transform_region": _spec("GE-06", "geometry", "edit", "sdk", "Rigid transform of a region.", mutates=True),
+    "delete_gaussians": _spec("GE-07", "geometry", "edit", "sdk", "Delete gaussians.", mutates=True),
+    "duplicate_gaussians": _spec("GE-08", "geometry", "edit", "sdk", "Duplicate gaussians.", mutates=True),
+    "filter_gaussians": _spec("GE-09", "geometry", "edit", "sdk", "Rule-based filter (select/delete/hide).", mutates=True),
+    "repair_gaussians": _spec("GE-10", "geometry", "edit", "sdk", "Repair degenerate gaussians.", mutates=True),
+    "get_disk_normal": _spec("GE-11", "geometry", "2dgs", "sdk", "2DGS disk normals."),
+    "set_disk_normal": _spec("GE-12", "geometry", "2dgs", "sdk", "Set 2DGS disk normals.", mutates=True),
+    "get_tangent_frame": _spec("GE-13", "geometry", "2dgs", "sdk", "2DGS tangent frame."),
+    "adjust_disk_scale": _spec("GE-14", "geometry", "2dgs", "sdk", "Resize disk in-plane axes.", mutates=True),
+    "estimate_surface_normal": _spec("GE-15", "geometry", "2dgs", "sdk", "Re-estimate normals by local PCA.", mutates=True),
+    "detect_surface_inconsistency": _spec("GE-16", "geometry", "2dgs", "sdk", "Detect inconsistent normals."),
+    "repair_surface_orientation": _spec("GE-17", "geometry", "2dgs", "sdk", "Flip wrong-facing normals.", mutates=True),
+    "check_surface_coverage": _spec("GE-18", "geometry", "2dgs", "sdk", "Surface occupancy check."),
+    "validate_material_geometry": _spec("GE-19", "geometry", "validate", "sdk", "Pre-flight checks for a region edit."),
+    # Rendering
+    "render_current_scene": _spec("PR-01", "rendering", "render", "sdk", "Physically shaded render of the current view."),
+    "render_material_preview": _spec("PR-02", "rendering", "render", "sdk", "Albedo/roughness/metallic preview."),
+    "render_novel_view": _spec("PR-03", "rendering", "render", "sdk", "Render from a new viewpoint."),
+    "render_novel_lighting": _spec("PR-04", "rendering", "render", "sdk", "Render under new lighting."),
+    "render_region_closeup": _spec("PR-05", "rendering", "render", "sdk", "High resolution region close-up."),
+    "render_aov": _spec("PR-06", "rendering", "render", "sdk", "Render arbitrary AOVs."),
+    "set_render_quality": _spec("PR-07", "rendering", "control", "sdk", "Set render quality preset."),
+    "set_sampling": _spec("PR-08", "rendering", "control", "sdk", "Set sampling count / quality."),
+    "get_render_statistics": _spec("PR-09", "rendering", "control", "sdk", "Renderer statistics."),
+    "get_environment": _spec("PR-10", "rendering", "light", "sdk", "Current environment lighting."),
+    "set_environment": _spec("PR-11", "rendering", "light", "sdk", "Switch preset or HDRI."),
+    "rotate_environment": _spec("PR-12", "rendering", "light", "sdk", "Rotate the environment."),
+    "set_environment_intensity": _spec("PR-13", "rendering", "light", "sdk", "Scale environment intensity."),
+    "set_direct_light": _spec("PR-14", "rendering", "light", "sdk", "Modify or add a direct light."),
+    "set_light_direction": _spec("PR-15", "rendering", "light", "sdk", "Aim a direct light."),
+    "set_light_temperature": _spec("PR-16", "rendering", "light", "sdk", "Set light colour temperature."),
+    "create_test_lighting": _spec("PR-17", "rendering", "light", "sdk", "Standard test lighting presets."),
+    "compare_environments": _spec("PR-18", "rendering", "light", "sdk", "Render the same view under several environments."),
+    "initialize_irgs": _spec("PR-19", "rendering", "irgs", "sdk", "Initialise the physical renderer adapter."),
+    "load_irgs_asset": _spec("PR-20", "rendering", "irgs", "sdk", "Load a 2DGS asset into the adapter."),
+    "set_brdf_parameters": _spec("PR-21", "rendering", "irgs", "sdk", "Select / configure the BRDF adapter."),
+    "trace_gaussian_rays": _spec("PR-22", "rendering", "irgs", "sdk", "Gaussian ray tracing of reflection rays."),
+    "query_incident_radiance": _spec("PR-23", "rendering", "irgs", "sdk", "Incident radiance at pixels."),
+    "render_direct_illumination": _spec("PR-24", "rendering", "irgs", "sdk", "Direct lighting only."),
+    "render_indirect_illumination": _spec("PR-25", "rendering", "irgs", "sdk", "Environment lighting only."),
+    "render_specular": _spec("PR-26", "rendering", "irgs", "sdk", "Specular component."),
+    "render_diffuse": _spec("PR-27", "rendering", "irgs", "sdk", "Diffuse component."),
+    "render_brdf_components": _spec("PR-28", "rendering", "irgs", "sdk", "Diffuse + specular + full visualisation."),
+    "render_full_equation": _spec("PR-29", "rendering", "irgs", "sdk", "Full rendering-equation result."),
+    # Evaluation
+    "calculate_psnr": _spec("EV-01", "evaluation", "image", "sdk", "PSNR between two images."),
+    "calculate_ssim": _spec("EV-02", "evaluation", "image", "sdk", "SSIM between two images."),
+    "calculate_lpips": _spec("EV-03", "evaluation", "image", "sdk", "LPIPS between two images.", requires="torch + lpips"),
+    "calculate_image_error": _spec("EV-04", "evaluation", "image", "sdk", "Error map and summaries."),
+    "compare_renderings": _spec("EV-05", "evaluation", "image", "sdk", "Compare two renderings."),
+    "detect_render_artifacts": _spec("EV-06", "evaluation", "image", "sdk", "Detect fireflies, NaNs, holes."),
+    "evaluate_albedo": _spec("EV-07", "evaluation", "material", "sdk", "Albedo accuracy (GT) or consistency."),
+    "evaluate_roughness": _spec("EV-08", "evaluation", "material", "sdk", "Roughness accuracy (GT) or distribution."),
+    "evaluate_metallic": _spec("EV-09", "evaluation", "material", "sdk", "Metallic accuracy (GT) or distribution."),
+    "evaluate_material_consistency": _spec("EV-10", "evaluation", "material", "sdk", "Material smoothness / coherence."),
+    "evaluate_material_boundary": _spec("EV-11", "evaluation", "material", "sdk", "Material boundary quality."),
+    "evaluate_material_plausibility": _spec("EV-12", "evaluation", "material", "sdk", "Physical plausibility (not accuracy)."),
+    "evaluate_region_quality": _spec("EV-13", "evaluation", "material", "sdk", "Combined region report."),
+    "evaluate_material_uncertainty": _spec("EV-14", "evaluation", "material", "sdk", "Material uncertainty."),
+    "evaluate_novel_lighting": _spec("EV-15", "evaluation", "relight", "sdk", "Relighting evaluation."),
+    "evaluate_novel_view": _spec("EV-16", "evaluation", "relight", "sdk", "Novel view evaluation."),
+    "evaluate_specular_response": _spec("EV-17", "evaluation", "relight", "sdk", "Specular response check."),
+    "evaluate_diffuse_response": _spec("EV-18", "evaluation", "relight", "sdk", "Diffuse response check."),
+    "evaluate_shadow_consistency": _spec("EV-19", "evaluation", "relight", "sdk", "Shadow consistency check."),
+    "evaluate_indirect_light": _spec("EV-20", "evaluation", "relight", "sdk", "Indirect light check."),
+    "evaluate_physical_validity": _spec("EV-21", "evaluation", "relight", "sdk", "Physical validity checks."),
+    "generate_diagnostic_report": _spec("EV-22", "evaluation", "report", "sdk", "Write the diagnostic report."),
+    "diagnose_scene": _spec("EV-23", "evaluation", "report", "sdk", "Structured scene diagnosis."),
+    # History
+    "get_operation_history": _spec("HC-01", "history", "history", "sdk", "List recorded operations."),
+    "get_operation_detail": _spec("HC-02", "history", "history", "sdk", "Details of one operation."),
+    "undo_action": _spec("HC-03", "history", "history", "sdk", "Undo the last action."),
+    "redo_action": _spec("HC-04", "history", "history", "sdk", "Redo the last undone action."),
+    "rollback_iteration": _spec("HC-05", "history", "history", "sdk", "Rollback to an iteration."),
+    "create_checkpoint": _spec("HC-06", "history", "checkpoint", "sdk", "Snapshot the current state."),
+    "restore_checkpoint": _spec("HC-07", "history", "checkpoint", "sdk", "Restore a snapshot."),
+    "compare_checkpoints": _spec("HC-08", "history", "checkpoint", "sdk", "Diff two snapshots."),
+    "export_operation_log": _spec("HC-09", "history", "checkpoint", "sdk", "Export the operation log."),
+    "get_task_status": _spec("HC-10", "history", "control", "sdk", "Task status and budget."),
+    "pause_task": _spec("HC-11", "history", "control", "sdk", "Pause the task."),
+    "resume_task": _spec("HC-12", "history", "control", "sdk", "Resume the task."),
+    "stop_task": _spec("HC-13", "history", "control", "sdk", "Stop the task."),
+    "set_iteration_limit": _spec("HC-14", "history", "control", "sdk", "Set an iteration limit."),
+    "set_operation_budget": _spec("HC-15", "history", "control", "sdk", "Set an operation budget."),
+    "validate_action": _spec("HC-16", "history", "control", "sdk", "Dry validation of an action."),
+    "execute_action": _spec("HC-17", "history", "control", "sdk", "Run an action transactionally."),
+    "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
+}
+
+TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}
+
+
+def _default_workdir() -> str:
+    env = Path.cwd() / "workdir.txt"
+    if env.exists():
+        return env.read_text(encoding="utf-8").strip() or "runs"
+    return "runs"
+
+
+def tool_names(group: Optional[str] = None, layer: Optional[str] = None) -> List[str]:
+    return [k for k, v in TOOL_SPECS.items()
+            if (group is None or v["group"] == group) and (layer is None or v["layer"] == layer)]
+
+
+def tool_specs(group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Task-oriented tool catalogue with plan ids and signatures."""
+    out = []
+    for name, spec in TOOL_SPECS.items():
+        fn = getattr(GSBlender, name, None)
+        sig = str(inspect.signature(fn)) if fn is not None else "()"
+        if fn is not None:
+            sig = sig.replace("(self, ", "(").replace("(self)", "()")
+        if layer and spec["layer"] != layer:
+            continue
+        if group and spec["group"] != group:
+            continue
+        out.append({**spec, "name": name, "signature": sig, "returns": "dict (JSON safe)"})
+    return out

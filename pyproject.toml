@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gsblender"
+dynamic = ["version"]
+description = "An extensible toolkit that enables AI agents to understand, inspect, edit, render, and evaluate 3D Gaussian Splatting assets directly in Blender."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+render = [
+  "Pillow>=10.0",
+  "opencv-python>=4.8",
+]
+eval = [
+  "scipy>=1.10",
+]
+mcp = [
+  "mcp>=1.2",
+]
+dev = [
+  "pytest>=8.0",
+  "scipy>=1.10",
+  "Pillow>=10.0",
+  "opencv-python>=4.8",
+  "mcp>=1.2",
+]
+
+[project.scripts]
+gsblender = "gsblender.agent_interface.cli:main"
+
+[tool.hatch.version]
+path = "gsblender/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["gsblender"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
