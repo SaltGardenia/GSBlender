@@ -23,12 +23,32 @@ const Auto = () => (
     <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none" opacity="0.35" />
   </svg>
 )
-const Globe = () => (
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
-    <circle cx="12" cy="12" r="8.5" />
-    <path d="M3.5 12h17M12 3.5c2.4 2.4 2.4 14.6 0 17M12 3.5c-2.4 2.4-2.4 14.6 0 17" />
+const GrGlobe = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="lang-btn__globe">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3 12h18" />
+    <path d="M12 3c2.6 2.6 2.6 15.4 0 18M12 3c-2.6 2.6-2.6 15.4 0 18" />
   </svg>
 )
+
+/**
+ * The script in use, drawn rather than typed: 文 reduced to four strokes for
+ * Chinese, a serif A for English. Each fills its own box so the two badges
+ * read at the same size.
+ */
+const Glyph = ({ lang }: { lang: 'en' | 'zh' }) =>
+  lang === 'zh' ? (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="lang-btn__script">
+      <path d="M1 4.6h8.2M5.2 1.2v3.4" />
+      <path d="M9.4 1.6V5c0 3.7-3.4 6.4-8.2 7" />
+      <path d="M4.4 7.2c1 2.2 2.9 3.9 5.2 4.8" />
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="lang-btn__script">
+      <path d="M1.2 12.6 6.2 1.4h.8l5 11.2" />
+      <path d="M3.2 8.6h7.6" />
+    </svg>
+  )
 
 /* ---------------------------------------------------------------- menu -- */
 
@@ -148,25 +168,24 @@ export function ThemeToggle() {
 }
 
 /**
- * English / 中文. The trigger names the language in use ("EN" / "中") so the
- * button reflects the current state, matching the appearance trigger.
+ * English / 中文 as one press: the glyph is a globe with a stroke per language,
+ * and the button swaps to the other one. No menu, no word in the bar.
  */
 export function LangToggle() {
   const { lang, setLang, t } = useI18n()
+  const next = lang === 'zh' ? 'en' : 'zh'
   return (
-    <Menu
-      label={t('Language')}
-      trigger={
-        <span className="menu__lang">
-          <Globe />
-          <b lang={lang === 'zh' ? 'zh-CN' : 'en'}>{lang === 'zh' ? '中' : 'EN'}</b>
-        </span>
-      }
-      options={[
-        { id: 'en', label: t('English'), current: lang === 'en' },
-        { id: 'zh', label: '中文', current: lang === 'zh' },
-      ]}
-      onChoose={(id) => setLang(id as 'en' | 'zh')}
-    />
+    <button
+      type="button"
+      className="icon-btn lang-btn"
+      aria-label={t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })}
+      title={t('Switch to {language}', { language: next === 'zh' ? '中文' : 'English' })}
+      onClick={() => setLang(next)}
+    >
+      <span className="lang-btn__glyph" data-lang={lang} aria-hidden>
+        <GrGlobe />
+        <Glyph lang={lang} />
+      </span>
+    </button>
   )
 }

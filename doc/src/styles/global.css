@@ -207,7 +207,7 @@ kbd {
   justify-items: center;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
+  padding: 10px 22px 10px 14px;
   pointer-events: none;
 }
 .dockbar > * {
@@ -224,6 +224,8 @@ kbd {
 .dockbar__end {
   grid-column: 3;
   justify-self: end;
+  /* room for the language badge, which hangs past the last capsule */
+  padding-right: 8px;
 }
 
 .dockbar .icon-btn {
@@ -231,6 +233,47 @@ kbd {
   height: 32px;
   border-radius: 999px;
 }
+/* Language: a globe with the script in use hanging off its corner. The button
+   is a plain (non-clipping) wrapper, so the badge may sit past the capsule. */
+.lang-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  /* the badge hangs past the button's own box */
+  overflow: visible;
+  /* .icon-btn is a shrinkable item of the capsule flex row, and its height is
+     a content-sized grid track: pin both so the box stays a 40px circle */
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+  grid-template-rows: 40px;
+}
+.lang-btn__glyph {
+  display: grid;
+  place-items: center;
+}
+.lang-btn__globe {
+  opacity: 0.85;
+}
+.lang-btn__script {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  box-sizing: content-box;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 0 0 0.5px var(--sep), 0 2px 6px -3px rgba(0, 0, 0, 0.35);
+  transition: transform 220ms var(--ease);
+}
+.lang-btn:active .lang-btn__script {
+  transform: scale(0.9);
+}
+
 .dockbar__menu {
   display: grid;
   place-items: center;
@@ -393,8 +436,8 @@ kbd {
 /* The chrome buttons (theme, language, menu): one capsule of icon buttons. */
 .caps {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 2px;
   height: 40px;
   padding: 0 4px;
   border-radius: 999px;

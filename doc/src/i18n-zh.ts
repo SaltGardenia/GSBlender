@@ -129,6 +129,7 @@ export const zh: Record<string, string> = {
   'esc close': 'esc 关闭',
   'Open navigation': '打开导航',
   'Toggle navigation': '显示/隐藏导航',
+  'Switch to {language}': '切换到{language}',
   'Close navigation': '关闭导航',
   'Collapse navigation': '收起导航',
   'You are here: {page}': '当前位置：{page}',

@@ -170,10 +170,15 @@ export function TopBar({
             <kbd>K</kbd>
           </span>
         </button>
+        {/* one capsule per control: each is its own little piece of material */}
         <div className="caps">
           <ThemeToggle />
-          {!narrow && <LangToggle />}
         </div>
+        {!narrow && (
+          <div className="caps">
+            <LangToggle />
+          </div>
+        )}
       </div>
 
       <span className="visually-hidden">{t('You are here: {page}', { page: crumb + (here ? ` · ${t(here.label)}` : '') })}</span>
