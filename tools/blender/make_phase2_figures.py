@@ -167,13 +167,9 @@ def render_asset(sdk, g, cam, albedo=None, size: int | None = None) -> np.ndarra
         alb = np.clip(alb * 4.0 + 0.04, 0.0, 1.0)
     live = np.nonzero(~g.deleted)[0]
     pts = g.position[live].astype(np.float64)
+    # project_points follows the renderer's convention (both agree on which way
+    # is up); flipping the axis here is what turned the figures upside down
     u, v, depth = project_points(pts, cam.viewmatrix, cam.projection, size, size)
-    # ``look_at`` builds right = forward x up, which flips the image when the
-    # camera up vector is the world Z that ``place_spherical`` uses; flip the
-    # vertical axis here so figures stand upright
-    up = np.asarray(getattr(cam, "up", [0.0, 0.0, 1.0]), dtype=np.float64)
-    if abs(float(up[2])) > 0.5:
-        v = size - np.asarray(v, dtype=np.float64)
     # radius from the projected splat size: a little larger than one pixel so a
     # sparse reconstruction still reads as a surface
     radius = max(1.6, size / 240.0)
