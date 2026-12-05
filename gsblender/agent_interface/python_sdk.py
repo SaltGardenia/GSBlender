@@ -313,6 +313,16 @@ class GSBlender:
 
     def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
+    def estimate_sh_base_colour(self, object_id=None, region_id=None, num_views=12, resolution=256,
+                                elevations=None, remove_specular=True, min_confidence=0.0):
+        """ME-35: base colour from the SH's multi-view appearance (occlusion aware).
+
+        The pass renders every orbit view, so it runs before ``execute_action``
+        opens the edit; the write itself goes through the action log.
+        """
+        return self.session.materials.estimate_sh_base_colour(
+            object_id, region_id, num_views=num_views, resolution=resolution,
+            elevations=elevations, remove_specular=remove_specular, min_confidence=min_confidence)
     def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
     def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
     def reconstruct_material(self, object_id=None, region_id=None, use_prior=True, iterations=2, smooth=True):
@@ -957,6 +967,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "compare_material_versions": _spec("ME-26", "material", "advanced", "sdk", "Compare material versions / checkpoints."),
     "classify_material": _spec("ME-27", "material", "reconstruct", "sdk", "Classify the material type of a region."),
     "estimate_albedo": _spec("ME-28", "material", "reconstruct", "sdk", "Estimate albedo (remove specular SH).", mutates=True),
+    "estimate_sh_base_colour": _spec("ME-35", "material", "reconstruct", "sdk",
+                                     "SH -> base colour from the views that show each splat.", mutates=True),
     "estimate_roughness": _spec("ME-29", "material", "reconstruct", "sdk", "Estimate roughness.", mutates=True),
     "estimate_metallic": _spec("ME-30", "material", "reconstruct", "sdk", "Estimate metallic.", mutates=True),
     "reconstruct_material": _spec("ME-31", "material", "reconstruct", "sdk", "Full material reconstruction.", mutates=True),
