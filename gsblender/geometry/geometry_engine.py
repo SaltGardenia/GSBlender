@@ -55,17 +55,17 @@ class GeometryEngine:
 
     def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None) -> Dict[str, Any]:
         # the safety layer can refuse the edit before anything is touched; a
-        # destructive call may arrive with an approval token (``approval=``)
         # a destructive edit may arrive under an approval handed down by
-        # ``execute_action``; nested edits inherit it (``running_approved``),
-        # which is only true while *another* edit is on the stack
+        # ``execute_action`` (``pending_approval``) or as an inner edit of a
+        # tool that is already on the stack (``running_approved``)
         token = self._pending_token(action)
+        inherited = bool(self.session.safety.running_approved)
         guard_args = {"indices": np.asarray(idx)}
         if object_id is not None:
             # the guard must look at the object the edit was resolved on, not
             # at whatever happens to be active
             guard_args["object_id"] = object_id
-        self.session.safety.guard(action, guard_args, token)
+        self.session.safety.guard(action, guard_args, token, inherited=inherited)
         before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:
@@ -316,27 +316,45 @@ class GeometryEngine:
 
     def repair_gaussians(self, object_id: Optional[str] = None, max_scale_ratio: float = 600.0,
                          min_opacity: float = 0.005, clamp_scales: bool = True) -> Dict[str, Any]:
-        """GE-10: fix NaNs, degenerate (flat) gaussians, extreme scales, invisible splats."""
+        """GE-10: fix NaNs, degenerate (flat) gaussians, extreme scales, invisible splats.
+
+        A flat 2DGS surfel *is* the representation (a disk), so the degenerate
+        test is skipped there when the asset declares ``representation="2DGS"``;
+        it still runs on 3DGS assets.  The clamp targets the *longest* axis --
+        clamping the shortest would flatten a surfel further instead of an
+        ellipsoid that has grown a spike.
+        """
         g = self.session.get(object_id)
 
         def fn():
             issues = {}
-            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(g.scale).all(1) | ~np.isfinite(g.rotation).all(1)
+            # ``GaussianObject.scale`` is the *linear* per-axis scale (the PLY
+            # log-scale is expanded in ``from_ply`` and re-logged in
+            # ``to_ply_columns``), so every threshold below is in metres.
+            lin = np.asarray(g.scale, dtype=np.float64)
+            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(lin).all(1) | ~np.isfinite(g.rotation).all(1)
             issues["nonfinite"] = int(bad.sum())
-            ratio = g.scale.max(1) / np.maximum(g.scale.min(1), 1e-12)
+            ratio = lin.max(1) / np.maximum(lin.min(1), 1e-12)
             flat = ratio > max_scale_ratio
+            if getattr(g, "representation", "3DGS").upper() == "2DGS":
+                # disks are flat by construction: only count them, never
+                # rewrite their scales
+                issues["flat_surfels"] = int(flat.sum())
+                flat = np.zeros_like(flat)
             issues["degenerate"] = int(flat.sum())
-            tiny = g.scale.max(1) < 1e-7
+            tiny = lin.max(1) < 1e-7
             issues["subpixel"] = int(tiny.sum())
             invisible = g.opacity < min_opacity
             issues["invisible"] = int(invisible.sum())
             if clamp_scales and (flat | tiny).any():
-                s = np.array(g.scale)
+                s = lin.copy()
                 med = float(np.median(s[np.isfinite(s)]))
                 s[tiny] = max(med * 1e-3, 1e-8)
-                hi = np.full(3, med * 8)
-                s[flat] = np.minimum(s[flat], hi)
-                g.scale = s
+                if flat.any():
+                    longest = np.argmax(s[flat], axis=1)
+                    rows = np.nonzero(flat)[0]
+                    s[rows, longest] = np.minimum(s[rows, longest], med * 8)
+                g.scale = s.astype(np.float32)
             n = g.delete(bad | tiny)
             return {"objects": g.name, "issues": issues, "deleted": int(n), "remaining": int((~g.deleted).sum())}
 

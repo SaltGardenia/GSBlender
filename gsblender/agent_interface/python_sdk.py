@@ -274,7 +274,8 @@ class GSBlender:
         return self.session.geometry.duplicate_gaussians(indices, object_id, region_id, offset)
     def filter_gaussians(self, predicate="opacity", low=None, high=None, action="select", object_id=None, region_id=None):
         return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
-    def repair_gaussians(self, object_id=None): return self.session.geometry.repair_gaussians(object_id)
+    def repair_gaussians(self, object_id=None, max_scale_ratio=600.0, min_opacity=0.005, clamp_scales=True):
+        return self.session.geometry.repair_gaussians(object_id, max_scale_ratio, min_opacity, clamp_scales)
     def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
     def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
         return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
@@ -418,23 +419,35 @@ class GSBlender:
         Mutating calls pass the safety guard first (SF-03 .. SF-06): forbidden
         tools, protected regions, scope caps and, for destructive tools, a
         one-shot approval token (``approval=``).
+
+        The guard runs *inside* the tool, on the rows it actually resolves, so
+        an ``approval`` granted here is handed down to it as
+        ``session.pending_approval`` (and inherited by the edits the tool starts
+        itself).  The public ``GSBlender.<tool>(...)`` methods do not offer an
+        approval argument; for a destructive tool this and ``request_action_
+        approval`` are the supported path.
         """
         fn = getattr(self, action, None)
         if fn is None or action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         args = dict(args or {})
         safety = self.session.safety
-        approved = safety.begin_call(action, approval)
-        safety.running_approved.append(action)
-        self.session.pending_approval = approval if approved else None
-        self.session.pending_approval_action = action if approved else None
+        handed = safety.begin_call(action, approval)
+        self.session.pending_approval = handed
+        self.session.pending_approval_action = action if handed else None
         n_actions = len(self.session.actions.records)
         try:
-            safety.guard(action, args, approval)
             result = fn(**args)
+            if isinstance(result, ToolResult):
+                if verify is not None and callable(verify):
+                    checked = bool(verify(result.result, self))
+                    result.verified, result.accepted = checked, checked is not False
+                    if checked is False:
+                        result.warnings.append("verification failed; change rolled back")
+                    if checked is False and len(self.session.actions.records) > n_actions:
+                        self.session.actions.undo_action()
+                return result
         finally:
-            safety.running_approved.pop()
-            safety.approval_actions.clear()
             self.session.pending_approval = None
             self.session.pending_approval_action = None
         action_id = result.get("action_id") if isinstance(result, dict) else None

@@ -139,6 +139,11 @@ class SafetyEngine:
             return out
         rows = self._resolve_rows(args)
         affected = int(len(rows))
+        # a tool that edits internally (``repair_gaussians``) declares no
+        # indices: judge its scope / protection by what it can reach
+        scope_rows = rows
+        if len(rows) == 0 and not any(k in args for k in ("region_id", "name", "region", "mask")):
+            scope_rows = np.nonzero(~g.deleted)[0]
         bbox = None
         if affected:
             p = g.position[rows]
@@ -146,9 +151,9 @@ class SafetyEngine:
         out.update({
             "mutates": True,
             "affected": affected,
-            "ratio": float(affected / max(int((~g.deleted).sum()), 1)),
+            "ratio": float(len(scope_rows) / max(int((~g.deleted).sum()), 1)),
             "bounds": bbox,
-            "protected_overlap": self._protected_overlap(g, rows),
+            "protected_overlap": self._protected_overlap(g, scope_rows),
             "reversible": kind == REVERSIBLE,
             "requires_approval": kind == DESTRUCTIVE,
             "missing_arguments": self._missing(action, args),
@@ -410,7 +415,8 @@ class SafetyEngine:
         return out
 
     # ------------------------------------------------------------ agent guard
-    def guard(self, action: str, args: Dict[str, Any], token: Optional[str] = None) -> None:
+    def guard(self, action: str, args: Dict[str, Any], token: Optional[str] = None,
+              inherited: bool = False) -> None:
         """Raise before a mutating call that breaks the standing rules.
 
         * parameter ranges apply to every mutating call,
@@ -419,8 +425,12 @@ class SafetyEngine:
         * a destructive tool needs an approval token, and that token is spent by
           the call that uses it (``execute_action(..., approval=token)``).
 
-        An edit started by a tool that is itself already running under an
-        approval (``repair_gaussians`` deletes rows internally) inherits it.
+        ``inherited`` marks an *inner* edit a tool starts itself (say, the rows
+        ``repair_gaussians`` deletes, or the estimators ``reconstruct_material``
+        chains).  Such an edit inherits the outer approval for the destructive
+        check only: protected regions, forbidden tools and scope caps are still
+        evaluated for the rows it touches, because the inner edit may widen
+        what the outer call does.
         """
         problems = self.check_parameters(args)
         if problems:
@@ -430,9 +440,6 @@ class SafetyEngine:
             return
         if action in self.constraints.get("forbidden_tools", set()):
             raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
-        if self.running_approved:
-            # nested inside an approved call: the outer approval covers it
-            return
         if action in self.approval_actions:
             # the outer entry point already checked this exact call
             self.approval_actions.discard(action)
@@ -448,21 +455,38 @@ class SafetyEngine:
                                   code="scope_violation")
         if kind != DESTRUCTIVE:
             return
-        if not self.consume_approval(token or "", action):
-            raise ValidationError(f"{action} is destructive; request_action_approval(approve=True) first",
-                                  code="approval_required")
-        self.approved = True
+        if (inherited and self.running_approved) or self.consume_approval(token or "", action):
+            # nested inside an approved call, or this call's own token
+            self.approved = True
+            return
+        raise ValidationError(f"{action} is destructive; request_action_approval(approve=True) first",
+                              code="approval_required")
 
-    def begin_call(self, action: str, token: Optional[str]) -> bool:
-        """Outer entry point (execute_action): spend a token, remember the call."""
-        if token and self.classify(action) == DESTRUCTIVE:
-            if not self.consume_approval(token, action):
+    def begin_call(self, action: str, token: Optional[str]) -> Optional[str]:
+        """Outer entry point (execute_action): check that the call *may* proceed.
+
+        Returns the approval actually held for ``action`` (the caller turns it
+        into ``session.pending_approval``; the engine's own guard then spends
+        it and runs the full protected / scope checks).  ``None`` just means
+        "no approval to hand down" -- it is not an error: an ordinary
+        non-destructive call, or a destructive call whose inner edit carries
+        the token by itself, takes that path.
+        """
+        if not token:
+            return None
+        if self.classify(action) == DESTRUCTIVE:
+            rec = self._approvals.get(token)
+            if rec is None or rec["used"] or rec["action"] != action:
                 raise ValidationError(
                     f"{action} is destructive; request_action_approval(approve=True) first",
                     code="approval_required")
+            return token
+        # a token issued for this action can also be spent here
+        if self.consume_approval(token, action):
             self.approval_actions.add(action)
-            return True
-        return False
+            return None
+        raise ValidationError(
+            f"approval token {token!r} does not belong to {action!r}", code="approval_mismatch")
 
     def audit_log(self, limit: int = 100) -> Dict[str, Any]:
         return {"entries": self.log[-limit:], "count": len(self.log)}
