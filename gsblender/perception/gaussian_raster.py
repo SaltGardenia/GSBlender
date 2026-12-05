@@ -325,13 +325,17 @@ def rasterize(
             by0 = np.maximum(y0[sid], ty)
             by1 = np.minimum(y1[sid], ty1 - 1)
             wids = (bx1 - bx0 + 1).astype(np.int64)
-            cnt = wids * (by1 - by0 + 1).astype(np.int64)
+            hids = (by1 - by0 + 1).astype(np.int64)
+            cnt = wids * hids
             if int(cnt.sum()) == 0:
                 continue
             starts = np.cumsum(cnt) - cnt
             pid = np.repeat(np.arange(len(sid)), cnt)
             flat = np.arange(int(cnt.sum())) - np.repeat(starts, cnt)
             src = sid[pid]
+            # index in the order the arrays were built: x fastest, y by row;
+            # the repeat counts are the same per splat, so the row is
+            # ``flat // wids`` (not ``flat // w``)
             px = np.repeat(bx0, cnt) + flat % np.repeat(wids, cnt)
             py = np.repeat(by0, cnt) + flat // np.repeat(wids, cnt)
             dx = px - mean[src, 0]
@@ -372,16 +376,24 @@ def rasterize(
                 np.add.at(alpha_img, (yy, xx), a)
                 for ci in range(3):
                     np.add.at(colbuf, (yy, xx, ci), a * col[src, ci])
-            # nearest splat strong enough to own the pixel
+            # nearest splat strong enough to own the pixel.  The buffers hold
+            # image rows like the colour (rows are flipped once at the end),
+            # and a splat spanning a tile border is re-evaluated in every tile,
+            # so the nearest candidate at a pixel is decided against what the
+            # earlier tiles already wrote -- not by the order of this tile's
+            # own sort.
             hit = a > ID_MIN_ALPHA
             if hit.any():
                 hp = li[hit]
                 hy, hx = ty + hp // (tx1 - tx), tx + hp % (tx1 - tx)
                 zd = -z[src[hit]]
-                so = np.argsort(-zd, kind="stable")  # far -> near, near wins
-                depthbuf[hy[so], hx[so]] = -zd[so]
-                idbuf[hy[so], hx[so]] = src[hit][so]
-    depth_vis = np.where(np.isfinite(depthbuf), -depthbuf, 0.0).astype(np.float32)
+                ry = height - 1 - hy
+                prev = depthbuf[ry, hx]
+                better = ~(prev <= zd)  # inf (empty) and farther splats lose
+                depthbuf[ry[better], hx[better]] = zd[better]
+                idbuf[ry[better], hx[better]] = src[hit][better]
+    # camera-space distance, stored bottom-up like the colour and flipped once
+    depth_vis = np.where(np.isfinite(depthbuf), depthbuf, 0.0)[::-1].astype(np.float32)
     # a fully covered pixel is opaque: the accumulated colour must not keep
     # growing with the number of splats behind it
     over = alpha_img > 1.0
@@ -398,7 +410,7 @@ def rasterize(
     # consumer (ImageIO, PNG/EXR writers, np.repeat on rows) treats row 0 as the
     # top, so flip once, here, instead of in each caller
     return RenderChannel(
-        color=final[::-1], alpha=alpha_img[::-1], depth=depth_vis.reshape(height, width)[::-1],
+        color=final[::-1], alpha=alpha_img[::-1], depth=depth_vis.reshape(height, width),
         gaussian_id=idbuf.reshape(height, width)[::-1], visible_counts=counts,
     )
 

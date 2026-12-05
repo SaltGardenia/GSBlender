@@ -312,12 +312,12 @@
   "params": [
    {
     "name": "delta_azimuth",
-    "default": 0,
+    "default": 0.0,
     "required": false
    },
    {
     "name": "delta_elevation",
-    "default": 0,
+    "default": 0.0,
     "required": false
    },
    {
@@ -491,7 +491,7 @@
    },
    {
     "name": "elevation",
-    "default": 10,
+    "default": 10.0,
     "required": false
    },
    {
@@ -1021,7 +1021,7 @@
    },
    {
     "name": "max_angle_deg",
-    "default": 30,
+    "default": 30.0,
     "required": false
    },
    {
@@ -1909,7 +1909,7 @@
    },
    {
     "name": "scale",
-    "default": 1,
+    "default": 1.0,
     "required": false
    }
   ],
@@ -1945,7 +1945,7 @@
    },
    {
     "name": "scale",
-    "default": 1,
+    "default": 1.0,
     "required": false
    }
   ],
@@ -1981,7 +1981,7 @@
    },
    {
     "name": "scale",
-    "default": 1,
+    "default": 1.0,
     "required": false
    }
   ],
@@ -2104,12 +2104,12 @@
    },
    {
     "name": "delta",
-    "default": 0,
+    "default": 0.0,
     "required": false
    },
    {
     "name": "scale",
-    "default": 1,
+    "default": 1.0,
     "required": false
    },
    {
@@ -2279,7 +2279,7 @@
    },
    {
     "name": "strength",
-    "default": 1,
+    "default": 1.0,
     "required": false
    }
   ],
@@ -2300,12 +2300,12 @@
    },
    {
     "name": "low",
-    "default": 0,
+    "default": 0.0,
     "required": false
    },
    {
     "name": "high",
-    "default": 1,
+    "default": 1.0,
     "required": false
    },
    {
@@ -2352,6 +2352,25 @@
    {
     "name": "k",
     "default": 8,
+    "required": false
+   },
+   {
+    "name": "fields",
+    "default": [
+     "albedo",
+     "roughness",
+     "metallic"
+    ],
+    "required": false
+   },
+   {
+    "name": "max_angle_deg",
+    "default": 60.0,
+    "required": false
+   },
+   {
+    "name": "include_unobserved_only",
+    "default": false,
     "required": false
    }
   ],
@@ -2572,6 +2591,21 @@
    {
     "name": "region_id",
     "default": null,
+    "required": false
+   },
+   {
+    "name": "use_prior",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "iterations",
+    "default": 2,
+    "required": false
+   },
+   {
+    "name": "smooth",
+    "default": true,
     "required": false
    }
   ],
@@ -2928,6 +2962,16 @@
      0
     ],
     "required": false
+   },
+   {
+    "name": "positions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "attribute_offsets",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": true
@@ -2984,6 +3028,21 @@
    {
     "name": "object_id",
     "default": null,
+    "required": false
+   },
+   {
+    "name": "max_scale_ratio",
+    "default": 600.0,
+    "required": false
+   },
+   {
+    "name": "min_opacity",
+    "default": 0.005,
+    "required": false
+   },
+   {
+    "name": "clamp_scales",
+    "default": true,
     "required": false
    }
   ],
@@ -3077,7 +3136,7 @@
   "params": [
    {
     "name": "scale_factor",
-    "default": 1,
+    "default": 1.0,
     "required": false
    },
    {
@@ -3172,7 +3231,7 @@
   "layer": "geometry",
   "group": "2dgs",
   "dispatch": "sdk",
-  "description": "Surface occupancy check.",
+  "description": "Bounding-box voxel occupancy (volume statistic, not surface closure).",
   "params": [
    {
     "name": "object_id",
@@ -3182,6 +3241,108 @@
    {
     "name": "region_id",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "fill_surface_holes",
+  "id": "GE-21",
+  "layer": "geometry",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Complete under-covered surface by appending tangent-plane copies of the source splats; real openings are reported, not filled.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cameras",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 768,
+    "required": false
+   },
+   {
+    "name": "max_hole_radius",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "exclusion_regions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_added_ratio",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "verify",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "measure_surface_coverage",
+  "id": "GE-20",
+  "layer": "geometry",
+  "group": "evaluate",
+  "dispatch": "sdk",
+  "description": "Rendered surface coverage: solid / empty fraction of the silhouette over orbit views.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cameras",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 1024,
+    "required": false
+   },
+   {
+    "name": "alpha_threshold",
+    "default": 0.999,
+    "required": false
+   },
+   {
+    "name": "spread",
+    "default": 0,
     "required": false
    }
   ],
@@ -3231,6 +3392,11 @@
     "default": [
      "rgb"
     ],
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
     "required": false
    }
   ],
@@ -3325,6 +3491,23 @@
     "name": "object_id",
     "default": null,
     "required": false
+   },
+   {
+    "name": "channels",
+    "default": [
+     "rgb"
+    ],
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "restore",
+    "default": true,
+    "required": false
    }
   ],
   "mutates": false
@@ -3388,6 +3571,11 @@
    {
     "name": "physical",
     "default": false,
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
     "required": false
    }
   ],
@@ -4485,6 +4673,32 @@
    {
     "name": "object_id",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "import_region_annotations",
+  "id": "IO-05b",
+  "layer": "interop",
+  "group": "import",
+  "dispatch": "sdk",
+  "description": "Read back region annotations written by export_region_annotations.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "rename_existing",
+    "default": false,
     "required": false
    }
   ],
@@ -5735,7 +5949,7 @@
    },
    {
     "name": "threshold",
-    "default": 0.000001,
+    "default": 1e-06,
     "required": false
    },
    {

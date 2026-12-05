@@ -48,6 +48,15 @@ class MaterialEngine:
             return g, np.nonzero(rs.mask(region_id))[0]
         return g, self.session.selection.indices(g.name, indices)
 
+    def _pending_token(self, action: str) -> Optional[str]:
+        """The approval ``execute_action`` handed down for this exact call."""
+        pending = getattr(self.session, "pending_approval", None)
+        if pending and getattr(self.session, "pending_approval_action", None) == action:
+            self.session.pending_approval = None
+            self.session.pending_approval_action = None
+            return pending
+        return None
+
     def _edit(self, action: str, target: str, details: Dict[str, Any], fn) -> Dict[str, Any]:
         """Run ``fn`` inside the action log (snapshot -> mutate -> commit)."""
         # only the value actually written goes to the range check: editors pass
@@ -63,7 +72,8 @@ class MaterialEngine:
                     guard[key] = float(value)
                 except (TypeError, ValueError):
                     guard[key] = value
-        self.session.safety.guard(action, guard, inherited=bool(self.session.safety.running_approved))
+        self.session.safety.guard(action, guard, token=self._pending_token(action),
+                                  inherited=bool(self.session.safety.running_approved))
         before = self.session.actions.snapshot()
         try:
             out = fn()
@@ -635,54 +645,133 @@ class MaterialEngine:
             "method": "physical heuristic" if heuristic else "model",
         }
 
+    # --------------------------------------------------------- ME-28 .. ME-30
+    # Shared observations: the splat colour de-lit by the rig, the specular
+    # share under the rig, and how many views saw each point.  ``reconstruct_
+    # material`` renders once and runs the three readers on the same data.
+    def _observations(self, g, views=None, num_views: Optional[int] = None,
+                      resolution: Optional[int] = None) -> Dict[str, Any]:
+        """Multi-view material observations, cached for the current state version.
+
+        Rendering while a destructive edit is open hands the edit's approval to
+        the renderer's nested edits, so ``estimate_*`` never render: the
+        observations are prepared beforehand (here, or by the SDK wrapper of
+        ``reconstruct_material``) and only read inside the edit.
+        """
+        from gsblender.material.observations import material_observations
+
+        n_views = int(num_views or g.metadata.get("observation_views", 12))
+        res = int(resolution or g.metadata.get("observation_resolution", 384))
+        key = ("material_observations", g.name, int(g.count), int(self.session.version), n_views, res)
+        cache = getattr(self.session, "_material_obs", None)
+        if cache is None:
+            cache = {}
+            self.session._material_obs = cache
+        if key not in cache:
+            cache.clear()
+            cache[key] = material_observations(self.session, g.name, views=views, num_views=n_views,
+                                               resolution=res)
+        return cache[key]
+
+    def _estimate(self, g, idx, field, values, ok, source, method):
+        return {"indices": idx, "values": values, "ok": ok, "source": source, "method": method}
+
     def estimate_albedo(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
                         views: Optional[int] = None, remove_specular: bool = True) -> Dict[str, Any]:
-        """ME-28: albedo estimation - remove the view-dependent SH (specular) component."""
+        """ME-28: albedo = the splat colour with the rig's lighting divided out.
+
+        The lighting is measured by the renderer: the asset's own diffuse
+        radiance at the point over what a white Lambertian returns under the
+        same rig (``gsblender.material.observations``), so the colour no longer carries
+        the baked-in lighting.  ``remove_specular`` also takes the measured
+        specular share out.  Points no view saw keep their previous albedo and
+        are counted in ``unobserved``.  The multi-view pass renders, so it is
+        prepared before the edit opens.
+        """
         g, idx = self._resolve(object_id, region_id, None)
+        obs = self._observations(g, num_views=views)
+
         def fn():
             a = np.array(g.albedo, dtype=np.float64)
-            # view-independent base = SH DC; view-dependent residual is specular
-            dc_rgb = np.clip(0.28209479177387814 * g.sh_dc + 0.5, 0, 1)
-            vd = np.zeros_like(a)
-            if g.sh_rest.size and remove_specular:
-                vd = np.abs(g.sh_rest).reshape(g.count, 3, -1).mean(axis=2)
-                vd = vd / (vd.max(axis=1, keepdims=True) + 1e-6)
-            a[idx] = np.clip(dc_rgb[idx] - 0.15 * vd[idx], 0, 1)
+            seen = obs["seen"][idx]
+            est = obs["albedo"][idx].astype(np.float64)
+            if remove_specular:
+                # the measured specular share of the radiance is not albedo;
+                # the remaining share of the lighting is the reflectance
+                est = np.clip(est * (1.0 - np.clip(obs["gloss"][idx], 0, 1))[:, None], 0.0, 1.0)
+            a[idx[seen]] = est[seen]
             g.albedo = a
-            g.metadata["albedo_source"] = "estimated_multiview"
-            g.metadata.setdefault("material_confidence", np.ones(g.count, dtype=np.float32))
-            g.metadata["material_confidence"] = np.clip(np.asarray(g.metadata["material_confidence"]) - 0.0, 0, 1)
-            return {"updated": int(len(idx)), "method": "sh_dc minus view-dependent residual"}
+            g.metadata["albedo_source"] = "delit_multiview"
+            conf = np.array(g.metadata.get("material_confidence", np.ones(g.count, dtype=np.float32)), dtype=np.float32)
+            conf[idx[seen]] = np.clip(0.5 + 0.5 * np.clip(obs["cosine"][idx[seen]], 0, 1), 0, 1)
+            conf[idx[~seen]] = np.minimum(conf[idx[~seen]], 0.3)
+            g.metadata["material_confidence"] = conf
+            return {"updated": int(seen.sum()), "unobserved": int((~seen).sum()),
+                    "mean": float(est[seen].mean()) if seen.any() else None,
+                    "views": int(obs["views"]), "method": "delit_multiview"}
 
         return self._edit("estimate_albedo", self._region_target(g.name, region_id), {"indices": idx}, fn)
 
     def estimate_roughness(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
                            k: int = 8) -> Dict[str, Any]:
-        """ME-29: roughness from local albedo residual (texture) + specular variance of SH."""
+        """ME-29: roughness from the measured specular share and strength.
+
+        ``gloss`` is specular / (diffuse + specular) of the point under the rig,
+        measured per view and averaged: a mirror returns most of its radiance as
+        specular (roughness low), cloth almost none (roughness high).  A share
+        alone cannot tell a blurry lobe from a bright one, so the measured
+        specular strength scales it.  Points without a measurement keep their
+        value.
+        """
         g, idx = self._resolve(object_id, region_id, None)
+        obs = self._observations(g)
+
         def fn():
-            info = _roughness_estimate(g, idx, k=k)
-            r = np.array(g.roughness)
-            r[idx] = info["roughness"]
+            r = np.array(g.roughness, dtype=np.float64)
+            seen = obs["seen"][idx]
+            share = np.clip(obs["gloss"][idx][seen], 0.0, 1.0)
+            strength = np.clip(obs["specular_strength"][idx][seen], 0.0, 1.0) if "specular_strength" in obs else 1.0
+            # share 0 -> rough surface (0.85), a bright 75 % share -> polished (0.06)
+            est = np.clip(0.85 - 1.05 * share * np.maximum(strength, 0.25), 0.05, 0.95)
+            r[idx[seen]] = est
             g.roughness = r
-            g.metadata["roughness_source"] = "estimated"
-            return {"updated": int(len(idx)), "mean": float(info["roughness"].mean()), "method": info["method"]}
+            g.metadata["roughness_source"] = "measured_specular_share"
+            return {"updated": int(seen.sum()), "unobserved": int((~seen).sum()),
+                    "mean": float(est.mean()) if seen.any() else None,
+                    "mean_gloss": float(share.mean()) if share.size else None,
+                    "method": "measured_specular_share"}
 
         return self._edit("estimate_roughness", self._region_target(g.name, region_id), {"indices": idx}, fn)
 
     def estimate_metallic(self, region_id: Optional[str] = None, object_id: Optional[str] = None) -> Dict[str, Any]:
-        """ME-30: metallic from spectral flatness and brightness."""
+        """ME-30: metallic from specular strength on a low-chroma base.
+
+        A dielectric has a weak, white specular lobe (F0 = 0.04); a metal has a
+        strong one, tinted by its albedo, even when its chroma is low — which is
+        why "low chroma ⇒ metal" called steel non-metal and white cloth metal.
+        The measured ``gloss`` share times a low-chroma weight decides; a
+        coloured, high-chroma surface (cloth, paint) stays dielectric.
+        """
         g, idx = self._resolve(object_id, region_id, None)
+        obs = self._observations(g)
+
         def fn():
-            a = g.albedo[idx]
-            mx = a.max(1)
-            chroma = (mx - a.min(1)) / np.maximum(mx, 1e-6)
-            est = np.clip((0.35 - chroma) / 0.25, 0, 1) * np.clip((mx - 0.35) / 0.3, 0, 1)
+            a = np.array(g.albedo, dtype=np.float64)
+            seen = obs["seen"][idx]
+            mx = a[idx].max(1)
+            chroma = (mx - a[idx].min(1)) / np.maximum(mx, 1e-6)
+            colourless = np.clip((0.35 - chroma) / 0.20, 0.0, 1.0)
+            share = np.clip(obs["gloss"][idx], 0.0, 1.0)
+            strength = np.clip((share - 0.25) / 0.45, 0.0, 1.0)
+            est = np.where(seen, strength * colourless, np.zeros(len(idx)))
             m = np.array(g.metallic)
-            m[idx] = est.astype(np.float32)
+            m[idx[seen]] = est[seen]
             g.metallic = m
-            g.metadata["metallic_source"] = "estimated"
-            return {"updated": int(len(idx)), "mean": float(est.mean()), "high_ratio": float((est > 0.6).mean())}
+            g.metadata["metallic_source"] = "specular_strength_low_chroma"
+            return {"updated": int(seen.sum()), "unobserved": int((~seen).sum()),
+                    "mean": float(est[seen].mean()) if seen.any() else None,
+                    "high_ratio": float((est[seen] > 0.6).mean()) if seen.any() else None,
+                    "method": "specular_strength_low_chroma"}
 
         return self._edit("estimate_metallic", self._region_target(g.name, region_id), {"indices": idx}, fn)
 
@@ -692,8 +781,14 @@ class MaterialEngine:
         g = self.session.get(object_id)
         g, idx = self._resolve(g.name, region_id, None)
         prior = g.metadata.get("material_prior", {}).get(region_id or "*")
+        # one multi-view observation pass, three readers: the estimates are
+        # correlated by construction and must come from the same rig.  The
+        # pass renders, so it runs before the edit opens (the renderer's nested
+        # edits are not what this call declares).
+        n_views = int(g.metadata.get("observation_views", 12))
+
         def fn():
-            self.estimate_albedo(region_id, g.name)
+            self.estimate_albedo(region_id, g.name, views=n_views)
             self.estimate_roughness(region_id, g.name)
             self.estimate_metallic(region_id, g.name)
             if use_prior and prior:

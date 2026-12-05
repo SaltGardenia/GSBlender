@@ -312,8 +312,20 @@ class GSBlender:
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
     def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
     def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
-    def reconstruct_material(self, object_id=None, region_id=None): return self.session.materials.reconstruct_material(object_id, region_id)
-    def reconstruct_region_material(self, region_id, object_id=None): return self.session.materials.reconstruct_region_material(region_id, object_id)
+    def reconstruct_material(self, object_id=None, region_id=None, use_prior=True, iterations=2, smooth=True):
+        """ME-31 with its multi-view observation pass prepared up front.
+
+        The pass renders, and a render is not an approval-bearing edit, so it
+        runs before ``execute_action`` opens the edit and spends its token.
+        Without an approval this returns the approval recipe instead of raising
+        while reporting success.
+        """
+        g = self.session.get(object_id)
+        self.session.materials._observations(g)
+        return self.session.materials.reconstruct_material(object_id, region_id, use_prior, iterations, smooth)
+
+    def reconstruct_region_material(self, region_id, object_id=None):
+        return self.session.materials.reconstruct_region_material(region_id, object_id)
     def fuse_multiview_material(self, object_id=None, region_id=None, num_views=12):
         return self.session.materials.fuse_multiview_material(object_id, region_id, num_views)
     def estimate_material_confidence(self, object_id=None, region_id=None, num_views=12):
@@ -357,6 +369,16 @@ class GSBlender:
     def repair_surface_orientation(self, object_id=None, region_id=None):
         return self.session.geometry.repair_surface_orientation(object_id, region_id)
     def check_surface_coverage(self, object_id=None, region_id=None): return self.session.geometry.check_surface_coverage(object_id, region_id)
+    def fill_surface_holes(self, object_id=None, cameras=None, num_views=24, elevations=None,
+                           resolution=768, max_hole_radius=None, exclusion_regions=None,
+                           max_added_ratio=0.5, verify=True):
+        return self.session.geometry.fill_surface_holes(object_id, cameras, num_views, elevations,
+                                                        resolution, max_hole_radius, exclusion_regions,
+                                                        max_added_ratio, verify)
+    def measure_surface_coverage(self, object_id=None, cameras=None, num_views=24, elevations=None,
+                                 resolution=1024, alpha_threshold=0.999, spread=0):
+        return self.session.geometry.measure_surface_coverage(object_id, cameras, num_views, elevations,
+                                                             resolution, alpha_threshold, spread)
     def validate_material_geometry(self, region_id, object_id=None):
         return self.session.geometry.validate_material_geometry(region_id, object_id)
 
@@ -503,6 +525,9 @@ class GSBlender:
         args = dict(args or {})
         safety = self.session.safety
         handed = safety.begin_call(action, approval)
+        # ``begin_call`` validates and returns the token; keep the raw one for
+        # the guard that actually spends it
+        handed = handed or approval
         self.session.pending_approval = handed
         self.session.pending_approval_action = action if handed else None
         n_actions = len(self.session.actions.records)
@@ -932,7 +957,13 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "estimate_surface_normal": _spec("GE-15", "geometry", "2dgs", "sdk", "Re-estimate normals by local PCA.", mutates=True),
     "detect_surface_inconsistency": _spec("GE-16", "geometry", "2dgs", "sdk", "Detect inconsistent normals."),
     "repair_surface_orientation": _spec("GE-17", "geometry", "2dgs", "sdk", "Flip wrong-facing normals.", mutates=True),
-    "check_surface_coverage": _spec("GE-18", "geometry", "2dgs", "sdk", "Surface occupancy check."),
+    "check_surface_coverage": _spec("GE-18", "geometry", "2dgs", "sdk",
+                                    "Bounding-box voxel occupancy (volume statistic, not surface closure)."),
+    "fill_surface_holes": _spec("GE-21", "geometry", "edit", "sdk",
+                                "Complete under-covered surface by appending tangent-plane copies of the "
+                                "source splats; real openings are reported, not filled.", mutates=True),
+    "measure_surface_coverage": _spec("GE-20", "geometry", "evaluate", "sdk",
+                                      "Rendered surface coverage: solid / empty fraction of the silhouette over orbit views."),
     "validate_material_geometry": _spec("GE-19", "geometry", "validate", "sdk", "Pre-flight checks for a region edit."),
     # Rendering
     "render_current_scene": _spec("PR-01", "rendering", "render", "sdk", "Physically shaded render of the current view."),
