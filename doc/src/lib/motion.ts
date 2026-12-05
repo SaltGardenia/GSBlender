@@ -36,3 +36,42 @@ export function useMedia(query: string): boolean {
 }
 
 export const useReducedMotionQuery = () => useMedia('(prefers-reduced-motion: reduce)')
+
+/**
+ * Where a thrown gesture would come to rest, so the target is chosen from the
+ * projection rather than from the release point. Exponential decay, not the
+ * textbook v²/2a — this is the curve scroll deceleration actually uses.
+ */
+export function project(velocity: number, deceleration = 0.998): number {
+  return (velocity / 1000) * (deceleration / (1 - deceleration))
+}
+
+/**
+ * Keep a short pointer history so a gesture has the right velocity at the
+ * moment it is let go. Six samples is enough: older points only dilute it.
+ */
+export interface VelocityTracker {
+  onMove: (e: PointerEvent | React.PointerEvent) => void
+  velocity: () => number
+  reset: () => void
+}
+
+export function velocityTracker(axis: 'x' | 'y' = 'x'): VelocityTracker {
+  let samples: { p: number; t: number }[] = []
+  return {
+    onMove: (e) => {
+      samples.push({ p: axis === 'x' ? e.clientX : e.clientY, t: performance.now() })
+      if (samples.length > 6) samples.shift()
+    },
+    velocity: () => {
+      if (samples.length < 2) return 0
+      const first = samples[0]
+      const last = samples[samples.length - 1]
+      const dt = last.t - first.t
+      return dt > 0 ? ((last.p - first.p) / dt) * 1000 : 0
+    },
+    reset: () => {
+      samples = []
+    },
+  }
+}

@@ -167,16 +167,20 @@ export function Figure({ src, alt, caption }: { src: string; alt: string; captio
 
 /* ------------------------------------------------------------------- tools -- */
 
-/** One tool card: always open, deep-linkable through `#tool_name`. */
-export function ToolRow({ tool }: { tool: ToolDoc }) {
+/** One tool card, folded to its header until opened, deep-linkable through `#tool_name`. */
+export function ToolRow({ tool, defaultOpen = false }: { tool: ToolDoc; defaultOpen?: boolean }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(defaultOpen)
 
   useEffect(() => {
     const check = () => {
       if (location.hash === `#${tool.name}`) {
+        // a deep link must reveal what it names, then flash it
+        setOpen(true)
         const el = document.getElementById(tool.name)
-        el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        el?.classList.add('flash')
+        if (!el) return
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        el.classList.add('flash')
         window.setTimeout(() => el?.classList.remove('flash'), 1500)
       }
     }
@@ -191,12 +195,20 @@ export function ToolRow({ tool }: { tool: ToolDoc }) {
   }, [tool.name])
 
   return (
-    <div className="tool" id={tool.name} data-hue={layerMeta(tool.layer).hue}>
-      <div className="tool__head" role="presentation">
+    <div className="tool" id={tool.name} data-hue={layerMeta(tool.layer).hue} data-open={open}>
+      <button
+        className="tool__head"
+        aria-expanded={open}
+        aria-controls={`${tool.name}-panel`}
+        onClick={() => setOpen((v) => !v)}
+      >
         <span className="tool__id">{tool.id}</span>
         <span className="tool__name">{tool.name}</span>
-      </div>
-      <div className="tool__fold" id={`${tool.name}-panel`}>
+        <svg className="tool__chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden>
+          <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      </button>
+      <div className="tool__fold" id={`${tool.name}-panel`} hidden={!open}>
         <div className="tool__body">
           <p className="tool__desc">{t(tool.description)}</p>
           <pre className="tool__sig">{callSignature(tool)}</pre>

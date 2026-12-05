@@ -1,4 +1,6 @@
 import { Code } from '../components/Code'
+import { Lightbox, useLightbox } from '../components/Lightbox'
+import { motion } from 'motion/react'
 import { p2 } from '../lib/assets'
 import { LAYERS, layerCounts, totalTools } from '../lib/catalog'
 import { to } from '../lib/router'
@@ -55,6 +57,7 @@ const GALLERY = [
 
 export function Overview() {
   const { t } = useI18n()
+  const { image, open: openFigure, close: closeFigure } = useLightbox()
 
   return (
     <>
@@ -103,16 +106,36 @@ export function Overview() {
         )}
       </p>
       <div className="gallery">
-        {GALLERY.map((item) => (
-          <figure key={item.src} className="gallery__item">
-            <img src={item.src} className="gallery__img" alt={t(item.title)} loading="lazy" />
-            <figcaption>
-              <b>{t(item.title)}</b>
-              <span>{t(item.body)}</span>
-            </figcaption>
-          </figure>
-        ))}
+        {GALLERY.map((item) => {
+          const title = t(item.title)
+          const body = t(item.body)
+          return (
+            <motion.figure
+              key={item.src}
+              className="gallery__item"
+              layoutId={`figure:${item.src}`}
+              // keyboard: a figure is a button that opens it, not a decorative image
+              role="button"
+              tabIndex={0}
+              aria-label={title}
+              onClick={() => openFigure({ src: item.src, title, body })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  openFigure({ src: item.src, title, body })
+                }
+              }}
+            >
+              <img src={item.src} className="gallery__img" alt={title} loading="lazy" />
+              <figcaption>
+                <b>{title}</b>
+                <span>{body}</span>
+              </figcaption>
+            </motion.figure>
+          )
+        })}
       </div>
+      <Lightbox image={image} onClose={closeFigure} />
 
       <h2 id="idea" data-heading="2">
         {t('The split this library makes')}
