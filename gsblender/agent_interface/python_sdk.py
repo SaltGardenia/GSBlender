@@ -14,6 +14,9 @@ Example::
     sdk.create_region("handle", polygon=[[...]])
     sdk.set_material(target="region", region_id="handle", metallic=0.9, roughness=0.25)
     sdk.evaluate_region_quality("handle")
+
+Conventions -- fixed once, shared by every tool, the MCP server, the HTTP API and
+the Blender side.  ``sdk.conventions()`` returns the same text as a dict.
 """
 
 from __future__ import annotations
@@ -24,6 +27,43 @@ from typing import Any, Dict, List, Optional
 
 from gsblender.core.results import GSBlenderError, ToolResult
 from gsblender.core.session import Session, SessionConfig
+
+#: The platform conventions.  Agent runs on the kettle, mallard and hole-fill
+#: experiments each spent time re-deriving these from the code (and got the
+#: camera basis and the raster orientation wrong once), so they are stated here
+#: rather than only in each docstring.
+CONVENTIONS: Dict[str, str] = {
+    "units": "metres, radians unless a parameter name ends in _deg",
+    "world_frame": "right-handed, Z up; asset axes are whatever the reconstruction used "
+                   "(check render_normal / the projected point map before assuming)",
+    "camera_basis": "Blender camera: +X right, +Y up, -Z forward. Camera.viewmatrix is "
+                    "world-to-camera; core.mathutils.look_at(eye, target) builds the same "
+                    "matrix from a camera-to-world pose",
+    "projection": "gaussian_raster uses Camera.projection (P[0,0] = near/right, i.e. "
+                  "1/tan(fov/2)); Camera.intrinsics is the pixel intrinsics of the same camera",
+    "image_rows": "row 0 is the top of the image in every buffer and every file (PNG/EXR); "
+                  "rasterize() flips the clip-space buffer once for the caller",
+    "colour": "linear RGB in arrays and EXR; PNG artefacts are sRGB-encoded",
+    "sh": "sh_dc decodes as rgb = clip(0.2820948 * sh_dc + 0.5); sh_rest is channel-major "
+          "(R block, G block, B block)",
+    "quaternions": "wxyz, as stored in the PLY rot_0..3 columns; written normalised, read as-is",
+    "scale": "GaussianObject.scale is the linear per-axis scale in metres (the PLY stores "
+             "log-scale)",
+    "exr": "read_exr only reads uncompressed EXR; files written by Blender's default ZIP "
+           "codec need Blender (or an EXR reader) to decode",
+    "camera_id": "every tool that takes camera_id accepts a name, an id or the Camera object "
+                 "from get_camera()",
+    "lighting": "pipeline.render / render_current_scene / render_novel_lighting shade with the "
+                "environment and direct lights; session.perception.render (and render_rgb) "
+                "return the view-shaded SH colour and ignore the lighting state",
+    "materials": "albedo / roughness / metallic are physical PBR values; estimate_* are "
+                 "heuristics seeded from the view-independent SH colour -- check their output "
+                 "before relying on it for other asset types",
+    "frames": "camera pose is (position, target, up); set_camera_pose(position=, target=) for "
+              "predictable views",
+    "coverage": "alpha > 0.02 is the splat footprint, so the pixel size matters: a splat "
+                "smaller than a pixel reads as an alpha gap no matter how many there are",
+}
 
 
 class GSBlender:
@@ -55,6 +95,11 @@ class GSBlender:
 
     def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
         return tool_specs(group, layer)
+
+    @staticmethod
+    def conventions() -> Dict[str, str]:
+        """Coordinate, colour, image and lighting conventions shared by every tool."""
+        return dict(CONVENTIONS)
 
     def close(self) -> None:
         """Drop cached/derived arrays and close the session directory."""
@@ -1015,7 +1060,12 @@ def tool_names(group: Optional[str] = None, layer: Optional[str] = None) -> List
 
 
 def tool_specs(group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Task-oriented tool catalogue with plan ids and signatures."""
+    """Task-oriented tool catalogue with plan ids and signatures.
+
+    The conventions every tool shares (camera basis, image orientation, colour
+    space, lighting paths) are *not* repeated per tool: read
+    :data:`CONVENTIONS` / ``GSBlender.conventions()`` once.
+    """
     out = []
     for name, spec in TOOL_SPECS.items():
         fn = getattr(GSBlender, name, None)
