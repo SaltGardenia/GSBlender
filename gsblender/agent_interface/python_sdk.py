@@ -207,7 +207,8 @@ class GSBlender:
     def select_all_gaussians(self, object_id=None): return self.session.selection.select_all_gaussians(object_id)
     def select_gaussian_by_id(self, ids, object_id=None, add=False): return self.session.selection.select_gaussian_by_id(ids, object_id, add)
     def select_gaussians_by_bounds(self, min_corner=None, max_corner=None, center=None, radius=None, object_id=None, add=False):
-        return self.session.selection.select_gaussians_by_bounds(min_corner, max_corner, object_id, add, center, radius)
+        return self.session.selection.select_gaussians_by_bounds(min_corner=min_corner, max_corner=max_corner,
+                                                                 object_id=object_id, add=add, center=center, radius=radius)
     def select_gaussians_by_position(self, axis="z", low=None, high=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_position(axis, low, high, object_id, add)
     def select_gaussians_by_normal(self, direction=(0, 0, 1), max_angle_deg=30.0, object_id=None, add=False):
