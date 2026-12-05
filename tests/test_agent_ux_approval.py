@@ -106,3 +106,19 @@ def test_normalize_judges_the_rows_its_arguments_name(tmp_path):
         sdk.normalize_material(object_id="asset")
     assert excinfo.value.code == "scope_violation"
     assert sdk.preview_action("normalize_material", {"object_id": "asset"})["affected"] == N
+
+
+def test_a_grant_names_its_object(tmp_path):
+    """An approval for one object is not an approval to edit another one, and
+    the object it names still runs on it."""
+    other = GaussianObject("other", position=np.zeros((N, 3), np.float32),
+                           rotation=np.tile([1, 0, 0, 0], (N, 1)).astype(np.float32),
+                           scale=np.full((N, 3), 0.01, np.float32), opacity=np.full(N, 0.9, np.float32),
+                           sh_dc=np.zeros((N, 3), np.float32), sh_rest=np.zeros((N, 45), np.float32))
+    sdk, _ = _sdk(tmp_path)
+    sdk.session.objects[other.name] = other
+    _approve(sdk)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.repair_gaussians(object_id="other")
+    assert excinfo.value.code == "approval_required"
+    sdk.repair_gaussians(object_id="asset")

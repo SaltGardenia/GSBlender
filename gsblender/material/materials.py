@@ -80,7 +80,7 @@ class MaterialEngine:
         if token is None and not self.session.safety.running_approved:
             # no outer call handed one down: this tool stands on its own
             # approval, which its call ring guarded before reaching here
-            token = self.session.safety.claim_approval(action)
+            token = self.session.safety.claim_approval(action, target)
         self.session.safety.guard(action, guard, token=token,
                                   inherited=bool(self.session.safety.running_approved),
                                   target=target)

@@ -367,32 +367,48 @@ class SafetyEngine:
         rec["used"] = True
         return True
 
-    def claim_approval(self, action: str) -> Optional[str]:
-        """The oldest unspent token granted for ``action``, spent by this call.
+    def claim_approval(self, action: str, target: Optional[str] = None) -> Optional[str]:
+        """The oldest unspent token granted for ``action`` (on ``target``).
 
         ``request_action_approval(approve=True)`` hands an agent a token; a
         wrapper that does not take a ``token`` argument itself (a one-call tool
         like ``reconstruct_region_material``) still stands on it -- otherwise
         the token the agent was told to obtain would be unusable.
         """
-        tok = self.has_unspent_approval(action)
+        tok = self.standing_approval(action, target)
         if tok:
             self._approvals[tok]["used"] = True
         return tok
 
     def has_unspent_approval(self, action: str) -> Optional[str]:
-        """The oldest token still granted for ``action``, left unspent.
+        """The oldest token still granted for ``action``, left unspent."""
+        for tok in list(self._approval_order):
+            rec = self._approvals.get(tok)
+            if rec is None:
+                self._approval_order.remove(tok)
+            elif not rec["used"] and rec["action"] == action:
+                return tok
+        return None
 
-        Nested edits (a reconstruction's estimators, a smoothing pass) keep
-        finding their outer call's token here -- it was spent when that call
-        started, and the edit they run in is the one it approved.
+    def standing_approval(self, action: str, target: Optional[str] = None) -> Optional[str]:
+        """The approval a direct call on ``target`` stands on, if one was granted.
+
+        A grant names the object it was made for: ``repair_gaussians`` approved
+        for ``kettle`` is not an approval to repair ``teapot``, even though the
+        call looks the same.  A grant with no ``object_id`` (an action in the
+        approval catalogue, whose target is the active selection) stands for
+        any object.
         """
         for tok in list(self._approval_order):
             rec = self._approvals.get(tok)
             if rec is None or rec["used"]:
                 if rec is not None:
                     self._approval_order.remove(tok)
-            elif rec["action"] == action:
+                continue
+            if rec["action"] != action:
+                continue
+            granted = (rec.get("args") or {}).get("object_id")
+            if granted is None or granted == target:
                 return tok
         return None
 
@@ -539,7 +555,7 @@ class SafetyEngine:
         earlier and already stands on it is not refused -- the edit's own
         guard then keeps it from spending beyond that call.
         """
-        if self.has_unspent_approval(action):
+        if self.standing_approval(action, target):
             return
         problems = self.check_parameters(args)
         if problems:

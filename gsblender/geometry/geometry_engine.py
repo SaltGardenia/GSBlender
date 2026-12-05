@@ -82,10 +82,10 @@ class GeometryEngine:
         token = self._pending_token(action)
         # no outer call handed one down: if this tool itself was granted one it
         # stands on it; only a token that exists is spent
+        name = object_id or self.session.active_object
         claimed = token is None and not self.session.safety.running_approved
         if claimed:
-            token = self.session.safety.claim_approval(action)
-        name = object_id or self.session.active_object
+            token = self.session.safety.claim_approval(action, name)
         guard_args = {"indices": np.asarray(idx)}
         if name is not None:
             # the guard must look at the object the edit was resolved on, not
