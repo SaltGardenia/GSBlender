@@ -30,6 +30,13 @@ class GeometryEngine:
 
     # ------------------------------------------------------------ plumbing
     def _resolve(self, object_id, region_id, indices):
+        if object_id is None and region_id is not None:
+            # a region name alone names its object: resolve it rather than
+            # falling back to whatever object happens to be active
+            for oname, rset in self.session.regions.items():
+                if rset.exists(region_id):
+                    object_id = oname
+                    break
         g = self.session.get(object_id)
         if region_id is not None:
             rs = self.session.regions.get(g.name)
@@ -46,14 +53,19 @@ class GeometryEngine:
             return pending
         return None
 
-    def _edit(self, action: str, target: str, idx: np.ndarray, fn) -> Dict[str, Any]:
+    def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None) -> Dict[str, Any]:
         # the safety layer can refuse the edit before anything is touched; a
         # destructive call may arrive with an approval token (``approval=``)
         # a destructive edit may arrive under an approval handed down by
         # ``execute_action``; nested edits inherit it (``running_approved``),
         # which is only true while *another* edit is on the stack
         token = self._pending_token(action)
-        self.session.safety.guard(action, {"indices": np.asarray(idx)}, token)
+        guard_args = {"indices": np.asarray(idx)}
+        if object_id is not None:
+            # the guard must look at the object the edit was resolved on, not
+            # at whatever happens to be active
+            guard_args["object_id"] = object_id
+        self.session.safety.guard(action, guard_args, token)
         before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:
@@ -328,7 +340,7 @@ class GeometryEngine:
             n = g.delete(bad | tiny)
             return {"objects": g.name, "issues": issues, "deleted": int(n), "remaining": int((~g.deleted).sum())}
 
-        return self._edit("repair_gaussians", g.name, np.zeros(0, np.int64), fn)
+        return self._edit("repair_gaussians", g.name, np.zeros(0, np.int64), fn, object_id=g.name)
 
     # ------------------------------------------------------- GE-11 .. GE-18
     def _ensure_disk(self, g: GaussianObject) -> np.ndarray:
@@ -442,7 +454,7 @@ class GeometryEngine:
         return self._edit("estimate_surface_normal", region_id or g.name, idx, fn)
 
     def detect_surface_inconsistency(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
-                                     k: int = 8, angle_threshold: float = 75.0) -> Dict[str, Any]:
+                                     k: int = 8, angle_threshold: Optional[float] = None) -> Dict[str, Any]:
         """GE-16: find gaussians whose normal disagrees with their neighbours."""
         g, idx = self._resolve(object_id, region_id, None)
         if len(idx) < 3:
@@ -456,7 +468,19 @@ class GeometryEngine:
         dots = np.einsum("nkd,nkd->nk", padded, np.broadcast_to(nrm[:, None, :], padded.shape))
         dots = np.where(nb >= 0, dots, 1.0)
         mean_dot = dots.mean(axis=1)
-        bad = mean_dot < np.cos(np.deg2rad(angle_threshold))
+        # count disagreement per edge, not per vertex: a per-vertex mean lets
+        # a noisy neighbour cancel a clear majority (curvature and oblique
+        # surfaces give normals spread over a cone, whose average shrinks and
+        # drifts in sign).  A vertex disagrees when most of its neighbours
+        # point the other way, optionally requiring a larger angle from every
+        # disagreeing neighbour.  ``repair_surface_orientation`` uses the same
+        # rule, so a repair pass clears what this check reports.
+        against = dots < 0
+        if angle_threshold is not None:
+            against &= dots < np.cos(np.deg2rad(angle_threshold))
+        bad = against.sum(axis=1) * 2 > (nb >= 0).sum(axis=1)
+        # ``flipped`` keeps its old meaning: neighbours whose mean normal
+        # points the other way
         return {
             "object": g.name,
             "region": region_id,
@@ -476,23 +500,35 @@ class GeometryEngine:
 
         def fn():
             pts = g.position[idx]
-            nb, _ = knn(pts, pts, min(k, len(pts) - 1))
             nrm = g.ensure_normal().copy()
+            # Flip every point that disagrees with the majority of its
+            # neighbours in one sweep, and repeat until a sweep flips nothing:
+            # the interior of a patch only turns after its rim, so one pass
+            # leaves it half-repaired.  The neighbourhood is built once --
+            # positions do not move -- and ``-1`` marks an unresolved slot.
+            nb, _ = knn(pts, pts, min(k, len(pts) - 1))
+            valid = nb >= 0
+            padded = np.maximum(nb, 0)
+            vcount = np.maximum(valid.sum(axis=1), 1)
             sub = nrm[idx].astype(np.float64)
-            fixed = 0
-            for i in range(len(idx)):
-                v = nb[i]
-                v = v[v >= 0]
-                if len(v) == 0:
-                    continue
-                if np.dot(sub[i], nrm[v].mean(0)) < 0:
-                    sub[i] = -sub[i]
-                    fixed += 1
+            total = 0
+            for _ in range(32):
+                # same majority rule as detect_surface_inconsistency
+                dots = np.einsum("nkd,nd->nk", sub[padded], sub)
+                flip = (dots < 0).sum(axis=1) * 2 > vcount
+                fixed = int(flip.sum())
+                if fixed == 0:
+                    break
+                sub[flip] = -sub[flip]
+                total += fixed
             nrm[idx] = sub.astype(np.float32)
             g.normal = nrm
-            return {"fixed": int(fixed), "checked": int(len(idx))}
+            return {"fixed": int(total), "checked": int(len(idx))}
 
-        return self._edit("repair_surface_orientation", region_id or g.name, idx, fn)
+        # the region already names its object; without one, the edit (and its
+        # undo record) must land on that object, not on whichever object
+        # happens to be active
+        return self._edit("repair_surface_orientation", g.name, idx, fn, object_id=g.name)
 
     def check_surface_coverage(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
                                cells: int = 12) -> Dict[str, Any]:

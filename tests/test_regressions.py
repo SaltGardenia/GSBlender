@@ -350,18 +350,19 @@ def test_surface_graph_default_k_does_not_replace_requested_graph(asset):
     assert sdk.session.surface.graph().k != 8
 
 
-def test_knn_cap_independent_of_cloud_size():
-    """The candidate cap packed a 16-bit hash into the query index: clouds
-    above 65536 points stopped thinning to ``cap`` candidates per query."""
+def test_knn_is_exact_on_a_large_cloud():
+    """knn used to thin each neighbourhood to 400 hashed candidates and stop
+    at the first pass with k candidates; on a 70k-point cloud that lost true
+    neighbours.  It must now return the true k nearest, whatever the size."""
     from gsblender.core import pointcloud
 
     rng = np.random.default_rng(0)
     pts = rng.normal(size=(70000, 3)) * 3.0
-    q = pts[:200]
-    grid = pointcloud.RamGrid(pts, 0.02)
-    qi, ni, di = grid.ranges(q, 1, None, cap=400)
-    per = np.bincount(qi, minlength=len(q))
-    assert per.max() <= 400 + 1
+    sel = rng.choice(len(pts), 300, replace=False)
+    idx, dist = pointcloud.knn(pts, pts[sel], 8)
+    ref, ref_d = pointcloud._knn_exact(pts, pts[sel], 8, exclude_self=False)
+    assert np.array_equal(idx, ref)
+    assert np.allclose(dist, ref_d, atol=1e-9)
 
 
 def test_coverage_validates_resolution(asset):
@@ -424,3 +425,112 @@ def test_visibility_only_counts_match_the_full_raster():
     # only border cases (a few hundred of 338k)
     assert not (full_v & ~fast_v).any()
     assert (fast_v & ~full_v).sum() < 0.01 * g.count
+
+
+# ---------------------------------------------------- surface orientation repair
+def _orientation_scene():
+    """Shell with analytic outward normals, of which a patch is flipped."""
+    rng = np.random.default_rng(7)
+    d = rng.normal(size=(4000, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    normals = d.astype(np.float32)
+    normals[:1500] *= -1  # two connected flipped caps
+    return d.astype(np.float32), normals
+
+
+def _sdk_for_normals(sdk, pos, normals):
+    g = sdk.session.get()
+    n = len(pos)
+    n_old = g.count
+    g.position = pos.copy()
+    g.normal = normals.copy()
+    for f in ("rotation", "scale", "opacity"):
+        setattr(g, f, getattr(g, f)[:min(n, n_old)])
+    g.deleted = np.zeros(n, dtype=bool)
+    g.selected = np.ones(n, dtype=bool)
+    return g
+
+
+def _smooth_cone(pos, normals, half_angle_deg=55.0):
+    """Normals tilted by a *continuous* angle around varying axes.
+
+    Each normal is rotated about an axis perpendicular to it, so the cones of
+    neighbouring points overlap: the vectors are coherent.  Averaging them
+    still produces short, sign-drifting means (the old check's blind spot).
+    """
+    rng = np.random.default_rng(3)
+    axis = rng.normal(size=(len(pos), 3))
+    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
+    perp = np.cross(normals, axis)
+    perp /= np.maximum(np.linalg.norm(perp, axis=1, keepdims=True), 1e-6)
+    a = np.deg2rad(half_angle_deg) * rng.uniform(0.0, 1.0, len(pos))[:, None]
+    out = np.cos(a) * normals + np.sin(a) * perp
+    return out.astype(np.float32)
+
+
+def dots_shape(nb):
+    return nb.shape + (3,)
+
+
+def test_detect_surface_inconsistency_ignores_smooth_cone(sdk):
+    """Normals spread over a wide cone used to average to a sign-drifted vector.
+
+    A per-vertex mean reported disagreements on a surface where most
+    neighbours actually agree; counting disagreeing *edges* must not.
+    """
+    pos, nrm = _orientation_scene()
+    cone = _smooth_cone(pos, nrm)
+    _sdk_for_normals(sdk, pos, cone)
+    r = sdk.detect_surface_inconsistency(object_id="probe")
+    from gsblender.core.pointcloud import knn
+
+    nb, _ = knn(pos, pos, 8)
+    dots = np.einsum("nkd,nkd->nk", cone[np.maximum(nb, 0)], np.broadcast_to(cone[:, None, :], dots_shape(nb)))
+    dots = np.where(nb >= 0, dots, 1.0)
+    true_majority = float(np.mean((dots < 0).sum(axis=1) * 2 > (nb >= 0).sum(axis=1)))
+    assert r["ratio"] == pytest.approx(true_majority), r
+    old_rule = float(np.mean(dots.mean(axis=1) < 0))
+    assert old_rule > 0.1  # the mean-based rule this replaced was wrong here
+
+
+def test_repair_surface_orientation_fixes_patches_and_undoes(sdk):
+    """The repair used to vote with the point's own normal, so it never settled."""
+    pos, nrm = _orientation_scene()
+    _sdk_for_normals(sdk, pos, nrm)
+    before = sdk.detect_surface_inconsistency(object_id="probe")["ratio"]
+    assert before > 0.3
+    r = sdk.repair_surface_orientation(object_id="probe")
+    assert r["fixed"] > 0
+    after = sdk.detect_surface_inconsistency(object_id="probe")["ratio"]
+    assert after < 0.01, (before, after)
+    sdk.undo_action()
+    assert sdk.detect_surface_inconsistency(object_id="probe")["ratio"] == pytest.approx(before)
+    sdk.redo_action()
+    assert sdk.detect_surface_inconsistency(object_id="probe")["ratio"] < 0.01
+
+
+def test_normals_repaired_by_region_do_not_depend_on_the_active_object(sdk):
+    """``region_id`` alone used to resolve the active object instead of the region's."""
+    pos, nrm = _orientation_scene()
+    from gsblender.core.gaussian import GaussianObject
+
+    n = len(pos)
+    g = GaussianObject(
+        "probe", position=pos, rotation=np.tile(np.array([[1.0, 0, 0, 0]], np.float32), (n, 1)),
+        scale=np.full((n, 3), 0.02, np.float32), opacity=np.full(n, 0.9, np.float32),
+        sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32),
+        albedo=np.full((n, 3), 0.6, np.float32), roughness=np.full(n, 0.6, np.float32),
+        metallic=np.zeros(n, np.float32),
+    )
+    g.normal = nrm
+    sdk.session.objects[g.name] = g
+    sdk.session.active_object = g.name
+    sdk.create_region("cap", indices=np.arange(1500), object_id=g.name)
+    sdk.session.active_object = None  # the region must name its own object
+    # alternate the orientation inside the cap so neighbours disagree; a
+    # whole cap flipped as a block is self-consistent and nothing to repair
+    nrm_alt = np.asarray(g.normal).copy()
+    nrm_alt[::2] *= -1
+    g.normal = nrm_alt.astype(np.float32)
+    r = sdk.repair_surface_orientation(region_id="cap")
+    assert r["fixed"] > 0, r
