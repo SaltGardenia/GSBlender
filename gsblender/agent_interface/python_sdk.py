@@ -207,7 +207,8 @@ class GSBlender:
     def select_all_gaussians(self, object_id=None): return self.session.selection.select_all_gaussians(object_id)
     def select_gaussian_by_id(self, ids, object_id=None, add=False): return self.session.selection.select_gaussian_by_id(ids, object_id, add)
     def select_gaussians_by_bounds(self, min_corner=None, max_corner=None, center=None, radius=None, object_id=None, add=False):
-        return self.session.selection.select_gaussians_by_bounds(min_corner, max_corner, object_id, add, center, radius)
+        return self.session.selection.select_gaussians_by_bounds(
+            min_corner, max_corner, object_id=object_id, add=add, center=center, radius=radius)
     def select_gaussians_by_position(self, axis="z", low=None, high=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_position(axis, low, high, object_id, add)
     def select_gaussians_by_normal(self, direction=(0, 0, 1), max_angle_deg=30.0, object_id=None, add=False):
@@ -216,12 +217,8 @@ class GSBlender:
         return self.session.selection.select_gaussians_by_opacity(low, high, object_id, add)
     def select_gaussians_by_scale(self, min_scale=None, max_scale=None, axis=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_scale(min_scale, max_scale, axis, object_id, add)
-    def select_visible_gaussians(self, object_id=None, camera_id=None, threshold=2.0 / 255.0,
-                                 occluded=False, add=False):
-        """GS-08: splats the frame shows (front-most owner by default); ``occluded=True``
-        keeps any splat whose ellipse reaches a visible pixel."""
-        return self.session.selection.select_visible_gaussians(
-            object_id, camera_id, threshold=threshold, occluded=occluded, add=add)
+    def select_visible_gaussians(self, object_id=None, camera_id=None, add=False):
+        return self.session.selection.select_visible_gaussians(object_id, camera_id, add=add)
     def select_by_screen_mask(self, mask, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
         return self.session.selection.select_by_screen_mask(mask, object_id, camera_id, cameras, threshold, add=add)
     def select_by_polygon(self, points, object_id=None, camera_id=None, threshold=0.5, add=False, point_mode="pixel"):
@@ -267,7 +264,9 @@ class GSBlender:
     def get_material_distribution(self, object_id=None, region_id=None): return self.session.materials.get_material_distribution(object_id, region_id)
     def get_material_histogram(self, field="roughness", bins=32, object_id=None, region_id=None):
         return self.session.materials.get_material_histogram(field, bins, object_id, region_id)
-    def get_material_uncertainty(self, object_id=None, region_id=None): return self.session.materials.get_material_uncertainty(object_id, region_id)
+    def get_material_uncertainty(self, object_id=None, region_id=None):
+        """ME-14: confidence statistics; ``available=False`` before any pass wrote one."""
+        return self.session.materials.get_material_uncertainty(object_id, region_id)
 
     def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
@@ -383,7 +382,8 @@ class GSBlender:
                                  resolution=1024, alpha_threshold=0.999, spread=0):
         return self.session.geometry.measure_surface_coverage(object_id, cameras, num_views, elevations,
                                                              resolution, alpha_threshold, spread)
-    def validate_material_geometry(self, region_id, object_id=None):
+    def validate_material_geometry(self, region_id=None, object_id=None):
+        """Geometry/material pre-flight; without ``region_id`` it is the whole object."""
         return self.session.geometry.validate_material_geometry(region_id, object_id)
 
     # ------------------------------------------------------------------ PR
@@ -449,6 +449,10 @@ class GSBlender:
     def render_brdf_components(self, camera_id=None, object_id=None):
         out = {comp: self._component_render(comp, camera_id, object_id) for comp in ("diffuse", "specular", "full")}
         out["brdf"] = self._irgs().brdf.describe()
+        # the same footprint every other render_* reports, so a caller can read
+        # the components and the frame together
+        out["stats"] = dict(out["full"].get("stats") or {})
+        out["stats"]["components"] = ["diffuse", "specular", "full"]
         return out
     def render_full_equation(self, camera_id=None, object_id=None):
         return self._component_render("full", camera_id, object_id)
@@ -579,6 +583,14 @@ class GSBlender:
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
     def convert_gaussian_representation(self, target="2DGS", object_id=None):
+        """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
+        "3DGS"); a bare object name passed first is read as the object, since
+        no representation is named that."""
+        if isinstance(target, str) and target.upper() not in ("3DGS", "2DGS"):
+            if object_id is not None:
+                raise GSBlenderError(f"target must be 3DGS or 2DGS, not {target!r}",
+                                     code="bad_argument")
+            object_id, target = target, "2DGS"
         return self.session.interop.convert_gaussian_representation(target, object_id)
 
     def export_material_metadata(self, path=None, object_id=None):
@@ -591,6 +603,14 @@ class GSBlender:
         return self.session.interop.import_region_annotations(path, object_id, rename_existing)
 
     def validate_asset_compatibility(self, spec=None, required=None, object_id=None):
+        """IO-06: is this asset loadable by a consumer with ``required`` needs?
+
+        ``spec`` is a spec dict *or* a path to a ``.spec.json``; when it is a
+        bare string that is the usual SDK object-name shorthand, it names the
+        object to describe rather than a file to read.
+        """
+        if isinstance(spec, str) and not spec.lower().endswith(".json") and object_id is None:
+            object_id, spec = spec, None
         return self.session.interop.validate_asset_compatibility(spec, required, object_id)
 
     def describe_asset_file(self, path):
