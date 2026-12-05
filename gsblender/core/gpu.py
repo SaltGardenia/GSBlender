@@ -216,67 +216,54 @@ def pca_normals_dev(pos: np.ndarray, idx):
 
 
 def components(n: int, src: np.ndarray, dst: np.ndarray):
-    """Connected components of an undirected edge list (vectorised union-find).
+    """Connected components of an undirected edge list; one root label per vertex.
 
-    The hooking phase runs on the device with minimum-propagation; the tiny
-    remaining label space is finished on the host.
+    ``src`` / ``dst`` may be directed or contain duplicates; that is harmless.
+    The edges are handed to ``scipy.sparse.csgraph`` when scipy is available
+    (it is part of the ``eval`` extra) and to a plain union-find otherwise.
+
+    Note: this used to be a label-propagation loop that stopped when no edge
+    changed.  That loop never terminates once the graph has a non-tree edge
+    (dense kNN graphs always do), and when it was cut short its labels were
+    simply wrong.  Adjacency is also *directed* by design (see
+    :mod:`gsblender.surface.surface_graph`), so connectivity must treat the
+    edge set as undirected, as this does.
     """
     src = np.asarray(src, dtype=np.int64)
     dst = np.asarray(dst, dtype=np.int64)
+    n = int(n)
     if len(src) == 0:
-        return np.arange(n)
-    if has_gpu():
-        try:
-            if _backend == "cupy":
-                s = _xp.asarray(src)
-                t = _xp.asarray(dst)
-                lab = _xp.arange(n)
-                while True:
-                    old = lab
-                    m = _xp.minimum(lab[s], lab[t])
-                    lab = lab.copy()
-                    _xp.minimum.at(lab, s, m)
-                    _xp.minimum.at(lab, t, m)
-                    if bool((lab == old).all()):
-                        break
-                # pointer jumping: each node adopts the label of its parent
-                while True:
-                    old = lab
-                    lab = lab[lab]
-                    if bool((lab == old).all()):
-                        break
-                return to_numpy(lab)
-            dev = _torch_device()
-            s = _torch.as_tensor(src, device=dev)
-            t = _torch.as_tensor(dst, device=dev)
-            lab = _torch.arange(n, device=dev)
-            for _ in range(64):
-                m = _torch.minimum(lab[s], lab[t])
-                nxt = lab.scatter_reduce(0, s, m, reduce="amin", include_self=True)
-                nxt = nxt.scatter_reduce(0, t, m, reduce="amin", include_self=True)
-                # pointer jumping halves the remaining chain every round
-                nxt = nxt[nxt]
-                if bool((nxt == lab).all()):
-                    return nxt.cpu().numpy()
-                lab = nxt
-            return lab.cpu().numpy()
-        except Exception:
-            pass
+        return np.arange(n, dtype=np.int64)
+    try:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        rows = np.concatenate([src, dst])
+        cols = np.concatenate([dst, src])
+        graph_ = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n, n))
+        return connected_components(graph_, directed=False)[1].astype(np.int64)
+    except ImportError:
+        pass
     parent = np.arange(n, dtype=np.int64)
-    while True:
-        pu = parent[src]
-        pv = parent[dst]
-        m = np.minimum(pu, pv)
-        changed = (m < pu) | (m < pv)
-        parent[src] = np.minimum(parent[src], m)
-        parent[dst] = np.minimum(parent[dst], m)
-        if not changed.any():
-            break
-    while True:
-        gp = parent[parent]
-        if np.array_equal(gp, parent):
-            break
-        parent = gp
+
+    def find(a: int) -> int:
+        root = a
+        while parent[root] != root:
+            root = int(parent[root])
+        while parent[a] != a:            # path compression
+            nxt = int(parent[a])
+            parent[a] = root
+            a = nxt
+        return root
+
+    for a, b in zip(src.tolist(), dst.tolist()):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            # the larger root becomes a child of the smaller one; this does not
+            # invalidate the smaller root, so no reads of a stale parent occur
+            parent[max(ra, rb)] = min(ra, rb)
+    for a in range(n):
+        find(a)
     return parent
 
 
