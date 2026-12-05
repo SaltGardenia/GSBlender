@@ -107,3 +107,12 @@ def _sdk_destructive(tmp_path):
 
 def _approve_destructive(sdk):
     return sdk.request_action_approval("repair_gaussians", {"object_id": "asset"}, approve=True)
+
+
+def test_pixel_bbox_space_is_fixed_before_the_box_is_read(sdk):
+    """``bbox_space="pixel"`` is the camera branch in the call, not only in the
+    description the result prints."""
+    cam = sdk.session.views.get_camera(None)
+    box = [0, 0, cam.width - 1, cam.height - 1]
+    out = sdk.ground_multimodal_query(bbox=box, bbox_space="pixel", object_id="probe", name="mm")
+    assert out["gaussians"] > 0

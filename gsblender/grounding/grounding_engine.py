@@ -336,11 +336,14 @@ class GroundingEngine:
         g = self.session.get(object_id)
         parts: List[Dict[str, Any]] = []
         sets: List[np.ndarray] = []
+        # a 2-D box is in image pixels; "pixel" / "screen" are the names an
+        # agent reaches for
+        space = "camera" if bbox_space in ("pixel", "screen") else bbox_space
         for kind, value, kwargs in (
             ("text", text, {"embedder": None}),
             ("point", point, {"grow": True}),
             ("pixel", pixel, {}),
-            ("bbox", bbox, {"space": "camera" if bbox_space in ("pixel", "screen") else bbox_space}),
+            ("bbox", bbox, {"space": space}),
             ("region", region_id, {}),
         ):
             if value is None:
@@ -352,7 +355,7 @@ class GroundingEngine:
             elif kind == "pixel":
                 out = self.ground_pixel_to_gaussian(int(value[0]), int(value[1]), g.name, camera_id)
             elif kind == "bbox":
-                out = self.ground_bbox_to_region(value, bbox_space, g.name, camera_id)
+                out = self.ground_bbox_to_region(value, space, g.name, camera_id)
             else:
                 out = self.ground_text_to_region(value, g.name, create_region=False)
             # every grounding call also writes its set to the selection
