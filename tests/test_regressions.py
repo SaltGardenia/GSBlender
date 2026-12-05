@@ -629,3 +629,17 @@ def test_undo_brings_deleted_rows_back(sdk):
     assert not g.deleted[:3].any()
     sdk.redo_action()
     assert g.deleted[:3].all()
+
+
+def test_a_region_does_not_count_deleted_rows(sdk):
+    """``delete_gaussians`` keeps tombstones; the region readouts agree with the
+    selection (active rows only), and the undo brings the count back."""
+    g = sdk.session.get("probe")
+    sdk.create_region("all", indices=list(range(0, 900)), object_id="probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": list(range(300))},
+                                approve=True)
+    sdk.delete_gaussians(indices=list(range(300)), object_id="probe")
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 600
+    assert sdk.select_by_region_id("all", object_id="probe")["selected"] == 600
+    sdk.undo_action()
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 900

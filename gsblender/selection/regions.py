@@ -46,6 +46,8 @@ class Region:
             grown = np.zeros(g.count, dtype=bool)
             grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
             m = grown
+        # a deleted row is a tombstone, not part of the region
+        m = m & ~np.asarray(g.deleted)
         mat = g.material
         out = {
             "name": self.name,
@@ -116,9 +118,18 @@ class RegionSet:
     def masks(self) -> Dict[str, np.ndarray]:
         return {k: self.mask(k) for k in self.material}
 
-    def mask(self, name: str) -> np.ndarray:
+    def mask(self, name: str, include_deleted: bool = False) -> np.ndarray:
+        """The region's rows; ``delete_gaussians`` rows are not in it (they are
+        tombstones kept for ids until a compaction)."""
         r = self.get(name)
         n = self.g.count
+        out = self._mask_of(r, n)
+        if include_deleted:
+            return out
+        deleted = np.asarray(self.g.deleted)
+        return out & ~deleted[:n]
+
+    def _mask_of(self, r, n: int) -> np.ndarray:
         if r.mask is None:
             return np.zeros(n, dtype=bool)
         if len(r.mask) != n:
