@@ -29,6 +29,7 @@ export function TopBar({
   pageTitle,
   onSearch,
   onMenu,
+  scrolled,
 }: {
   path: string
   layer?: LayerMeta
@@ -36,23 +37,20 @@ export function TopBar({
   onSearch: () => void
   /** opens the rail as a sheet; only rendered on narrow screens */
   onMenu: () => void
+  /** owned by the shell: the page edge fades on the same signal */
+  scrolled: boolean
 }) {
   const { t, lang } = useI18n()
   const reduced = useReducedMotionQuery()
-  const [scrolled, setScrolled] = useState(false)
   const [mod, setMod] = useState('⌘')
   const navRef = useRef<HTMLElement>(null)
   const [box, setBox] = useState<{ x: number; w: number } | null>(null)
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 8)
-    onScroll()
-    window.addEventListener('scroll', onScroll, { passive: true })
     const platform =
       (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
       navigator.platform
     if (/win/i.test(platform)) setMod('Ctrl')
-    return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
   // one sliding indicator instead of a background per button. The labels change
