@@ -99,10 +99,10 @@ def test_destructive_actions_need_an_approval_token(sdk):
     _scene(sdk)
     req = sdk.request_action_approval("delete_gaussians", {"indices": [0, 1]}, reason="prune debris")
     assert req["approved"] is False
-    token = _token(sdk, "delete_gaussians", {"indices": [0, 1]})
     # destructive tools are blocked without a token
     with pytest.raises(ValidationError):
         sdk.delete_gaussians(indices=[0, 1])
+    token = _token(sdk, "delete_gaussians", {"indices": [0, 1]})
     out = sdk.execute_action("delete_gaussians", {"indices": [0, 1]}, approval=token)
     assert out.success
     # the token is one-shot

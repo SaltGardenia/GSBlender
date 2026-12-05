@@ -77,3 +77,18 @@ def test_protected_regions_still_apply_to_an_approved_tool(tmp_path):
     with pytest.raises(ValidationError) as excinfo:
         sdk.execute_action("repair_gaussians", {"object_id": "asset"}, approval=_approve(sdk))
     assert excinfo.value.code == "protected"
+
+
+def test_an_approval_for_a_region_judges_the_edits_rows(tmp_path):
+    """A grant made with a region-wide argument is judged on what the call
+    resolves, not on the selection: a region edit must not be refused for a
+    scope the caller never asked for."""
+    sdk, _ = _sdk(tmp_path)
+    sdk.create_region("half", indices=np.arange(N // 2))
+    sdk.session.selection.masks["asset"] = np.ones(N, dtype=bool)
+    sdk.request_action_approval("normalize_material", {"object_id": "asset", "region_id": "half"},
+                                approve=True)
+    preview = sdk.preview_action("normalize_material", {"region_id": "half"})
+    assert preview["affected"] == N // 2
+    out = sdk.normalize_material(region_id="half", object_id="asset")
+    assert out.get("gaussians", N // 2) == N // 2
