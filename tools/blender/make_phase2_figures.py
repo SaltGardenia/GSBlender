@@ -6,7 +6,7 @@ Pillow from toolkit output (raster passes, heat maps of per-gaussian values,
 before/after pairs) and carry a short numbered caption so the image reads on
 its own and in both languages.
 
-    python tools/blender/make_phase2_figures.py --out doc/public
+    python tools/blender/make_phase2_figures.py --out doc/src/figures
     python tools/blender/make_phase2_figures.py --only surface --size 420
 """
 
@@ -676,7 +676,7 @@ FIGURES = {
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "doc" / "public"))
+    ap.add_argument("--out", default=str(ROOT / "doc" / "src" / "figures"))
     ap.add_argument("--size", type=int, default=360)
     ap.add_argument("--asset", default="kettle")
     ap.add_argument("--only", default=None)

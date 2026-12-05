@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { PAGES, pageIndex } from './site'
-import { navigate, useLocation } from './router'
+import { navigate, routeOf, useLocation } from './router'
 
 interface PillPos {
   top: number
@@ -86,7 +86,7 @@ export function useSwipe() {
       setStart(null)
       const v = dx / dt
       if (Math.abs(v) < 0.5 || Math.abs(dx) < 40) return
-      const i = pageIndex(window.location.pathname)
+      const i = pageIndex(routeOf(window.location.pathname))
       const target = PAGES[i + (v < 0 ? 1 : -1)]
       if (target) navigate(target.path)
     },

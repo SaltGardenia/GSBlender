@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { layerMeta } from '../lib/catalog'
 import type { LayerMeta } from '../types'
-import { navigate } from '../lib/router'
+import { to } from '../lib/router'
 import { SPRING } from '../lib/motion'
 import { useI18n } from '../i18n'
 import { ThemeToggle, LangToggle } from './Preferences'
@@ -83,15 +83,7 @@ export function TopBar({
   return (
     <header className="dockbar" data-scrolled={scrolled}>
       {/* the brand is the bar's own left cell, padded to the rail's text line */}
-      <a
-        className="dockbar__brand"
-        href="/"
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
-          e.preventDefault()
-          navigate('/')
-        }}
-      >
+      <a className="dockbar__brand" {...to('/')}>
         <span className="brand__mark" aria-hidden />
         <span>GSBlender</span>
       </a>
@@ -116,13 +108,8 @@ export function TopBar({
             <a
               key={n.path}
               className="navcaps__item"
-              href={n.path}
+              {...to(n.path)}
               aria-current={current ? 'page' : undefined}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
-                e.preventDefault()
-                navigate(n.path)
-              }}
             >
               {t(n.label)}
             </a>
