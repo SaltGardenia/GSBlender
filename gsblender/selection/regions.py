@@ -46,8 +46,10 @@ class Region:
             grown = np.zeros(g.count, dtype=bool)
             grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
             m = grown
-        # a deleted row is a tombstone, not part of the region
-        m = m & ~np.asarray(g.deleted)
+        # a deleted row is a tombstone, not part of the region (the mask is
+        # as long as the object now, the flag as long as it is now)
+        deleted = np.asarray(g.deleted)
+        m = m & ~deleted[:len(m)] if len(deleted) != len(m) else m & ~deleted
         mat = g.material
         out = {
             "name": self.name,
@@ -117,6 +119,33 @@ class RegionSet:
 
     def masks(self) -> Dict[str, np.ndarray]:
         return {k: self.mask(k) for k in self.material}
+
+    def copies_appended(self, sources: np.ndarray, new_rows: np.ndarray) -> None:
+        """Copies of ``sources`` now live at ``new_rows``: each joins its
+        source's regions.
+
+        ``duplicate_gaussians`` grows the object; without this a copy sits
+        outside every region, so a region edit or a region read still sees the
+        old count.  A copy inherits its source's membership -- the regions
+        describe the surface, and the copy is that surface again.
+        """
+        src = np.asarray(sources, dtype=np.int64)
+        dst = np.asarray(new_rows, dtype=np.int64)
+        if src.size == 0 or src.size != dst.size:
+            return
+        n = self.g.count
+        for space in (self.material, self.component):
+            for r in space.values():
+                # the region's own rows, *not* padded to the object's size:
+                # the copies were appended above the old row count
+                old = (np.zeros(0, dtype=bool) if r.mask is None
+                       else np.asarray(r.mask)[:n])
+                grown = np.zeros(n, dtype=bool)
+                if old.size:
+                    grown[:old.size] = old
+                keep = dst < n
+                grown[dst[keep]] = grown[src[keep]]
+                r.mask = grown & ~np.asarray(self.g.deleted)[:n]
 
     def mask(self, name: str, include_deleted: bool = False) -> np.ndarray:
         """The region's rows; ``delete_gaussians`` rows are not in it (they are

@@ -608,13 +608,15 @@ def test_regions_survive_rows_being_appended_and_removed_again(sdk):
     out = sdk.duplicate_gaussians(object_id="probe", region_id="all", offset=(0.0, 0.0, 0.01))
     assert out["duplicated"] == 6000 and g.count == n0 + 6000
     assert len(sdk.session.regions["probe"].mask("all")) == g.count
-    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
-    assert sdk.list_regions("probe")["regions"][0]["count"] == 6000
+    # a copy belongs to whatever its source belonged to: the region doubles
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 12000
+    assert sdk.list_regions("probe")["regions"][0]["count"] == 12000
+    # and the undo takes the copies (and their membership) away again
     sdk.undo_action()
-    assert g.count == n0
-    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
     sdk.redo_action()
     assert g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
 
 
 def test_undo_brings_deleted_rows_back(sdk):

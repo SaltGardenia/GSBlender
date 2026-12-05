@@ -354,6 +354,14 @@ class GeometryEngine:
             old_lin = g.lineage
             g.lineage = np.concatenate([old_lin, np.full((len(idx), old_lin.shape[1]), -1, dtype=np.int64)])
             register_duplicates(g, idx, np.arange(n0, n0 + len(idx)))
+            rs = self.session.regions.get(g.name)
+            if rs is not None:
+                # a copy belongs to whatever its source belonged to
+                rs.copies_appended(idx, np.arange(n0, n0 + len(idx)))
+            rs = self.session.regions.get(g.name)
+            if rs is not None:
+                # the copies belong to whatever the sources belonged to
+                rs.copies_appended(idx, np.arange(n0, n0 + len(idx)))
             # appended rows change the median splat scale, which sizes the
             # surfel footprint; the rasterizer keys that cache on it and would
             # otherwise keep projecting the copies with the old value
