@@ -1123,16 +1123,6 @@
     "required": false
    },
    {
-    "name": "threshold",
-    "default": 0.00784313725490196,
-    "required": false
-   },
-   {
-    "name": "occluded",
-    "default": false,
-    "required": false
-   },
-   {
     "name": "add",
     "default": false,
     "required": false
@@ -2544,6 +2534,52 @@
   "mutates": true
  },
  {
+  "name": "estimate_sh_base_colour",
+  "id": "ME-35",
+  "layer": "material",
+  "group": "reconstruct",
+  "dispatch": "sdk",
+  "description": "SH -> base colour from the views that show each splat.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 12,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 256,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "remove_specular",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "min_confidence",
+    "default": 0,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
   "name": "estimate_roughness",
   "id": "ME-29",
   "layer": "material",
@@ -3369,7 +3405,7 @@
    {
     "name": "region_id",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
