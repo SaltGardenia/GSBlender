@@ -316,27 +316,40 @@ class GeometryEngine:
 
     def repair_gaussians(self, object_id: Optional[str] = None, max_scale_ratio: float = 600.0,
                          min_opacity: float = 0.005, clamp_scales: bool = True) -> Dict[str, Any]:
-        """GE-10: fix NaNs, degenerate (flat) gaussians, extreme scales, invisible splats."""
+        """GE-10: fix NaNs, sub-pixel splats, extreme scales and invisible splats.
+
+        A flat 2DGS surfel *is* the representation, so the "degenerate" scale
+        test is only *counted* there (``issues["flat_surfels"]``) and never
+        rewrites the disks.  Where a 3DGS ellipse has grown a spike the clamp
+        targets its **longest** axis; clamping every axis to ``med * 8`` would
+        shorten the legitimate ones and turn an ellipsoid into a flatter one.
+        """
         g = self.session.get(object_id)
 
         def fn():
             issues = {}
-            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(g.scale).all(1) | ~np.isfinite(g.rotation).all(1)
+            s = np.asarray(g.scale, dtype=np.float64)
+            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(s).all(1) | ~np.isfinite(g.rotation).all(1)
             issues["nonfinite"] = int(bad.sum())
-            ratio = g.scale.max(1) / np.maximum(g.scale.min(1), 1e-12)
+            ratio = s.max(1) / np.maximum(s.min(1), 1e-12)
             flat = ratio > max_scale_ratio
+            if getattr(g, "representation", "3DGS").upper() == "2DGS":
+                issues["flat_surfels"] = int(flat.sum())
+                flat = np.zeros_like(flat)
             issues["degenerate"] = int(flat.sum())
-            tiny = g.scale.max(1) < 1e-7
+            tiny = s.max(1) < 1e-7
             issues["subpixel"] = int(tiny.sum())
             invisible = g.opacity < min_opacity
             issues["invisible"] = int(invisible.sum())
             if clamp_scales and (flat | tiny).any():
-                s = np.array(g.scale)
-                med = float(np.median(s[np.isfinite(s)]))
-                s[tiny] = max(med * 1e-3, 1e-8)
-                hi = np.full(3, med * 8)
-                s[flat] = np.minimum(s[flat], hi)
-                g.scale = s
+                fixed = s.copy()
+                med = float(np.median(fixed[np.isfinite(fixed)]))
+                fixed[tiny] = max(med * 1e-3, 1e-8)
+                if flat.any():
+                    rows = np.nonzero(flat)[0]
+                    longest = np.argmax(fixed[rows], axis=1)
+                    fixed[rows, longest] = np.minimum(fixed[rows, longest], med * 8)
+                g.scale = fixed.astype(np.float32)
             n = g.delete(bad | tiny)
             return {"objects": g.name, "issues": issues, "deleted": int(n), "remaining": int((~g.deleted).sum())}
 
