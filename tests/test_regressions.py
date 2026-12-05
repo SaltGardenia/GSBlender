@@ -597,3 +597,21 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+def test_checkpoint_region_diff_names_the_compared_object(sdk):
+    """Both sides being checkpoints is the normal case: the region diff takes
+    the session's object, reads each side from its own snapshot, and reports
+    what the checkpoint actually changed."""
+    from gsblender.core.results import GSBlenderError
+
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_checkpoint("before")
+    sdk.split_region("a", "position", num_parts=2)
+    sdk.create_checkpoint("after")
+    out = sdk.diff_region_structure("before", "after")
+    assert out["after"] == "probe"
+    assert out["removed"] == ["a"] and sorted(out["added"]) == ["a.1", "a.2"]
+    same = sdk.diff_region_structure("after", "after")
+    assert same["added"] == [] and same["removed"] == [] and same["changed"] == []
+    # a live object and a checkpoint can be compared too (the checkpoint side)
+    live = sdk.diff_region_structure("probe", "before")
+    assert sorted(live["added"]) == ["a"] and sorted(live["removed"]) == ["a.1", "a.2"]
