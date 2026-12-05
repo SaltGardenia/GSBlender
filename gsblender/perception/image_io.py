@@ -261,11 +261,36 @@ def write_exr(path: Path, img: np.ndarray, compression_level: int = 2) -> None:
             f.write(ch_)
 
 
+def _read_image_via_blender(path: Path) -> Optional[np.ndarray]:
+    """Decode any image Blender knows (compressed EXRs, HDR, PIZ, DWAA, ...)
+
+    Only available when running inside Blender; that loader is the reference
+    implementation for OpenEXR, so it is used instead of re-implementing every
+    compression codec here.  Returns ``None`` outside Blender.
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("bpy") is None:
+        return None
+    try:
+        from gsblender.blender_addon import scene_bridge
+
+        rgba = scene_bridge.load_image(str(path))
+    except Exception:
+        return None
+    img = np.asarray(rgba, dtype=np.float32)
+    if img.ndim == 3 and img.shape[2] == 4 and np.allclose(img[..., 3], 1.0):
+        img = img[..., :3]
+    return img
+
+
 def read_exr(path: Path) -> np.ndarray:
     """Decode float scanline EXRs written by :func:`write_exr` (NO_COMPRESSION).
 
-    Compressed files (ZIP, RLE, PIZ, ...) are rejected: plain zlib is not the
-    EXR ZIP codec, so silently "decoding" one would return garbage.
+    Compressed files (ZIP, RLE, PIZ, ...) are decoded by Blender's image
+    loader when running inside Blender (``bpy`` importable, e.g. the addon) and
+    rejected otherwise: plain zlib is not the EXR ZIP codec, so "decoding" one
+    here would return garbage.
     """
     import struct
     import zlib
@@ -300,6 +325,9 @@ def read_exr(path: Path) -> np.ndarray:
     ch = len(names)
     out = np.zeros((h, w, ch), dtype=np.float32)
     if comp != 0:
+        decoded = _read_image_via_blender(Path(path))
+        if decoded is not None:
+            return decoded
         raise NotImplementedError(f"EXR compression {comp} is not supported (write_exr uses NO_COMPRESSION)")
     # NO_COMPRESSION: an offset table (one uint64 per scanline) follows the
     # header; each chunk at that offset is y (int32), size (int32), planes.

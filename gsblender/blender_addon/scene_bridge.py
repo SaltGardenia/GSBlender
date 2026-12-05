@@ -80,6 +80,29 @@ def image_pixels(img) -> np.ndarray:
     return buf.reshape(h, w, 4)
 
 
+def load_image(path: str) -> np.ndarray:
+    """Decode any image Blender understands (EXR with ZIP/PIZ/RLE/B44/DWAA,
+    HDR, PNG, ...) into float RGBA, row 0 = top.
+
+    Blender's own loader is the reference decoder for OpenEXR, so the toolkit
+    uses it for the compressions its built-in reader does not implement.  The
+    image is loaded without changing the scene: a temporary datablock is read
+    and released again.
+    """
+    bpy = _bpy()
+    img = bpy.data.images.load(str(path), check_existing=False)
+    try:
+        if not img.has_data:
+            img.reload()
+        rgba = image_pixels(img)
+        w, h = img.size
+        if img.colorspace_settings.name.lower().startswith("srgb"):
+            rgba[..., :3] = srgb_to_linear(rgba[..., :3])
+        return rgba
+    finally:
+        bpy.data.images.remove(img)
+
+
 def material_images(obj) -> Dict[str, Any]:
     mats = [m for m in obj.data.materials if m]
     if not mats or not mats[0].use_nodes:
