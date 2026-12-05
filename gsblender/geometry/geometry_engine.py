@@ -728,16 +728,21 @@ class GeometryEngine:
                         spread=spread)
 
     # ----------------------------------------------------------- GE-19-ish
-    def validate_material_geometry(self, region_id: str, object_id: Optional[str] = None,
+    def validate_material_geometry(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
                                    check_normal: bool = True, check_surface_connectivity: bool = True,
                                    check_boundary: bool = True) -> Dict[str, Any]:
         """Geometry/material pre-flight checks used before a region edit is committed."""
         g = self.session.get(object_id)
-        rs = self.session.regions.get(g.name)
-        if rs is None:
-            raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
-        m = rs.mask(region_id)
-        idx = np.nonzero(m)[0]
+        if region_id is None:
+            # no region named: the checks apply to the whole object, which is
+            # what a caller without regions can still ask for
+            idx = np.nonzero(~g.deleted)[0]
+        else:
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+            m = rs.mask(region_id)
+            idx = np.nonzero(m)[0]
         result: Dict[str, Any] = {"region": region_id, "count": int(len(idx)), "checks": {}, "ok": True}
         if len(idx) < 2:
             result["ok"] = False
@@ -757,7 +762,7 @@ class GeometryEngine:
             result["checks"]["connectivity"] = {"ok": ok, "components": len(comps),
                                                 "sizes": sorted([len(c) for c in comps], reverse=True)[:5]}
             result["ok"] &= ok
-        if check_boundary:
+        if check_boundary and region_id is not None:
             from gsblender.core.selection_util import boundary_band
 
             band = boundary_band(g, m)

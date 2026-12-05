@@ -191,13 +191,16 @@ class MaterialEngine:
         g, idx = self._resolve(object_id, region_id, None)
         conf = g.metadata.get("material_confidence")
         if conf is None:
-            raise GSBlenderError(
-                "no material confidence available yet; run reconstruct_material / estimate_* first",
-                code="no_confidence",
-            )
+            # an answer a plan can act on, not an interruption: nothing has
+            # written a confidence yet, so say so and say what writes one
+            return {"object": g.name, "region": region_id, "count": int(len(idx)), "available": False,
+                    "mean_confidence": None, "low_confidence_ratio": None,
+                    "uncertainty_roughness": None, "uncertainty_metallic": None,
+                    "message": "no material confidence recorded yet; run estimate_material_confidence "
+                               "or reconstruct_material first"}
         c = np.asarray(conf)[idx]
         return {
-            "object": g.name, "region": region_id, "count": int(len(idx)),
+            "object": g.name, "region": region_id, "count": int(len(idx)), "available": True,
             "mean_confidence": float(c.mean()) if len(c) else None,
             "low_confidence_ratio": float((c < 0.5).mean()) if len(c) else None,
             "uncertainty_roughness": _hist(1.0 - c),
