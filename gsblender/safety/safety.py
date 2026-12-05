@@ -367,21 +367,48 @@ class SafetyEngine:
         rec["used"] = True
         return True
 
-    def claim_approval(self, action: str) -> Optional[str]:
-        """The oldest unspent token granted for ``action``, spent by this call.
+    def claim_approval(self, action: str, target: Optional[str] = None) -> Optional[str]:
+        """The oldest unspent token granted for ``action`` (on ``target``).
 
         ``request_action_approval(approve=True)`` hands an agent a token; a
         wrapper that does not take a ``token`` argument itself (a one-call tool
         like ``reconstruct_region_material``) still stands on it -- otherwise
         the token the agent was told to obtain would be unusable.
         """
+        tok = self.standing_approval(action, target)
+        if tok:
+            self._approvals[tok]["used"] = True
+        return tok
+
+    def has_unspent_approval(self, action: str) -> Optional[str]:
+        """The oldest token still granted for ``action``, left unspent."""
         for tok in list(self._approval_order):
             rec = self._approvals.get(tok)
-            if rec is not None and rec["used"]:
+            if rec is None:
                 self._approval_order.remove(tok)
-            elif rec is not None and rec["action"] == action:
-                self._approval_order.remove(tok)
-                rec["used"] = True
+            elif not rec["used"] and rec["action"] == action:
+                return tok
+        return None
+
+    def standing_approval(self, action: str, target: Optional[str] = None) -> Optional[str]:
+        """The approval a direct call on ``target`` stands on, if one was granted.
+
+        A grant names the object it was made for: ``repair_gaussians`` approved
+        for ``kettle`` is not an approval to repair ``teapot``, even though the
+        call looks the same.  A grant with no ``object_id`` (an action in the
+        approval catalogue, whose target is the active selection) stands for
+        any object.
+        """
+        for tok in list(self._approval_order):
+            rec = self._approvals.get(tok)
+            if rec is None or rec["used"]:
+                if rec is not None:
+                    self._approval_order.remove(tok)
+                continue
+            if rec["action"] != action:
+                continue
+            granted = (rec.get("args") or {}).get("object_id")
+            if granted is None or granted == target:
                 return tok
         return None
 
@@ -523,7 +550,13 @@ class SafetyEngine:
         call with no approval lands here first: a protected-region or scope
         violation is the more specific answer, and a bad parameter or an
         unknown tool is a better one than a missing token.
+
+        "No approval" means none left: a direct call that was granted one
+        earlier and already stands on it is not refused -- the edit's own
+        guard then keeps it from spending beyond that call.
         """
+        if self.standing_approval(action, target):
+            return
         problems = self.check_parameters(args)
         if problems:
             raise ValidationError("; ".join(problems), code="param_out_of_range")
