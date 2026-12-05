@@ -62,9 +62,13 @@ class MaterialEngine:
         # only the value actually written goes to the range check: editors pass
         # the raw argument, which may be a relative ``scale``
         guard = {"indices": details.get("indices")}
-        rid = getattr(self, "_last_target", {}).get("region_id")
+        last = getattr(self, "_last_target", None) or {}
+        rid = last.get("region_id")
         if rid:
             guard["region_id"] = rid
+        # the engine resolved the object; the guard judges rows of the same one
+        # even when the caller left it to the active object
+        target = last.get("object_id") or target
         for key in ("albedo", "roughness", "metallic"):
             if key in details and details.get("scale", 1.0) == 1.0:
                 value = details[key]
@@ -72,8 +76,14 @@ class MaterialEngine:
                     guard[key] = float(value)
                 except (TypeError, ValueError):
                     guard[key] = value
-        self.session.safety.guard(action, guard, token=self._pending_token(action),
-                                  inherited=bool(self.session.safety.running_approved))
+        token = self._pending_token(action)
+        if token is None and not self.session.safety.running_approved:
+            # no outer call handed one down: this tool stands on its own
+            # approval, which its call ring guarded before reaching here
+            token = self.session.safety.claim_approval(action)
+        self.session.safety.guard(action, guard, token=token,
+                                  inherited=bool(self.session.safety.running_approved),
+                                  target=target)
         before = self.session.actions.snapshot()
         try:
             out = fn()
@@ -98,7 +108,9 @@ class MaterialEngine:
         return f"{oid}:{region_id}" if region_id else oid
 
     def _region_target(self, oid: str, region_id: Optional[str]) -> str:
-        return region_id or oid
+        # the object whose rows are edited: a region is a scope inside it, not
+        # a different target (``_edit`` passes the region separately)
+        return oid
 
     def _baseline(self, g: GaussianObject, field: str) -> Dict[str, np.ndarray]:
         store = g.metadata.setdefault("region_baseline", {})
@@ -191,10 +203,17 @@ class MaterialEngine:
         g, idx = self._resolve(object_id, region_id, None)
         conf = g.metadata.get("material_confidence")
         if conf is None:
-            raise GSBlenderError(
-                "no material confidence available yet; run reconstruct_material / estimate_* first",
-                code="no_confidence",
-            )
+            # no pass has written a confidence yet.  That is an answer, not a
+            # failure: report the field as unknown so a plan can act on it
+            # instead of dying on a read
+            return {
+                "object": g.name, "region": region_id, "count": int(len(idx)),
+                "available": False,
+                "message": "no material confidence recorded yet; run estimate_material_confidence "
+                           "(or reconstruct_material / estimate_*) to write one",
+                "mean_confidence": None, "low_confidence_ratio": None,
+                "uncertainty_roughness": None,
+            }
         c = np.asarray(conf)[idx]
         return {
             "object": g.name, "region": region_id, "count": int(len(idx)),
