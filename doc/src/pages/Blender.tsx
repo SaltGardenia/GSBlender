@@ -1,5 +1,6 @@
 import { Code } from '../components/Code'
 import { H2, H3, Note, Table, Figure } from '../components/doc'
+import { fig } from '../lib/assets'
 import { useI18n } from '../i18n'
 
 export function BlenderPage() {
@@ -31,7 +32,7 @@ export function BlenderPage() {
 
       <H2 id="parity">{t('Parity: same pose, two renderers')}</H2>
       <Figure
-        src="/kettle-turntable.png"
+        src={fig('kettle-turntable.png')}
         alt={t(
           'Toolkit raster turntable. The bridges render Cycles from the same camera matrices, so silhouettes and ID maps agree and image differences can be attributed to lighting or material.',
         )}

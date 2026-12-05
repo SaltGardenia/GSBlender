@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
-import { navigate, to, useLocation } from './lib/router'
+import { routeOf, to, useLocation } from './lib/router'
 import { PAGES, pageIndex, pageTitle } from './lib/site'
 import { useNavPill } from './lib/hooks'
 import { TopBar } from './components/TopBar'
@@ -24,8 +24,12 @@ const START = PAGES.filter((p) => p.group === 'start')
 const MODULES = PAGES.filter((p) => p.group === 'module')
 const REFERENCE = PAGES.filter((p) => p.group === 'reference')
 
+/**
+ * `location.pathname` carries the site base (`/GSBlender/` on GitHub Pages), so
+ * deep links have to be reduced to a route before lookup.
+ */
 const resolve = (path: string) => {
-  const clean = (path.split('#')[0].replace(/\/+$/, '') || '/') as string
+  const clean = (routeOf(path).split('#')[0].replace(/\/+$/, '') || '/') as string
   return PAGES.some((p) => p.path === clean) ? clean : '/'
 }
 
@@ -259,14 +263,10 @@ function Nav({
   return (
     <a
       className="nav-item"
-      href={path}
+      {...to(path)}
       data-nav-key={path}
       aria-current={active ? 'page' : undefined}
       style={hue !== undefined ? ({ ['--layer' as string]: `hsl(${hue} 66% 45%)` } as React.CSSProperties) : undefined}
-      onClick={(e) => {
-        e.preventDefault()
-        navigate(path)
-      }}
     >
       <span className="nav-item__id">{plan}</span>
       <span className="nav-item__label">{label}</span>
