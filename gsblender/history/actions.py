@@ -200,7 +200,7 @@ class ActionLog:
                 cur = _field(g, f)
                 if np.array_equal(v, cur):
                     continue
-                if indices is not None and len(indices) and cur is not None and len(cur) == len(v):
+                if indices is not None and len(indices) and cur is not None and v is not None and len(cur) == len(v):
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
