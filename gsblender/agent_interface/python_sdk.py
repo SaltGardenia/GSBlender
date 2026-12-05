@@ -216,8 +216,12 @@ class GSBlender:
         return self.session.selection.select_gaussians_by_opacity(low, high, object_id, add)
     def select_gaussians_by_scale(self, min_scale=None, max_scale=None, axis=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_scale(min_scale, max_scale, axis, object_id, add)
-    def select_visible_gaussians(self, object_id=None, camera_id=None, add=False):
-        return self.session.selection.select_visible_gaussians(object_id, camera_id, add=add)
+    def select_visible_gaussians(self, object_id=None, camera_id=None, threshold=2.0 / 255.0,
+                                 occluded=False, add=False):
+        """GS-08: splats the frame shows (front-most owner by default); ``occluded=True``
+        keeps any splat whose ellipse reaches a visible pixel."""
+        return self.session.selection.select_visible_gaussians(
+            object_id, camera_id, threshold=threshold, occluded=occluded, add=add)
     def select_by_screen_mask(self, mask, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
         return self.session.selection.select_by_screen_mask(mask, object_id, camera_id, cameras, threshold, add=add)
     def select_by_polygon(self, points, object_id=None, camera_id=None, threshold=0.5, add=False, point_mode="pixel"):

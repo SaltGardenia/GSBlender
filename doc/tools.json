@@ -312,12 +312,12 @@
   "params": [
    {
     "name": "delta_azimuth",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "delta_elevation",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
@@ -491,7 +491,7 @@
    },
    {
     "name": "elevation",
-    "default": 10.0,
+    "default": 10,
     "required": false
    },
    {
@@ -1021,7 +1021,7 @@
    },
    {
     "name": "max_angle_deg",
-    "default": 30.0,
+    "default": 30,
     "required": false
    },
    {
@@ -1120,6 +1120,16 @@
    {
     "name": "camera_id",
     "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.00784313725490196,
+    "required": false
+   },
+   {
+    "name": "occluded",
+    "default": false,
     "required": false
    },
    {
@@ -1909,7 +1919,7 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
   ],
@@ -1945,7 +1955,7 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
   ],
@@ -1981,7 +1991,7 @@
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
   ],
@@ -2104,12 +2114,12 @@
    },
    {
     "name": "delta",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "scale",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -2279,7 +2289,7 @@
    },
    {
     "name": "strength",
-    "default": 1.0,
+    "default": 1,
     "required": false
    }
   ],
@@ -2300,12 +2310,12 @@
    },
    {
     "name": "low",
-    "default": 0.0,
+    "default": 0,
     "required": false
    },
    {
     "name": "high",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -2365,7 +2375,7 @@
    },
    {
     "name": "max_angle_deg",
-    "default": 60.0,
+    "default": 60,
     "required": false
    },
    {
@@ -3032,7 +3042,7 @@
    },
    {
     "name": "max_scale_ratio",
-    "default": 600.0,
+    "default": 600,
     "required": false
    },
    {
@@ -3136,7 +3146,7 @@
   "params": [
    {
     "name": "scale_factor",
-    "default": 1.0,
+    "default": 1,
     "required": false
    },
    {
@@ -5949,7 +5959,7 @@
    },
    {
     "name": "threshold",
-    "default": 1e-06,
+    "default": 0.000001,
     "required": false
    },
    {
