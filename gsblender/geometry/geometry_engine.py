@@ -754,6 +754,13 @@ class GeometryEngine:
             m = rs.mask(region_id)
             idx = np.nonzero(m)[0]
         result: Dict[str, Any] = {"region": region_id, "count": int(len(idx)), "checks": {}, "ok": True}
+        if len(idx) == 0:
+            # not a failure of the geometry: the region covers nothing, and an
+            # edit "on" it would silently write nothing.  Say what produced it.
+            result["ok"] = False
+            result["checks"]["size"] = {"ok": False, "message": "the region has no gaussians; "
+                                        "create it from a non-empty selection, mask or box"}
+            return result
         if len(idx) < 2:
             result["ok"] = False
             result["checks"]["size"] = {"ok": False, "message": "region is empty or trivially small"}

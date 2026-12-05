@@ -1489,6 +1489,22 @@
   "mutates": false
  },
  {
+  "name": "list_regions",
+  "id": "GS-26",
+  "layer": "selection",
+  "group": "region",
+  "dispatch": "sdk",
+  "description": "Every region of an object (or of the scene) with what it covers.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
   "name": "merge_regions",
   "id": "GS-17",
   "layer": "selection",
@@ -4697,6 +4713,11 @@
    },
    {
     "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "representation",
     "default": null,
     "required": false
    }
