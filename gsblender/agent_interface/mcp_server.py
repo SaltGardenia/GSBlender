@@ -144,16 +144,29 @@ def build_server(asset: Optional[str] = None, workdir: Optional[str] = None,
 
     server_cls = getattr(mcp_server, "Server", None) or getattr(mcp_server.server, "Server")
     bridge = MCPToolServer(asset=asset, workdir=workdir, blender=blender, groups=groups)
-    server = server_cls("gsblender")
 
-    @server.list_tools()
-    async def _list_tools():  # pragma: no cover - exercised through the MCP client
-        return [types.Tool(**t) for t in bridge.list_tools()]
+    async def _list_tools(*_args, **_kw):
+        # handler signature: (ServerRequestContext, params) -> ListToolsResult
+        return types.ListToolsResult(tools=[types.Tool(**t) for t in bridge.list_tools()])
 
-    @server.call_tool()
-    async def _call_tool(name: str, arguments: dict | None):  # pragma: no cover
+    async def _call_tool(_ctx, params, *_a, **_kw):
+        # handler signature: (ServerRequestContext, CallToolRequestParams)
+        #   -> CallToolResult
+        name = getattr(params, "name", None)
+        arguments = getattr(params, "arguments", None)
         payload = bridge.call_tool(name, arguments)
-        return [types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+            isError=not payload.get("success", False),
+        )
+
+    try:
+        # current MCP SDK: handlers are constructor callbacks
+        server = server_cls("gsblender", on_list_tools=_list_tools, on_call_tool=_call_tool)
+    except TypeError:  # pragma: no cover - older decorator-style SDK
+        server = server_cls("gsblender")
+        server.list_tools()(_list_tools)
+        server.call_tool()(_call_tool)
 
     return server
 

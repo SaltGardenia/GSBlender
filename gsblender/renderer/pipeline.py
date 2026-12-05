@@ -331,7 +331,14 @@ class IRGSAdapter:
     # PR-21
     def set_brdf_parameters(self, brdf: Optional[str] = None, **params) -> Dict[str, Any]:
         if brdf:
-            self.brdf = get_brdf(brdf, **params)
+            # keep the adapter only when the parameters are valid for it: a
+            # failed swap must not leave the renderer without a BRDF
+            try:
+                self.brdf = get_brdf(brdf, **params)
+            except TypeError as exc:
+                raise GSBlenderError(
+                    f"BRDF {brdf!r} does not accept {sorted(params)}; "
+                    f"supported adapters: metallic_ggx (no constructor parameters)", code="bad_params") from exc
         return self.brdf.describe()
 
     # PR-22

@@ -645,7 +645,7 @@ class MaterialEngine:
             dc_rgb = np.clip(0.28209479177387814 * g.sh_dc + 0.5, 0, 1)
             vd = np.zeros_like(a)
             if g.sh_rest.size and remove_specular:
-                vd = np.abs(g.sh_rest).reshape(len(g), 3, -1).mean(axis=2)
+                vd = np.abs(g.sh_rest).reshape(g.count, 3, -1).mean(axis=2)
                 vd = vd / (vd.max(axis=1, keepdims=True) + 1e-6)
             a[idx] = np.clip(dc_rgb[idx] - 0.15 * vd[idx], 0, 1)
             g.albedo = a

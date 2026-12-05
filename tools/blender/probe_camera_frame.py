@@ -44,7 +44,8 @@ def screen_axis(cam: Camera, world_axis) -> tuple[float, float]:
 
     def px(p):
         t = vm[:3, :3] @ p + vm[:3, 3]
-        xn, yn = focal * t[0] / t[2], focal * t[1] / t[2]
+        z = t[2] if abs(t[2]) > 1e-9 else -1e-9  # depth is -z (camera looks down -Z)
+        xn, yn = focal * t[0] / z, focal * t[1] / z
         return (xn * 0.5 + 0.5) * cam.width, (0.5 - yn * 0.5) * cam.height
 
     ua, va = px(a)

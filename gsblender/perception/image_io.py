@@ -190,9 +190,15 @@ def read_png(path: Path) -> np.ndarray:
 
 # --------------------------------------------------------------------- EXR
 def write_exr(path: Path, img: np.ndarray, compression_level: int = 2) -> None:
-    """Write a ZIP-compressed float32 scanline EXR (RGB, 1 channel if 2-D)."""
+    """Write a float32 scanline EXR (RGB, 1 channel if 2-D).
+
+    The file is uncompressed: plain zlib is *not* the EXR ZIP codec (the spec
+    uses a 16-bit deflate stream with an interleaved byte predictor), so a
+    zlib stream labelled "ZIP" is unreadable by every EXR reader.  ``NO_COMPRESSION``
+    plus the canonical A/B/G/R plane order is the only variant the built-in
+    reader and third-party readers both decode.
+    """
     import struct
-    import zlib
 
     a = np.asarray(img, dtype=np.float32)
     if a.ndim == 2:
@@ -200,8 +206,17 @@ def write_exr(path: Path, img: np.ndarray, compression_level: int = 2) -> None:
     h, w, ch = a.shape
     if ch > 4:
         raise ValueError("EXR writer supports up to 4 channels")
+    # EXR keeps the channels sorted by name; readers (and the writer below)
+    # then see A/B/G/R or Y, not R/G/B/A.
     names = ["R", "G", "B", "A"][:ch] if ch >= 3 else (["Y"] if ch == 1 else ["R", "A"])
-    header = bytearray(b"\x76\x2f\x31\x01")  # magic 20000630, version 2
+    names = sorted(names)
+    src = {"R": 0, "G": 1, "B": 2, "A": 3, "Y": 0}
+    planes = np.stack([a[:, :, src[n]] for n in names], axis=0)
+    # magic (int32 20000630) + version field: uint8 2 and three flag bytes.
+    # The previous four magic bytes were also two short, so the attribute name
+    # table started mid-header and the file was unreadable by every EXR reader,
+    # including read_exr below.
+    header = bytearray(struct.pack("<i", 20000630) + b"\x02\x00\x00\x00")
 
     def attr(name: str, typ: str, data: bytes):
         header.extend(name.encode() + b"\x00")
@@ -210,40 +225,48 @@ def write_exr(path: Path, img: np.ndarray, compression_level: int = 2) -> None:
         header.extend(data)
 
     attr("channels", "chlist", b"".join(
-        n.encode() + b"\x00" + struct.pack("<iB3xii", 1, 0, 1, 1) for n in names
+        # name, pixelType (int32), pLinear (uint8) + 3 reserved bytes, then
+        # x/y sampling (int32 each).  The pixel type must be FLOAT (2): 1 is
+        # HALF, and readers then expect 2 bytes per sample and drop the file.
+        n.encode() + b"\x00" + struct.pack("<iB3xii", 2, 0, 1, 1) for n in names
     ) + b"\x00")
-    attr("compression", "compression", bytes([3]))  # ZIP (16 lines)
+    attr("compression", "compression", bytes([0]))  # NO_COMPRESSION
     attr("dataWindow", "box2i", struct.pack("<iiii", 0, 0, w - 1, h - 1))
     attr("displayWindow", "box2i", struct.pack("<iiii", 0, 0, w - 1, h - 1))
     attr("lineOrder", "lineOrder", bytes([0]))
     attr("pixelAspectRatio", "float", struct.pack("<f", 1.0))
     attr("screenWindowCenter", "v2f", struct.pack("<ff", 0.0, 0.0))
     attr("screenWindowWidth", "float", struct.pack("<f", 1.0))
+    # "type" is a required attribute (scanlineimage) in the EXR spec; readers
+    # such as Blender's reject a file without it.
+    attr("type", "string", b"scanlineimage\x00")
     header.extend(b"\x00")
-    blocks = []
-    for y0 in range(0, h, 16):
-        y1 = min(h, y0 + 16)
-        rows = []
-        for name_i, n in enumerate(names):
-            for y in range(y0, y1):
-                rows.append(a[y, :, name_i].astype("<f4").tobytes())
-        raw = b"".join(rows)
-        # predictor
-        b = np.frombuffer(raw, dtype=np.uint8).astype(np.int32)
-        b = (b[1:] - b[:-1] + 256 + 128) % 256
-        filtered = np.concatenate([[np.frombuffer(raw, dtype=np.uint8)[0]], b]).astype(np.uint8)
-        comp = zlib.compress(filtered.tobytes(), 6)
-        blocks.append(struct.pack("<ii", y0, len(comp)) + struct.pack("<I", zlib.crc32(comp) & 0xFFFFFFFF) + comp)
+    # the offset table is also required: one uint64 per scanline chunk giving
+    # the absolute byte offset of the chunk.  Without it readers stop after the
+    # header and report a 0x0 image.
+    chunks = []
+    for y in range(h):
+        planes_bytes = b"".join(planes[ci, y].astype("<f4").tobytes() for ci in range(ch))
+        chunks.append(struct.pack("<ii", y, len(planes_bytes)) + planes_bytes)
+    offset = len(header) + 8 * h
+    offsets = []
+    for ch_ in chunks:
+        offsets.append(offset)
+        offset += len(ch_)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         f.write(bytes(header))
-        f.write(b"\x00" * (8 - (len(header) % 8)) if len(header) % 8 else b"")
-        for blk in blocks:
-            f.write(blk)
+        f.write(struct.pack(f"<{h}Q", *offsets))
+        for ch_ in chunks:
+            f.write(ch_)
 
 
 def read_exr(path: Path) -> np.ndarray:
-    """Decode float EXRs written by :func:`write_exr` (uncompressed / ZIP)."""
+    """Decode float scanline EXRs written by :func:`write_exr` (NO_COMPRESSION).
+
+    Compressed files (ZIP, RLE, PIZ, ...) are rejected: plain zlib is not the
+    EXR ZIP codec, so silently "decoding" one would return garbage.
+    """
     import struct
     import zlib
 
@@ -276,32 +299,24 @@ def read_exr(path: Path) -> np.ndarray:
     comp = attrs["compression"][1][0]
     ch = len(names)
     out = np.zeros((h, w, ch), dtype=np.float32)
-    if comp == 0:  # NO_COMPRESSION
-        body = raw[pos:]
-        step = w * 4
-        for ci in range(ch):
-            plane = np.frombuffer(body[ci * step * h:(ci + 1) * step * h], dtype="<f4")
-            out[:, :, ci] = plane.reshape(h, w)
-        return out[:, :, 0] if ch == 1 else out
-    # ZIP / ZIPS blocks (16 scanlines)
-    p = pos
-    y = 0
-    while y < h:
-        y0, n = struct.unpack("<ii", raw[p:p + 8])
-        p += 8 + 4
-        comp_data = raw[p:p + n]
-        p += n
-        if comp == 3:
-            data = zlib.decompress(comp_data)
-            vals = np.frombuffer(data, dtype=np.uint8).astype(np.int32)
-            # inverse predictor
-            acc = np.cumsum((vals.astype(np.int32) - 128) % 256 - 128) % 256
-            data = acc.astype(np.uint8).tobytes()
-        else:
-            data = zlib.decompress(comp_data)
-        nrows = min(16, h - y0)
-        arr = np.frombuffer(data, dtype="<f4")
-        arr = arr.reshape(ch, nrows, w)
-        out[y0:y0 + nrows, :, :] = arr.transpose(1, 2, 0)
-        y = y0 + nrows
-    return out[:, :, 0] if ch == 1 else out
+    if comp != 0:
+        raise NotImplementedError(f"EXR compression {comp} is not supported (write_exr uses NO_COMPRESSION)")
+    # NO_COMPRESSION: an offset table (one uint64 per scanline) follows the
+    # header; each chunk at that offset is y (int32), size (int32), planes.
+    for y in range(h):
+        chunk = struct.unpack("<Q", raw[pos + 8 * y:pos + 8 * y + 8])[0]
+        y0, n = struct.unpack("<ii", raw[chunk:chunk + 8])
+        if y0 != y:
+            raise ValueError(f"EXR scanline out of order: expected {y}, got {y0}")
+        vals = np.frombuffer(raw[chunk + 8:chunk + 8 + n], dtype="<f4").reshape(ch, w)
+        out[y, :, :] = vals.T
+    # channel order in the file is the spec's A/B/G/R (or Y); give callers the
+    # plain R/G/B/A order write_exr indexed them in
+    order = {n: i for i, n in enumerate(names)}
+    if ch == 1:
+        return out[:, :, 0]
+    if set(names) == {"R", "G", "B"}:
+        return out[:, :, [order["R"], order["G"], order["B"]]]
+    if set(names) == {"R", "G", "B", "A"}:
+        return out[:, :, [order["R"], order["G"], order["B"], order["A"]]]
+    return out

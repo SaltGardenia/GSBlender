@@ -341,9 +341,12 @@ def rasterize(
     alpha_img = a_out
     if not pass_gaussian_id:
         idbuf = np.full_like(idbuf, -1)
+    # (0, 0) of the buffers is the bottom-left corner (clip-space y up); every
+    # consumer (ImageIO, PNG/EXR writers, np.repeat on rows) treats row 0 as the
+    # top, so flip once, here, instead of in each caller
     return RenderChannel(
-        color=final, alpha=alpha_img, depth=depth_vis.reshape(height, width),
-        gaussian_id=idbuf.reshape(height, width), visible_counts=counts,
+        color=final[::-1], alpha=alpha_img[::-1], depth=depth_vis.reshape(height, width)[::-1],
+        gaussian_id=idbuf.reshape(height, width)[::-1], visible_counts=counts,
     )
 
 

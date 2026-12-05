@@ -190,11 +190,24 @@ class GaussianObject:
         scale_ratio = scale.max(axis=1) / np.maximum(scale.min(axis=1), 1e-12)
         rep = "2DGS" if np.median(scale_ratio) > 20 else "3DGS"
         extra = {k: arr for k, arr in v.items() if k not in required and not k.startswith(("f_rest_", "nx", "ny", "nz"))}
+        # material and 2DGS disk normals written by to_ply_columns come back as
+        # semantic fields, not anonymous extra properties
+        albedo = roughness = metallic = disk_normal = None
+        if all(k in extra for k in ("albedo_0", "albedo_1", "albedo_2")):
+            albedo = np.stack([extra.pop("albedo_0"), extra.pop("albedo_1"), extra.pop("albedo_2")], axis=1)
+        if "roughness" in extra and np.asarray(extra["roughness"]).ndim == 1:
+            roughness = extra.pop("roughness")
+        if "metallic" in extra and np.asarray(extra["metallic"]).ndim == 1:
+            metallic = extra.pop("metallic")
+        if all(k in extra for k in ("2dgs_normal_0", "2dgs_normal_1", "2dgs_normal_2")):
+            disk_normal = np.stack([extra.pop("2dgs_normal_0"), extra.pop("2dgs_normal_1"),
+                                    extra.pop("2dgs_normal_2")], axis=1)
         obj = cls(
             name or path.stem,
             representation=rep,
             position=pos, rotation=rot, scale=scale, opacity=opac,
             sh_dc=sh_dc, sh_rest=rest, normal=normal, source_path=str(path),
+            albedo=albedo, roughness=roughness, metallic=metallic, disk_normal=disk_normal,
             extra_properties=extra,
         )
         obj.metadata["ply_header_properties"] = [p for p, _ in elems["vertex"].properties]
@@ -220,6 +233,21 @@ class GaussianObject:
         cols.update({"scale_0": ls[:, 0], "scale_1": ls[:, 1], "scale_2": ls[:, 2]})
         q = self.rotation / np.maximum(np.linalg.norm(self.rotation, axis=1, keepdims=True), 1e-12)
         cols.update({"rot_0": q[:, 0], "rot_1": q[:, 1], "rot_2": q[:, 2], "rot_3": q[:, 3]})
+        # Reconstructed / edited material lives outside the SH + scale/opacity
+        # core; without these columns every ME-xx edit was lost as soon as the
+        # asset was saved and reloaded (from_ply puts unknown columns into
+        # ``extra_properties``).  ``2dgs_normal_*`` restores a disk normal on
+        # the 2DGS path.
+        if getattr(self, "_albedo", None) is not None and len(self._albedo) == self.count:
+            alb = np.asarray(self._albedo, np.float32)
+            cols.update({"albedo_0": alb[:, 0], "albedo_1": alb[:, 1], "albedo_2": alb[:, 2]})
+        if getattr(self, "_roughness", None) is not None and len(self._roughness) == self.count:
+            cols["roughness"] = np.asarray(self._roughness, np.float32)
+        if getattr(self, "_metallic", None) is not None and len(self._metallic) == self.count:
+            cols["metallic"] = np.asarray(self._metallic, np.float32)
+        dn = getattr(self, "disk_normal", None)
+        if dn is not None and len(dn) == self.count:
+            cols.update({"2dgs_normal_0": dn[:, 0], "2dgs_normal_1": dn[:, 1], "2dgs_normal_2": dn[:, 2]})
         return cols
 
     def save(self, path: str | Path) -> Path:
@@ -405,15 +433,16 @@ class GaussianObject:
         return self.normal
 
     def rotation_matrices(self) -> np.ndarray:
-        base = rodrigues_to_mat_batch(self.rotation)
-        return base
+        """Per-gaussian rotation matrices with ``M @ v`` rotating a local axis v."""
+        return quat_wxyz_to_matrix(self.rotation)
 
     def estimate_normal(self) -> np.ndarray:
         """Per-gaussian normal = normalised thinnest axis of the gaussian."""
-        Rs = rodrigues_to_mat_batch(self.rotation)
+        Rs = self.rotation_matrices()
         thinnest = np.argmin(self.scale, axis=1)  # (N,)
-        # columns of R are the local axes
-        n = Rs[np.arange(len(Rs)), :, thinnest]
+        # fancy indexing would pair the per-row index with the *row* axis;
+        # take the thinnest local axis (a column of R) for every gaussian
+        n = np.stack([Rs[i, :, thinnest[i]] for i in range(len(Rs))]) if len(Rs) else np.zeros((0, 3))
         return normalize(n).astype(np.float32)
 
     def compute_covariance_scale(self) -> None:
@@ -422,7 +451,7 @@ class GaussianObject:
 
     def compute_covariance(self) -> np.ndarray:
         """Full 3D covariance matrices (N, 3, 3)."""
-        Rs = rodrigues_to_mat_batch(self.rotation)
+        Rs = self.rotation_matrices()
         S = self.scale.astype(np.float64)
         M = Rs * S[:, None, :]
         return M @ np.transpose(M, (0, 2, 1))
@@ -635,9 +664,13 @@ class GaussianObject:
 
 
 def rodrigues_to_mat_batch(q: np.ndarray) -> np.ndarray:
+    """wxyz quaternion (N,4) -> rotation matrices (N,3,3), ``R @ v`` rotates v.
+
+    ``mat_to_quat_batch`` is the inverse of this function.
+    """
     q = np.asarray(q, dtype=np.float64)
     q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
-    x, y, z, w = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
     R = np.empty((len(q), 3, 3))
     R[:, 0, 0] = 1 - 2 * (y * y + z * z)
     R[:, 0, 1] = 2 * (x * y - z * w)
@@ -652,7 +685,13 @@ def rodrigues_to_mat_batch(q: np.ndarray) -> np.ndarray:
 
 
 def mat_to_quat_batch(R: np.ndarray) -> np.ndarray:
-    """Matrix (N,3,3) -> quaternion (N,4) in wxyz order (Shepperd's method)."""
+    """Matrix (N,3,3) -> quaternion (N,4) in wxyz order (Shepperd's method).
+
+    ``rodrigues_to_mat_batch`` is the exact inverse (``R @ v`` rotates ``v``);
+    this used to return the transposed matrix for the same quaternion, which
+    made every quaternion written through :func:`matrix_to_quat_wxyz` rotate
+    the opposite way.
+    """
     R = np.asarray(R, dtype=np.float64)
     n = len(R)
     q = np.zeros((n, 4))
@@ -662,30 +701,40 @@ def mat_to_quat_batch(R: np.ndarray) -> np.ndarray:
     tr = m00 + m11 + m22
     cond0 = tr > 0
     s = np.sqrt(np.maximum(tr[cond0] + 1.0, 1e-12)) * 2
-    q[cond0, 3] = 0.25 * s
-    q[cond0, 0] = (m21[cond0] - m12[cond0]) / s
-    q[cond0, 1] = (m02[cond0] - m20[cond0]) / s
-    q[cond0, 2] = (m10[cond0] - m01[cond0]) / s
+    q[cond0, 0] = 0.25 * s
+    q[cond0, 1] = (m21[cond0] - m12[cond0]) / s
+    q[cond0, 2] = (m02[cond0] - m20[cond0]) / s
+    q[cond0, 3] = (m10[cond0] - m01[cond0]) / s
     c1 = ~cond0 & (m00 > m11) & (m00 > m22)
     s = np.sqrt(np.maximum(1.0 + m00[c1] - m11[c1] - m22[c1], 1e-12)) * 2
-    q[c1, 3] = (m21[c1] - m12[c1]) / s
-    q[c1, 0] = 0.25 * s
-    q[c1, 1] = (m01[c1] + m10[c1]) / s
-    q[c1, 2] = (m02[c1] + m20[c1]) / s
+    q[c1, 0] = (m21[c1] - m12[c1]) / s
+    q[c1, 1] = 0.25 * s
+    q[c1, 2] = (m01[c1] + m10[c1]) / s
+    q[c1, 3] = (m02[c1] + m20[c1]) / s
     c2 = ~cond0 & ~c1 & (m11 > m22)
     s = np.sqrt(np.maximum(1.0 + m11[c2] - m00[c2] - m22[c2], 1e-12)) * 2
-    q[c2, 3] = (m02[c2] - m20[c2]) / s
-    q[c2, 0] = (m01[c2] + m10[c2]) / s
-    q[c2, 1] = 0.25 * s
-    q[c2, 2] = (m12[c2] + m21[c2]) / s
+    q[c2, 0] = (m02[c2] - m20[c2]) / s
+    q[c2, 1] = (m01[c2] + m10[c2]) / s
+    q[c2, 2] = 0.25 * s
+    q[c2, 3] = (m12[c2] + m21[c2]) / s
     c3 = ~cond0 & ~c1 & ~c2
     s = np.sqrt(np.maximum(1.0 + m22[c3] - m00[c3] - m11[c3], 1e-12)) * 2
-    q[c3, 3] = (m10[c3] - m01[c3]) / s
-    q[c3, 0] = (m02[c3] + m20[c3]) / s
-    q[c3, 1] = (m12[c3] + m21[c3]) / s
-    q[c3, 2] = 0.25 * s
+    q[c3, 0] = (m10[c3] - m01[c3]) / s
+    q[c3, 1] = (m02[c3] + m20[c3]) / s
+    q[c3, 2] = (m12[c3] + m21[c3]) / s
+    q[c3, 3] = 0.25 * s
     q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
     return q
+
+
+def matrix_to_quat_wxyz(R: np.ndarray) -> np.ndarray:
+    """3x3 matrices (N,3,3) -> wxyz quaternions (N,4); ``R @ v`` rotates ``v``."""
+    return mat_to_quat_batch(R)
+
+
+def quat_wxyz_to_matrix(q: np.ndarray) -> np.ndarray:
+    """wxyz quaternions (N,4) -> 3x3 matrices (N,3,3); ``R @ v`` rotates ``v``."""
+    return rodrigues_to_mat_batch(q)
 
 
 def gaussian_from_sh(
