@@ -172,6 +172,9 @@ def _visibility_channel(geo: Dict[str, np.ndarray], n: int, width: int, height: 
     extra).  ``alpha`` is the union of the footprints: the pixels any gaussian
     could touch.
     """
+    # one count per gaussian (0 where nothing projects): the full path fills it
+    # through ``np.bincount``, this one as a mask, but both are indexed by the
+    # object's rows so a reader can add frame to frame
     counts = np.zeros(n, dtype=np.int64)
     idxs = geo["idxs"]
     if idxs.size:
@@ -281,7 +284,7 @@ def rasterize(
     if idxs.size == 0:
         return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
                              np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
-                             np.zeros(0, dtype=np.int64))
+                             counts)
     # per-frame values (cheap views into the cached geometry)
     pos = geo["position"]
     z = geo["z"]
