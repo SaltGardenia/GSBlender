@@ -260,7 +260,7 @@ class GroundingEngine:
         """Pixel -> the gaussians under that pixel."""
         g = self.session.get(object_id)
         cam = self.session.views.get_camera(camera_id)
-        obs = self.session.perception.render(cam, g.name, channels=("gaussian_id",), save=False,
+        obs = self.session.perception.render(cam, g.name, channels=("gaussian_id", "alpha"), save=False,
                                             collect_visibility=False)
         ids = np.asarray(obs.maps["gaussian_id"])
         h, w = ids.shape[:2]
@@ -271,7 +271,13 @@ class GroundingEngine:
         patch = ids[max(0, y - r): y + r + 1, max(0, x - r): x + r + 1].reshape(-1)
         ids_hit = np.unique(patch[patch >= 0])
         if ids_hit.size == 0:
-            raise GSBlenderError(f"no gaussian under pixel ({x}, {y})", code="not_found")
+            # where the object is, so the caller can pick a pixel on it or a
+            # wider radius instead of guessing again
+            ys, xs = np.nonzero(np.asarray(obs.maps["alpha"]) > 0.05)
+            where = f"the object covers x {xs.min()}..{xs.max()}, y {ys.min()}..{ys.max()}" \
+                if xs.size else "the object is not visible from this camera"
+            raise GSBlenderError(f"no gaussian under pixel ({x}, {y}) on camera {cam.name!r}: {where}",
+                                 code="not_found")
         return self._finish(g, ids_hit, "pixel", region_name=name,
                             extra={"pixel": [x, y], "camera": cam.name, "gaussian_id": int(ids_hit[0])})
 
@@ -279,9 +285,12 @@ class GroundingEngine:
     def ground_bbox_to_region(self, bbox: Sequence[float], space: str = "world",
                               object_id: Optional[str] = None, camera_id: Optional[str] = None,
                               mode: str = "inside", name: Optional[str] = None) -> Dict[str, Any]:
-        """2D box on a camera or 3D box in world space -> region."""
+        """2D box on a camera (``space="camera"``, pixels, row 0 = top) or 3D box -> region."""
         g = self.session.get(object_id)
         b = np.asarray(bbox, dtype=np.float64).reshape(-1)
+        if space not in ("world", "camera"):
+            raise GSBlenderError(f"unknown bbox space {space!r}; use 'world' or 'camera' (pixels)",
+                                 code="bad_argument")
         if space == "world":
             if b.size != 6:
                 raise GSBlenderError("world bbox must be [xmin, ymin, zmin, xmax, ymax, zmax]", code="bad_argument")
@@ -303,7 +312,10 @@ class GroundingEngine:
         y0 = max(0, min(h - 1, y0)); y1 = max(0, min(h - 1, y1))
         patch = ids[y0:y1 + 1, x0:x1 + 1].reshape(-1)
         ids_hit = np.unique(patch[patch >= 0])
-        # projected boxes only see one side: optionally grow to the object part
+        if ids_hit.size == 0:
+            raise GSBlenderError(
+                f"no gaussian in box {[x0, y0, x1, y1]} on camera {cam.name!r}; camera boxes are "
+                f"image pixels (row 0 is the top), the image is {w}x{h}", code="not_found")
         return self._finish(g, ids_hit, "camera_box", region_name=name,
                             extra={"camera": cam.name, "bbox": [x0, y0, x1, y1], "mode": mode})
 
@@ -328,7 +340,7 @@ class GroundingEngine:
             ("text", text, {"embedder": None}),
             ("point", point, {"grow": True}),
             ("pixel", pixel, {}),
-            ("bbox", bbox, {"space": bbox_space}),
+            ("bbox", bbox, {"space": "camera" if bbox_space in ("pixel", "screen") else bbox_space}),
             ("region", region_id, {}),
         ):
             if value is None:

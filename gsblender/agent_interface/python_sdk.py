@@ -325,14 +325,6 @@ class GSBlender:
         return self.session.materials.reconstruct_material(object_id, region_id, use_prior, iterations, smooth)
 
     def reconstruct_region_material(self, region_id, object_id=None):
-        """ME-32: the region rebuild, on the approval its inner edit states.
-
-        ``reconstruct_material`` is the destructive action here (it rewrites the
-        region's material), so the token is asked for under that name and the
-        inner edit spends it once, on exactly the rows it touches.
-        """
-        g = self.session.get(object_id)
-        self.session.materials._observations(g)
         return self.session.materials.reconstruct_region_material(region_id, object_id)
     def fuse_multiview_material(self, object_id=None, region_id=None, num_views=12):
         return self.session.materials.fuse_multiview_material(object_id, region_id, num_views)
