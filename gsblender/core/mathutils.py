@@ -19,7 +19,13 @@ def normalize(v, axis: int = -1, eps: float = 1e-12) -> np.ndarray:
 
 
 def look_at(eye: Sequence[float], target: Sequence[float], up: Sequence[float] = (0.0, 0.0, 1.0)) -> np.ndarray:
-    """World-to-camera matrix (camera looks down -Z, Y up — Blender convention)."""
+    """Camera-to-world pose matrix (camera looks down -Z, Y up — Blender convention).
+
+    The rows are the camera axes expressed in world space, so ``M @ p`` takes a
+    camera-space point to world space and the inverse is the world-to-camera
+    matrix used for projection (``Camera.viewmatrix`` calls this helper).
+    Named for the convention it produces, not for a W2C transform.
+    """
     eye = np.asarray(eye, dtype=np.float64)
     target = np.asarray(target, dtype=np.float64)
     up = np.asarray(up, dtype=np.float64)
