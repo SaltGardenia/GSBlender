@@ -521,8 +521,8 @@ class SafetyEngine:
 
         ``execute_action`` returns one ``ToolResult`` whatever happens, so a
         call with no approval lands here first: a protected-region or scope
-        violation is the more specific answer, and a missing tool is a better
-        one than a missing token.
+        violation is the more specific answer, and a bad parameter or an
+        unknown tool is a better one than a missing token.
         """
         problems = self.check_parameters(args)
         if problems:
