@@ -578,3 +578,22 @@ def test_split_merge_delete_are_undoable(sdk):
     sdk.delete_region("a")
     sdk.undo_action()
     assert "a" in sdk.session.regions["probe"].material
+def test_a_parameter_constraint_judges_later_edits(sdk):
+    """ME-20 stores a range; the next edit that writes the field is refused
+    for it -- on the rows the range covers, not on every row of the object."""
+    from gsblender.core.results import ValidationError
+
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.create_region("handle", indices=list(range(6000, 7500)), object_id="probe")
+    sdk.set_parameter_constraint("roughness", 0.2, 0.8, region_id="all", apply=False)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.set_roughness(1.4, region_id="all")
+    assert excinfo.value.code == "param_out_of_range"
+    assert "a range set on" in str(excinfo.value)
+    assert sdk.set_roughness(0.5, region_id="all")["roughness"] == pytest.approx(0.5, abs=1e-5)
+    # a range on the handle does not judge the shell
+    sdk.set_parameter_constraint("metallic", 0.6, 1.0, region_id="handle", apply=False)
+    assert sdk.set_metallic(0.1, region_id="all")["metallic"] == pytest.approx(0.1, abs=1e-5)
+    with pytest.raises(ValidationError):
+        sdk.set_metallic(0.1, region_id="handle")
+    sdk.set_operation_constraints(reset=True)

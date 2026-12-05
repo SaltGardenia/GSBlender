@@ -480,10 +480,19 @@ class MaterialEngine:
     def set_parameter_constraint(self, field: str = "roughness", low: float = 0.0, high: float = 1.0,
                                  region_id: Optional[str] = None, object_id: Optional[str] = None,
                                  apply: bool = True) -> Dict[str, Any]:
-        """ME-20: constrain a parameter to a range (stored + optionally applied now)."""
+        """ME-20: constrain a parameter to a range (stored + optionally applied now).
+
+        The range is a standing rule for the object: every later edit that
+        writes ``field`` to the rows this range covers is refused when the
+        value falls outside it, whichever tool made the edit.  Pass
+        ``apply=False`` on an object with protected regions when only the rule
+        is wanted and the rows must not be touched now.
+        """
         g = self.session.get(object_id)
         c = g.metadata.setdefault("constraints", {}).setdefault(region_id or "*", {})
         c[field] = [float(low), float(high)]
+        # the safety layer enforces it on every edit's rows, not only here
+        self.session.safety.add_param_range(g.name, field, low, high, region_id)
         out = {"region": region_id, "field": field, "range": [low, high]}
         if apply:
             g2, idx = self._resolve(g.name, region_id, None)
