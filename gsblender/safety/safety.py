@@ -61,9 +61,17 @@ class SafetyEngine:
             "require_approval": False,
         }
         self._approvals: Dict[str, Dict[str, Any]] = {}
+        # tokens granted but not yet spent, in grant order: execute_action hands
+        # one down to the call it wraps, and a direct call claims the oldest one
+        # for its own action
+        self._approval_order: List[str] = []
         self._pending: Dict[str, Dict[str, Any]] = {}
         #: actions whose outer entry point already spent its approval
         self.approval_actions: set = set()
+        #: the spent token ``begin_call`` hands to an engine that edits a
+        #: reversible action source of truth itself (the engine re-checks the
+        #: rows, and a spent token cannot be checked again)
+        self.approval_handoff: Dict[str, str] = {}
         #: running approved calls (nested tools inherit the approval)
         self.running_approved: List[str] = []
         self.approved = False
@@ -153,7 +161,8 @@ class SafetyEngine:
             "affected": affected,
             "ratio": float(len(scope_rows) / max(int((~g.deleted).sum()), 1)),
             "bounds": bbox,
-            "protected_overlap": self._protected_overlap(g, scope_rows),
+            "protected_overlap": self._protected_overlap(g, rows),
+            "protected_violations": self._protected_overlap(g, scope_rows),
             "reversible": kind == REVERSIBLE,
             "requires_approval": kind == DESTRUCTIVE,
             "missing_arguments": self._missing(action, args),
@@ -240,8 +249,11 @@ class SafetyEngine:
             outside = int(len(np.setdiff1d(rows, declared, assume_unique=False)))
             if outside:
                 problems.append(f"{outside} gaussians outside the declared scope")
-        if prev.get("protected_overlap") and prev["kind"] != READ_ONLY:
-            problems.append("touches protected region(s): " + ", ".join(prev["protected_overlap"]))
+        # the protected rows that are actually in the action's scope: a region
+        # holding the object's whole surface would otherwise make every edit
+        # of it illegal, and the read-only description is not an edit at all
+        if prev.get("protected_violations"):
+            problems.append("touches protected region(s): " + ", ".join(prev["protected_violations"]))
         if prev.get("missing_arguments"):
             problems.append("missing arguments: " + ", ".join(prev["missing_arguments"]))
         cap = self.constraints.get("max_affected_ratio")
@@ -332,13 +344,17 @@ class SafetyEngine:
                                 reason: str = "", approve: bool = False,
                                 token: Optional[str] = None) -> Dict[str, Any]:
         """Request (and, with ``approve=True``, grant) a one-shot approval token."""
-        prev = self.estimate_action_impact(action, args) if self.classify(action) != READ_ONLY             else self.preview_action(action, args)
+        prev = self.estimate_action_impact(action, args) if self.classify(action) != READ_ONLY \
+            else self.preview_action(action, args)
         if approve:
             tok = str(uuid.uuid4())[:8]
             self._approvals[tok] = {"action": action, "args": args or {}, "granted_at": time.time(),
                                     "used": False}
+            self._approval_order.append(tok)
             return {"action": action, "approved": True, "token": tok, "risk": prev["risk"],
-                    "affected": prev["affected"], "reason": reason}
+                    "affected": prev["affected"], "reason": reason,
+                    "message": ("run it with execute_action(action, args, approval=token), or call the "
+                                "tool directly: its own edit claims this token for its rows")}
         out = {"action": action, "approved": False, "risk": prev.get("risk", 0.0),
                "affected": prev["affected"], "reason": reason,
                "message": "call again with approve=True to grant a token, then pass token= to the action"}
@@ -350,6 +366,24 @@ class SafetyEngine:
             return False
         rec["used"] = True
         return True
+
+    def claim_approval(self, action: str) -> Optional[str]:
+        """The oldest unspent token granted for ``action``, spent by this call.
+
+        ``request_action_approval(approve=True)`` hands an agent a token; a
+        wrapper that does not take a ``token`` argument itself (a one-call tool
+        like ``reconstruct_region_material``) still stands on it -- otherwise
+        the token the agent was told to obtain would be unusable.
+        """
+        for tok in list(self._approval_order):
+            rec = self._approvals.get(tok)
+            if rec is not None and rec["used"]:
+                self._approval_order.remove(tok)
+            elif rec is not None and rec["action"] == action:
+                self._approval_order.remove(tok)
+                rec["used"] = True
+                return tok
+        return None
 
     def running_with_approval(self, fn, action: str, args: Dict[str, Any], token: Optional[str]) -> Any:
         """Execute ``fn(**args)`` if a destructive action is approved."""
@@ -415,8 +449,29 @@ class SafetyEngine:
         return out
 
     # ------------------------------------------------------------ agent guard
+    def check_free_rules(self, action: str, args: Dict[str, Any],
+                         target: Optional[str] = None) -> Dict[str, Any]:
+        """The rules a destructive approval never lifts: protection and scope.
+
+        ``target`` is the object the call resolved; the guard reads the
+        arguments as they are plus that object, because a partial dict (no
+        object, no region) would otherwise judge the selection instead of what
+        the call edits.
+        """
+        if action in self.constraints.get("forbidden_tools", set()):
+            raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
+        prev = self.preview_action(action, {"object_id": target, **args})
+        if prev.get("protected_violations"):
+            raise ValidationError("touches protected region(s): " + ", ".join(prev["protected_violations"]),
+                                  code="protected")
+        cap = self.constraints.get("max_affected_ratio")
+        if cap is not None and prev["ratio"] > cap:
+            raise ValidationError(f"affects {prev['ratio']:.1%}, above the {cap:.0%} cap",
+                                  code="scope_violation")
+        return prev
+
     def guard(self, action: str, args: Dict[str, Any], token: Optional[str] = None,
-              inherited: bool = False) -> None:
+              inherited: bool = False, target: Optional[str] = None) -> None:
         """Raise before a mutating call that breaks the standing rules.
 
         * parameter ranges apply to every mutating call,
@@ -445,22 +500,43 @@ class SafetyEngine:
             self.approval_actions.discard(action)
             self.approved = True
             return
-        prev = self.preview_action(action, args)
-        if prev.get("protected_overlap"):
-            raise ValidationError("touches protected region(s): " + ", ".join(prev["protected_overlap"]),
-                                  code="protected")
-        cap = self.constraints.get("max_affected_ratio")
-        if cap is not None and prev["ratio"] > cap:
-            raise ValidationError(f"affects {prev['ratio']:.1%}, above the {cap:.0%} cap",
-                                  code="scope_violation")
+        # (``inherited`` edits go through the same protected / scope checks)
+        self.check_free_rules(action, args, target)
         if kind != DESTRUCTIVE:
             return
-        if inherited or self.consume_approval(token or "", action):
+        # a token that is spent but was not reported as spent (``claim_approval``
+        # hands it over already spent) is still this call's own approval: the
+        # token is bound to the action and to the call that claims it
+        spent_claim = token and (self._approvals.get(token) or {}).get("action") == action
+        if inherited or self.consume_approval(token or "", action) or spent_claim:
             # nested inside an approved call, or this call's own token
             self.approved = True
             return
         raise ValidationError(f"{action} is destructive; request_action_approval(approve=True) first",
                               code="approval_required")
+
+    def refuse_without_approval(self, action: str, args: Dict[str, Any],
+                                target: Optional[str] = None) -> None:
+        """The destructive refusal, after every rule that does not depend on one.
+
+        ``execute_action`` returns one ``ToolResult`` whatever happens, so a
+        call with no approval lands here first: a protected-region or scope
+        violation is the more specific answer, and a missing tool is a better
+        one than a missing token.
+        """
+        problems = self.check_parameters(args)
+        if problems:
+            raise ValidationError("; ".join(problems), code="param_out_of_range")
+        if action in self.constraints.get("forbidden_tools", set()):
+            raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
+        if "unknown action" not in self._missing(action, args):
+            self.check_free_rules(action, args, target)
+        raise ValidationError(f"{action} is destructive; request_action_approval(approve=True) first",
+                              code="approval_required")
+
+    def is_destructive(self, action: str) -> bool:
+        """Whether the destructive refusal (and its approval) applies."""
+        return self.classify(action) == DESTRUCTIVE
 
     def begin_call(self, action: str, token: Optional[str]) -> Optional[str]:
         """Outer entry point (execute_action): check that the call *may* proceed.
@@ -474,6 +550,11 @@ class SafetyEngine:
         """
         if not token:
             return None
+        if action in self.approval_actions:
+            # an earlier accepted call handed this exact action its token; the
+            # engine's own guard spends it on the rows the call really touches
+            self.approval_actions.discard(action)
+            return self.approval_handoff.get(action) or token
         if self.classify(action) == DESTRUCTIVE:
             rec = self._approvals.get(token)
             if rec is None or rec["used"] or rec["action"] != action:
@@ -484,6 +565,7 @@ class SafetyEngine:
         # a token issued for this action can also be spent here
         if self.consume_approval(token, action):
             self.approval_actions.add(action)
+            self.approval_handoff[action] = token
             return None
         raise ValidationError(
             f"approval token {token!r} does not belong to {action!r}", code="approval_mismatch")

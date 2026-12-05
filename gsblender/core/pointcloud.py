@@ -376,7 +376,8 @@ def knn(points: np.ndarray, queries: np.ndarray, k: int, exclude_self: bool = Tr
             idx_e, d_e = _knn_exact(points, qpts[sub], k, exclude_self)
             found_idx[sub] = idx_e
             found_d[sub] = d_e
-    return found_idx, found_d
+    # ``(indices, distances)``, like ``_knn_exact`` and every caller's ``nb, nd``
+    return found_idx, found_d.astype(np.float64)
 
 
 @dataclass

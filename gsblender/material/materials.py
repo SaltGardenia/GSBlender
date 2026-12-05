@@ -1,4 +1,4 @@
-"""PBR material editing (ME-01 ... ME-34).
+"""PBR material editing (ME-01 ... ME-35).
 
 Three operation granularities are accepted everywhere, either explicitly as
 ``indices``/``target`` or implicitly as the current selection:
@@ -62,9 +62,13 @@ class MaterialEngine:
         # only the value actually written goes to the range check: editors pass
         # the raw argument, which may be a relative ``scale``
         guard = {"indices": details.get("indices")}
-        rid = getattr(self, "_last_target", {}).get("region_id")
+        last = getattr(self, "_last_target", None) or {}
+        rid = last.get("region_id")
         if rid:
             guard["region_id"] = rid
+        # the engine resolved the object; the guard judges rows of the same one
+        # even when the caller left it to the active object
+        target = last.get("object_id") or target
         for key in ("albedo", "roughness", "metallic"):
             if key in details and details.get("scale", 1.0) == 1.0:
                 value = details[key]
@@ -72,8 +76,14 @@ class MaterialEngine:
                     guard[key] = float(value)
                 except (TypeError, ValueError):
                     guard[key] = value
-        self.session.safety.guard(action, guard, token=self._pending_token(action),
-                                  inherited=bool(self.session.safety.running_approved))
+        token = self._pending_token(action)
+        if token is None and not self.session.safety.running_approved:
+            # no outer call handed one down: this tool stands on its own
+            # approval, which its call ring guarded before reaching here
+            token = self.session.safety.claim_approval(action)
+        self.session.safety.guard(action, guard, token=token,
+                                  inherited=bool(self.session.safety.running_approved),
+                                  target=target)
         before = self.session.actions.snapshot()
         try:
             out = fn()
@@ -98,7 +108,9 @@ class MaterialEngine:
         return f"{oid}:{region_id}" if region_id else oid
 
     def _region_target(self, oid: str, region_id: Optional[str]) -> str:
-        return region_id or oid
+        # the object whose rows are edited: a region is a scope inside it, not
+        # a different target (``_edit`` passes the region separately)
+        return oid
 
     def _baseline(self, g: GaussianObject, field: str) -> Dict[str, np.ndarray]:
         store = g.metadata.setdefault("region_baseline", {})
@@ -191,10 +203,17 @@ class MaterialEngine:
         g, idx = self._resolve(object_id, region_id, None)
         conf = g.metadata.get("material_confidence")
         if conf is None:
-            raise GSBlenderError(
-                "no material confidence available yet; run reconstruct_material / estimate_* first",
-                code="no_confidence",
-            )
+            # no pass has written a confidence yet.  That is an answer, not a
+            # failure: report the field as unknown so a plan can act on it
+            # instead of dying on a read
+            return {
+                "object": g.name, "region": region_id, "count": int(len(idx)),
+                "available": False,
+                "message": "no material confidence recorded yet; run estimate_material_confidence "
+                           "(or reconstruct_material / estimate_*) to write one",
+                "mean_confidence": None, "low_confidence_ratio": None,
+                "uncertainty_roughness": None,
+            }
         c = np.asarray(conf)[idx]
         return {
             "object": g.name, "region": region_id, "count": int(len(idx)),
@@ -818,6 +837,58 @@ class MaterialEngine:
             }
 
         return self._edit("reconstruct_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def estimate_sh_base_colour(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                num_views: int = 12, resolution: int = 256, elevations=None,
+                                remove_specular: bool = True, min_confidence: float = 0.0,
+                                ) -> Dict[str, Any]:
+        """ME-35: SH -> PBR base colour from the views that *show* each splat.
+
+        The material readers ME-28..31 de-light the SH DC term with one
+        lighting sample per splat.  A shaded 3DGS stores its lighting in the
+        SH *as a function of the view*, so that is exactly the information
+        this pass uses (``gsblender.material.base_colour``): every orbit view
+        contributes the splats its owner map shows, each read along the
+        splat-to-eye direction the renderer shades it with and divided by the
+        renderer's own white-Lambertian probe at that splat; a splat every
+        view hid is read in its normal's neighbourhood instead.  Splats a
+        view hid behind another are not readings of the point (the raster's
+        occlusion, not an assumption), saturated reads carry no information
+        and do not vote, and a splat with no readable read takes its nearest
+        well-read neighbour's value (``unexplained``).
+
+        The pass renders, so it is prepared before the edit opens; with
+        ``region_id`` only that region's splats are written.
+        """
+        g, idx = self._resolve(object_id, region_id, None)
+        from gsblender.material import base_colour as bc
+
+        # the multi-view pass renders: run it before ``_edit`` opens
+        result = bc.sh_to_base_colour(self.session, g.name, num_views=num_views,
+                                      resolution=resolution, elevations=elevations,
+                                      remove_specular=remove_specular)
+
+        def fn():
+            a = np.array(g.albedo, dtype=np.float64)
+            seen = np.asarray(result["seen"])[idx]
+            conf = np.asarray(result["confidence"])[idx]
+            take = seen & (conf >= float(min_confidence))
+            est = np.asarray(result["albedo"], dtype=np.float64)[idx]
+            a[idx[take]] = est[take]
+            g.albedo = a
+            g.metadata["albedo_source"] = bc.BASE_COLOUR_METHOD
+            material_conf = np.array(g.metadata.get("material_confidence",
+                                                    np.ones(g.count, dtype=np.float32)), dtype=np.float32)
+            material_conf[idx[take]] = np.maximum(material_conf[idx[take]], np.clip(conf[take], 0, 1))
+            material_conf[idx[~take]] = np.minimum(material_conf[idx[~take]], 0.3)
+            g.metadata["material_confidence"] = material_conf
+            out = bc.summary(result)
+            out.update({"updated": int(take.sum()), "unobserved": int((~take).sum()),
+                        "region": region_id})
+            return out
+
+        return self._edit("estimate_sh_base_colour", self._region_target(g.name, region_id),
+                          {"indices": idx}, fn)
 
     def reconstruct_region_material(self, region_id: str, object_id: Optional[str] = None,
                                     use_prior: bool = True) -> Dict[str, Any]:

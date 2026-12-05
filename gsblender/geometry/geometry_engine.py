@@ -80,12 +80,20 @@ class GeometryEngine:
         # ``execute_action``; nested edits inherit it (``running_approved``),
         # which is only true while *another* edit is on the stack
         token = self._pending_token(action)
+        # no outer call handed one down: this tool stands on its own approval
+        claimed = token is None and not self.session.safety.running_approved
+        if claimed:
+            token = self.session.safety.claim_approval(action)
         guard_args = {"indices": np.asarray(idx)}
         if object_id is not None:
             # the guard must look at the object the edit was resolved on, not
             # at whatever happens to be active
             guard_args["object_id"] = object_id
-        self.session.safety.guard(action, guard_args, token)
+        safety = self.session.safety
+        if safety.is_destructive(action) and token is None and not safety.running_approved:
+            # nothing was granted for this direct call
+            safety.refuse_without_approval(action, guard_args, object_id)
+        safety.guard(action, guard_args, token, inherited=bool(safety.running_approved))
         before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:
@@ -728,16 +736,21 @@ class GeometryEngine:
                         spread=spread)
 
     # ----------------------------------------------------------- GE-19-ish
-    def validate_material_geometry(self, region_id: str, object_id: Optional[str] = None,
+    def validate_material_geometry(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
                                    check_normal: bool = True, check_surface_connectivity: bool = True,
                                    check_boundary: bool = True) -> Dict[str, Any]:
         """Geometry/material pre-flight checks used before a region edit is committed."""
         g = self.session.get(object_id)
-        rs = self.session.regions.get(g.name)
-        if rs is None:
-            raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
-        m = rs.mask(region_id)
-        idx = np.nonzero(m)[0]
+        if region_id is None:
+            # no region named: the checks apply to the whole object, which is
+            # what a caller without regions can still ask for
+            idx = np.nonzero(~g.deleted)[0]
+        else:
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+            m = rs.mask(region_id)
+            idx = np.nonzero(m)[0]
         result: Dict[str, Any] = {"region": region_id, "count": int(len(idx)), "checks": {}, "ok": True}
         if len(idx) < 2:
             result["ok"] = False
@@ -757,7 +770,7 @@ class GeometryEngine:
             result["checks"]["connectivity"] = {"ok": ok, "components": len(comps),
                                                 "sizes": sorted([len(c) for c in comps], reverse=True)[:5]}
             result["ok"] &= ok
-        if check_boundary:
+        if check_boundary and region_id is not None:
             from gsblender.core.selection_util import boundary_band
 
             band = boundary_band(g, m)
