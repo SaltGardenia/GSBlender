@@ -145,3 +145,19 @@ def test_pixel_bbox_space_is_fixed_before_the_box_is_read(sdk):
     box = [0, 0, cam.width - 1, cam.height - 1]
     out = sdk.ground_multimodal_query(bbox=box, bbox_space="pixel", object_id="probe", name="mm")
     assert out["gaussians"] > 0
+
+
+def test_region_listing_and_keyword_targets(sdk):
+    """The wrappers the catalogue prints are callable the way the catalogue
+    prints them, and a plan can ask which regions exist."""
+    sdk.create_region("all", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("tip", indices=list(range(3000, 3600)), object_id="probe")
+    listed = sdk.list_regions("probe")
+    assert listed["object"] == "probe"
+    assert {(r["name"], r["count"]) for r in listed["regions"]} == {("all", 3000), ("tip", 600)}
+    assert sdk.list_regions()["objects"]["probe"][0]["name"] in ("all", "tip")
+    assert sdk.convert_gaussian_representation(representation="2DGS", object_id="probe")["representation"] == "2DGS"
+    empty = sdk.create_region("nothing", indices=[], object_id="probe")
+    assert empty["count"] == 0
+    check = sdk.validate_material_geometry("nothing", object_id="probe")
+    assert check["ok"] is False and "no gaussians" in check["checks"]["size"]["message"]
