@@ -46,12 +46,27 @@ class GSBlender:
         return {"object": g.name, "representation": g.representation, "gaussian_count": g.count,
                 "bounds": g.bounds(), "source": str(path)}
 
-    def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None) -> Dict[str, Any]:
+    def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None,
+                   sidecar: bool = True) -> Dict[str, Any]:
+        """Write the asset; with ``sidecar`` also its provenance and regions.
+
+        A PLY holds gaussians + material columns only, so the regions and the
+        ``metadata`` an agent wrote (``albedo_source``, region structure) would
+        be gone after ``load_asset``.  Two JSON files next to it restore them:
+        ``<name>.gsblender.json`` (metadata) and ``<name>.gsblender.regions.json``
+        (also importable alone with ``import_region_annotations``).
+        """
         g = self.session.get(object_id)
         out = Path(path) if path else (self.session.artifact_dir("assets") /
                                        f"{g.name}.{'ply' if format in (None, 'ply') else format}")
         g.save(out)
-        return {"object": g.name, "path": str(out), "gaussian_count": g.count}
+        result = {"object": g.name, "path": str(out), "gaussian_count": g.count, "sidecar": None, "regions": None}
+        if sidecar:
+            result["sidecar"] = str(g.save_sidecar(out))
+            if g.name in self.session.regions:
+                result["regions"] = self.session.interop.save_region_annotations(
+                    path=out.with_name(out.stem + ".gsblender.regions.json"), object_id=g.name)["path"]
+        return result
 
     def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
         return tool_specs(group, layer)
@@ -498,6 +513,9 @@ class GSBlender:
     def export_region_annotations(self, path=None, object_id=None):
         return self.session.interop.save_region_annotations(path, object_id)
 
+    def import_region_annotations(self, path, object_id=None, rename_existing=False):
+        return self.session.interop.import_region_annotations(path, object_id, rename_existing)
+
     def validate_asset_compatibility(self, spec=None, required=None, object_id=None):
         return self.session.interop.validate_asset_compatibility(spec, required, object_id)
 
@@ -932,6 +950,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "export_gaussian_asset": _spec("IO-02", "interop", "export", "sdk", "Write gaussians and the asset spec.", mutates=True),
     "convert_gaussian_representation": _spec("IO-03", "interop", "convert", "sdk", "3DGS <-> 2DGS conversion.", mutates=True),
     "export_material_metadata": _spec("IO-04", "interop", "export", "sdk", "Per-region PBR values and BRDF adapter.", mutates=True),
+    "import_region_annotations": _spec("IO-05b", "interop", "import", "sdk",
+                                       "Read back region annotations written by export_region_annotations.", mutates=True),
     "export_region_annotations": _spec("IO-05", "interop", "export", "sdk", "Region names, semantics and gaussian ids.", mutates=True),
     "validate_asset_compatibility": _spec("IO-06", "interop", "validate", "sdk", "Can a consumer's requirements load this asset?"),
     "describe_asset_file": _spec("IO-07", "interop", "validate", "sdk", "Inspect a file without loading it."),

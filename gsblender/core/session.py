@@ -171,6 +171,10 @@ class Session:
         if not path.exists():
             raise GSBlenderError(f"asset not found: {path}", code="not_found")
         obj = GaussianObject.load(path, name=name)
+        obj.source_path = str(path)
+        # provenance an asset carries next to it (save_asset writes it); a
+        # re-export by another tool changes the count and the sidecar is ignored
+        has_sidecar = obj.apply_sidecar(path)
         if representation:
             obj.representation = representation.upper()
         if name:
@@ -193,7 +197,47 @@ class Session:
         self.objects[obj.name] = obj
         self.active_object = obj.name
         self.selected = np.ones(obj.count, dtype=bool)
+        if has_sidecar:
+            self._restore_sidecar_regions(obj)
         return obj
+
+    def _restore_sidecar_regions(self, obj: "GaussianObject") -> None:
+        """Re-create the regions recorded next to the asset by ``save_asset``."""
+        import json
+        from pathlib import Path as _Path
+
+        from gsblender.selection.regions import Region, RegionSet
+
+        sidecar = obj.sidecar_path(obj.source_path)
+        regions_file = _Path(str(sidecar).replace(".gsblender.json", ".gsblender.regions.json"))
+        if not regions_file.exists():
+            return
+        try:
+            payload = json.loads(regions_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        regions = payload.get("regions") or {}
+        if not regions:
+            return
+        if "regions" in self.__dict__ and isinstance(self.__dict__["regions"].get(obj.name), RegionSet):
+            return  # the caller created regions already
+        rs = RegionSet(self, obj.name)
+        for name, spec in regions.items():
+            rows = np.asarray(spec.get("rows", []), dtype=np.int64)
+            rows = rows[(rows >= 0) & (rows < int(obj.count))]
+            if not rows.size:
+                continue
+            mask = np.zeros(int(obj.count), dtype=bool)
+            mask[rows] = True
+            kind = spec.get("kind") or "material"
+            rs._space(kind)[name] = Region(
+                name=name, kind=kind, parent=spec.get("parent"), mask=mask,
+                description=spec.get("description", ""), tags=dict(spec.get("tags") or {}),
+                material_target=dict(spec.get("material_target") or {}),
+            )
+        if rs.material or rs.component:
+            self.regions[obj.name] = rs
+            obj.metadata["regions_restored_from"] = str(regions_file)
 
     def get(self, object_id: Optional[str] = None) -> GaussianObject:
         name = object_id or self.active_object
