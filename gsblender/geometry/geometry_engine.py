@@ -13,7 +13,10 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-from gsblender.core.gaussian import GaussianObject, mat_to_quat_batch, rodrigues_to_mat_batch
+from gsblender.core.gaussian import (
+    GaussianObject, mat_to_quat_batch, matrix_to_quat_wxyz, quat_wxyz_to_matrix,
+    rodrigues_to_mat_batch,
+)
 from gsblender.core.mathutils import normalize, rotation_axis_angle
 from gsblender.core.pointcloud import knn
 from gsblender.core.results import GSBlenderError
@@ -99,8 +102,9 @@ class GeometryEngine:
             from gsblender.core.mathutils import euler_zyx_deg
 
             R = euler_zyx_deg(np.asarray(euler_deg, float))
-            q = mat_to_quat_batch(R[None])[0]
+            q = matrix_to_quat_wxyz(R[None])[0]
         elif quaternion is not None:
+            # wxyz everywhere: the documented API, GaussianObject.rotation and PLY
             q = np.asarray(quaternion, float).reshape(-1)
         else:
             raise GSBlenderError("provide quaternion or euler_deg", code="bad_args")
@@ -108,12 +112,17 @@ class GeometryEngine:
 
         def fn():
             if delta:
-                dq = mat_to_quat_batch(rodrigues_to_mat_batch(q[None]))
-                # q_delta * q_current
-                R = rodrigues_to_mat_batch(g.rotation[idx].astype(np.float64))
-                newR = dq[0] @ R
-                g.rotation[idx] = mat_to_quat_batch(newR).astype(np.float32)
+                # rotate about a world axis: R_new = R_delta @ R_current
+                # (dq @ R would apply the delta about the gaussian's own axis)
+                if q.size != 4:
+                    raise GSBlenderError("a quaternion needs 4 components", code="bad_args")
+                dq = quat_wxyz_to_matrix(q[None])              # (1, 3, 3)
+                R = quat_wxyz_to_matrix(g.rotation[idx].astype(np.float64))  # (k, 3, 3)
+                newR = dq @ R
+                g.rotation[idx] = matrix_to_quat_wxyz(newR).astype(np.float32)
             else:
+                if q.size != 4:
+                    raise GSBlenderError("a quaternion needs 4 components", code="bad_args")
                 g.rotation[idx] = q
             return {"updated": int(len(idx)), "quaternion": q.tolist()}
 
@@ -182,7 +191,19 @@ class GeometryEngine:
         pivot = np.asarray(pivot, float)
         M = np.eye(4)
         if rotation_deg is not None:
-            R = rotation_axis_angle(np.asarray(rotation_deg, float)[:3], np.deg2rad(float(np.asarray(rotation_deg)[3])))
+            # accept the documented XYZ euler in degrees -- [rx, ry, rz] or a
+            # scalar (Z only) -- and also an explicit axis+angle [ax, ay, az, deg]
+            r = np.atleast_1d(np.asarray(rotation_deg, float)).ravel()
+            if r.size == 4:
+                R = rotation_axis_angle(r[:3], np.deg2rad(float(r[3])))
+            elif r.size in (1, 3):
+                from gsblender.core.mathutils import euler_zyx_deg
+
+                R = euler_zyx_deg(np.zeros(3) if r.size == 1 else r)
+            else:
+                raise GSBlenderError(
+                    "rotation_deg must be [rx, ry, rz], a Z angle, or [axis_x, axis_y, axis_z, deg]",
+                    code="bad_args")
             M[:3, :3] = R
         if scale is not None:
             M[:3, :3] = M[:3, :3] * float(scale)
@@ -337,7 +358,7 @@ class GeometryEngine:
             dn[idx] = n if len(n) > 1 else n[0]
             g.disk_normal = dn
             # 2DGS: the thinnest gaussian axis must follow the disk normal
-            Rs = rodrigues_to_mat_batch(g.rotation[idx].astype(np.float64))
+            Rs = quat_wxyz_to_matrix(g.rotation[idx].astype(np.float64))
             thin = np.argmin(g.scale[idx], axis=1)
             target = dn[idx]
             for k in range(len(idx)):
@@ -349,7 +370,7 @@ class GeometryEngine:
                     if np.linalg.norm(ax) > 1e-9:
                         R = rotation_axis_angle(ax, np.arccos(c))
                         Rs[k] = R @ Rs[k]
-            g.rotation[idx] = mat_to_quat_batch(Rs).astype(np.float32)
+            g.rotation[idx] = matrix_to_quat_wxyz(Rs).astype(np.float32)
             g.normal = None
             return {"updated": int(len(idx))}
 
