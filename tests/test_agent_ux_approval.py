@@ -92,3 +92,17 @@ def test_an_approval_for_a_region_judges_the_edits_rows(tmp_path):
     assert preview["affected"] == N // 2
     out = sdk.normalize_material(region_id="half", object_id="asset")
     assert out.get("gaussians", N // 2) == N // 2
+
+
+def test_normalize_judges_the_rows_its_arguments_name(tmp_path):
+    """A whole-object pass right after a region edit must not inherit the
+    region: the caller's arguments scope what is written, so a 1% cap refuses
+    it for its own rows, not for the last edit's."""
+    sdk, _ = _sdk(tmp_path)
+    sdk.create_region("half", indices=np.arange(N // 2))
+    sdk.normalize_material(region_id="half", object_id="asset")
+    sdk.set_operation_constraints(max_affected_ratio=0.01)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.normalize_material(object_id="asset")
+    assert excinfo.value.code == "scope_violation"
+    assert sdk.preview_action("normalize_material", {"object_id": "asset"})["affected"] == N

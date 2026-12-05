@@ -89,6 +89,35 @@ def test_a_direct_destructive_call_stands_on_its_token(tmp_path):
     assert excinfo.value.code == "approval_required"
 
 
+def test_a_nested_edit_under_an_approval_is_the_edit_it_was_granted(tmp_path):
+    """A granted call's nested edits inherit its approval; nothing else does."""
+    from gsblender.core.gaussian import GaussianObject
+
+    rng = np.random.default_rng(1)
+    n = 300
+    pos = rng.uniform(-0.5, 0.5, (n, 3)).astype(np.float32)
+    other = GaussianObject("other", position=pos + 2.0, rotation=np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                           scale=np.full((n, 3), 0.01, np.float32), opacity=np.full(n, 0.9, np.float32),
+                           sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32))
+    sdk, _ = _sdk_destructive(tmp_path)
+    sdk.session.objects["other"] = other
+    sdk.session.selection.masks["other"] = np.ones(n, dtype=bool)
+    _approve_destructive(sdk)
+    safety = sdk.session.safety
+    # the estimators a reconstruction runs are nested edits of the granted call:
+    # their refusal finds the approval that call stands on
+    safety.running_approved.append("repair_gaussians")
+    try:
+        safety.refuse_without_approval("repair_gaussians", {"object_id": "asset"}, "asset")
+    finally:
+        safety.running_approved.pop()
+    # the granted call's own guard still spends the token exactly once
+    assert sdk.repair_gaussians(object_id="asset")["remaining"] > 0
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.repair_gaussians(object_id="asset")
+    assert excinfo.value.code == "approval_required"
+
+
 def _sdk_destructive(tmp_path):
     from gsblender.core.gaussian import GaussianObject
 

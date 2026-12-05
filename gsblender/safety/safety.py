@@ -375,13 +375,24 @@ class SafetyEngine:
         like ``reconstruct_region_material``) still stands on it -- otherwise
         the token the agent was told to obtain would be unusable.
         """
+        tok = self.has_unspent_approval(action)
+        if tok:
+            self._approvals[tok]["used"] = True
+        return tok
+
+    def has_unspent_approval(self, action: str) -> Optional[str]:
+        """The oldest token still granted for ``action``, left unspent.
+
+        Nested edits (a reconstruction's estimators, a smoothing pass) keep
+        finding their outer call's token here -- it was spent when that call
+        started, and the edit they run in is the one it approved.
+        """
         for tok in list(self._approval_order):
             rec = self._approvals.get(tok)
-            if rec is not None and rec["used"]:
-                self._approval_order.remove(tok)
-            elif rec is not None and rec["action"] == action:
-                self._approval_order.remove(tok)
-                rec["used"] = True
+            if rec is None or rec["used"]:
+                if rec is not None:
+                    self._approval_order.remove(tok)
+            elif rec["action"] == action:
                 return tok
         return None
 
@@ -523,7 +534,13 @@ class SafetyEngine:
         call with no approval lands here first: a protected-region or scope
         violation is the more specific answer, and a bad parameter or an
         unknown tool is a better one than a missing token.
+
+        "No approval" means none left: a direct call that was granted one
+        earlier and already stands on it is not refused -- the edit's own
+        guard then keeps it from spending beyond that call.
         """
+        if self.has_unspent_approval(action):
+            return
         problems = self.check_parameters(args)
         if problems:
             raise ValidationError("; ".join(problems), code="param_out_of_range")
