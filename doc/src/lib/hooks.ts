@@ -143,3 +143,19 @@ export function useSwipe() {
     },
   }
 }
+
+/**
+ * True once the document has scrolled away from the top. The sticky bar and
+ * the page's own top edge both key off it, so it is tracked once and passed
+ * down rather than subscribed to twice.
+ */
+export function useScrolled(threshold = 8) {
+  const [scrolled, setScrolled] = useState(false)
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > threshold)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [threshold])
+  return scrolled
+}

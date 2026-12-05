@@ -4,7 +4,7 @@ import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
 import { routeOf, to, useLocation } from './lib/router'
 import { PAGES, pageIndex, pageTitle } from './lib/site'
-import { useDirection, useNavPill, useSwipe } from './lib/hooks'
+import { useDirection, useNavPill, useScrolled, useSwipe } from './lib/hooks'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { SearchPalette } from './components/SearchPalette'
@@ -56,6 +56,7 @@ export default function App() {
   const shellRef = useRef<HTMLDivElement>(null)
   const title = t(pageTitle(path))
   const dir = useDirection()
+  const scrolled = useScrolled()
   const { drag: swipe, handlers: swipeHandlers } = useSwipe()
 
   // navigating from the sheet closes it; the new page is what they asked for
@@ -137,6 +138,7 @@ export default function App() {
             pageTitle={title}
             onSearch={() => setSearchOpen(true)}
             onMenu={() => setNavOpen(true)}
+            scrolled={scrolled}
           />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false} custom={dir}>
@@ -144,6 +146,7 @@ export default function App() {
                 key={`${path}:${lang}`}
                 id="main-start"
                 className="page"
+                data-scrolled={scrolled}
                 tabIndex={-1}
                 // the page follows the finger while a swipe is in progress, so the
                 // gesture is 1:1 instead of only landing at the end
