@@ -63,7 +63,7 @@ class MaterialEngine:
                     guard[key] = float(value)
                 except (TypeError, ValueError):
                     guard[key] = value
-        self.session.safety.guard(action, guard)
+        self.session.safety.guard(action, guard, inherited=bool(self.session.safety.running_approved))
         before = self.session.actions.snapshot()
         try:
             out = fn()
