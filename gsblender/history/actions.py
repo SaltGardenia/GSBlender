@@ -269,21 +269,37 @@ class ActionLog:
 
     # --------------------------------------------------------- application
     def _apply(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
-        src = rec.before if use_before else rec.after
-        changed = 0
-        # region structure first: a record made by create_region / merge /
-        # split carries the region set as a session-level snapshot
+        # a record that carries a region state is applied in two passes: the
+        # region set first, then the gaussian fields it changed.  An operation
+        # that only reordered regions (a rename) changed no field at all, and
+        # still has to be undoable.
+        out = self._apply_regions(rec, use_before)
+        out.update(self._apply_fields(rec, use_before))
+        self.session._bump()
+        return out
+
+    def _apply_regions(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
+        # region structure first: a record made by a region operation (GS-16 ..
+        # GS-25) carries the region set of the object it changed
         regions = rec.details.get("_regions_redo" if not use_before else "_regions_all",
                                   rec.details.get("_regions_all"))
         if isinstance(regions, dict) and all(hasattr(v, "to_dict") for v in regions.values()):
-            # session-wide snapshot: {object: RegionSet}; restore copies, the
-            # record may be applied again by a redo
+            # the regions the record names: {object: RegionSet}; restore copies
+            # of exactly those, one object at a time.  The record never replaces
+            # the whole mapping: a record from an operation on one object's
+            # regions must not drop (or roll back) another object's set, and a
+            # later apply of the same record restores the same state again.
             from gsblender.selection.regions import RegionSet
 
-            self.session.regions = {
-                k: RegionSet.from_dict(self.session, k, v.to_dict()) for k, v in regions.items()
-            }
-            changed += 1
+            for k, v in regions.items():
+                self.session.regions[k] = RegionSet.from_dict(self.session, k, v.to_dict())
+            return {"action_id": rec.action_id, "restored": "before" if use_before else "after",
+                    "fields": 1, "regions": list(regions)}
+        return {"action_id": rec.action_id, "restored": "before" if use_before else "after", "fields": 0}
+
+    def _apply_fields(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
+        src = rec.before if use_before else rec.after
+        changed = 0
         for oid, fields in src.items():
             if IS_SESSION_KEY(oid):
                 continue
@@ -309,7 +325,6 @@ class ActionLog:
                 elif sl is None or len(v) == cur_len:
                     _set_field(g, f, np.array(v))
                 changed += 1
-        self.session._bump()
         return {"action_id": rec.action_id, "restored": "before" if use_before else "after", "fields": changed}
 
     # HC-03
