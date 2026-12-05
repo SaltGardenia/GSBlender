@@ -17,6 +17,15 @@ class CameraManager:
 
     # ------------------------------------------------------------- helpers
     def get(self, camera_id: Optional[str] = None) -> Camera:
+        """Resolve a camera by name / id, or pass a :class:`Camera` through.
+
+        The SDK docstrings hand out ``cam = sdk.session.views.get_camera()`` and
+        every tool that takes ``camera_id`` accepts that object directly -- a
+        ``Camera`` is not hashable, so using it as a dict key failed with
+        ``TypeError: unhashable type: 'Camera'``.
+        """
+        if isinstance(camera_id, Camera):
+            return camera_id
         if camera_id is None:
             if not self.cameras:
                 frame = self.session.get().bounds()
@@ -27,6 +36,8 @@ class CameraManager:
                 cam.name = "camera_000"
                 self.cameras[cam.name] = cam
             return next(iter(self.cameras.values()))
+        if hasattr(camera_id, "name") and not isinstance(camera_id, str):
+            camera_id = camera_id.name
         if camera_id not in self.cameras:
             raise KeyError(f"camera {camera_id!r} not found")
         return self.cameras[camera_id]
@@ -91,11 +102,19 @@ class CameraManager:
 
     def focus_object(self, object_id: Optional[str] = None, camera_id: Optional[str] = None,
                      direction=None, margin: float = 1.25) -> Dict[str, Any]:
-        """CO-05: frame the whole object."""
+        """CO-05: frame the whole object.
+
+        When no ``camera_id`` is given a camera is created if the session has
+        none; ``created`` says whether this call made it, so a later
+        ``set_camera_pose(camera_id=...)`` never has to guess.
+        """
+        created = camera_id is None and not self.cameras
         cam = self.get(camera_id)
         _, bounds, _ = self._object_center(object_id)
         cam.frame_bounds(bounds, margin=margin, direction=direction)
-        return cam.to_dict()
+        out = cam.to_dict()
+        out["created"] = created
+        return out
 
     def focus_region(self, region_id: str, object_id: Optional[str] = None,
                      camera_id: Optional[str] = None, distance_scale: float = 0.6) -> Dict[str, Any]:
