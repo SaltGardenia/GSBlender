@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { groupsOf, toolsOfLayer } from '../lib/catalog'
 import type { LayerMeta, ToolDoc } from '../types'
 import { Code } from '../components/Code'
+import { fig } from '../lib/assets'
 import { H2, Note, Table, ToolRow, groupLabel } from '../components/doc'
 import { chapterOf, planRange } from './common'
 import { useI18n, type Translate } from '../i18n'
@@ -42,7 +43,7 @@ sdk.get_gaussian_distribution()  # PCA axes + occupancy histograms`}
       </p>
       <img
         className="doc-figure"
-        src="/kettle-views.png"
+        src={fig('kettle-views.png')}
         alt="Two views of a kettle: a random-coloured integer Gaussian ID map and the SH colour"
         loading="lazy"
       />
@@ -74,7 +75,7 @@ sdk.select_by_screen_mask(mask, cameras=turntable)   # multi-view voting`}
       </p>
       <img
         className="doc-figure"
-        src="/material-maps.png"
+        src={fig('material-maps.png')}
         alt="Albedo, roughness and metallic maps of the same teapot from identical camera pose"
         loading="lazy"
       />
@@ -114,7 +115,7 @@ sdk.reconstruct_region_material("handle")               # fills unobserved gauss
       </p>
       <img
         className="doc-figure"
-        src="/render-paths.png"
+        src={fig('render-paths.png')}
         alt="Teapot under studio light, specular-only pass, outdoor light, indoor light"
         loading="lazy"
       />

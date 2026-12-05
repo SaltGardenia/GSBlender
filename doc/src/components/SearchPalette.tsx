@@ -100,7 +100,7 @@ export function SearchPalette({ open, onClose }: { open: boolean; onClose: () =>
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: -10, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }}
-            transition={SPRING_SOFT}
+            transition={reduced ? FADE : SPRING_SOFT}
           >
             <input
               autoFocus

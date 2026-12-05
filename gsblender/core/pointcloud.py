@@ -16,120 +16,101 @@ from gsblender.core.mathutils import normalize
 
 
 class RamGrid:
-    """Lambda-ordered voxel grid with per-voxel contiguous point ranges.
+    """Voxel grid with per-voxel contiguous point ranges.
 
-    Used by :func:`knn`.  The voxel size is tied to the typical k-NN radius, so
-    a 3x3x3 neighbourhood is enough for most points; the rest get a second or
-    third pass with a larger reach.
+    Used by :func:`knn`; the cell size is chosen by the caller.  Keys are
+    int64 (``D**3`` passes 2**31 for a fine grid) and indices are clamped into
+    the keyed range, so no cell can wrap into another.
     """
 
     def __init__(self, points: np.ndarray, voxel: float):
         self.points = np.ascontiguousarray(points, dtype=np.float64)
         self.voxel = float(max(voxel, 1e-9))
+        self._offs = {}
         if len(self.points) == 0:
             self.uniq = np.zeros(0, np.int64)
             self.start = self.end = self.order = np.zeros(0, np.int64)
             self.D = 1
             self.lo = np.zeros(3)
-            self._offs = {}
             return
+        # one cell of border on every side, so a query on a point always has
+        # its own cell strictly inside the keyed range
         self.lo = self.points.min(0) - self.voxel
         self.D = int(np.floor((self.points.max(0) - self.lo) / self.voxel).max()) + 3
-        ijk = np.floor((self.points - self.lo) / self.voxel).astype(np.int64)
-        lin = (ijk[:, 0] * self.D + ijk[:, 1]) * self.D + ijk[:, 2]
+        self._index_()
+
+    def _index_(self) -> None:
+        n = len(self.points)
+        max_side = 1 << 20
+        if self.D > max_side:
+            # a cell requested by the caller can be finer than a 64-bit key
+            # allows; keep the key space valid at the cost of a coarser cell
+            self.voxel = max(float((self.points.max(0) - self.points.min(0)).max()) / (max_side - 8), self.voxel)
+            self.lo = self.points.min(0) - self.voxel
+            self.D = int(np.floor((self.points.max(0) - self.lo) / self.voxel).max()) + 3
+        ijk = np.clip(np.floor((self.points - self.lo) / self.voxel).astype(np.int64), 0, self.D - 1)
+        lin = (ijk[:, 0] * np.int64(self.D) + ijk[:, 1]) * np.int64(self.D) + ijk[:, 2]
         order = np.argsort(lin, kind="stable")
-        self.order = order
         lin_s = lin[order]
         steps = np.nonzero(np.diff(lin_s))[0] + 1
-        self.uniq = np.concatenate([[lin_s[0]], lin_s[steps]]) if len(lin_s) else np.zeros(0, np.int64)
+        self.order = order
+        self.uniq = np.concatenate([[lin_s[0]], lin_s[steps]]) if n else np.zeros(0, np.int64)
         self.start = np.concatenate([[0], steps])
-        self.end = np.concatenate([steps, [len(lin_s)]])
-        self._offs = {}
-        self._vox_cache = None
+        self.end = np.concatenate([steps, [n]])
 
-    def _retry_range(self, qc: np.ndarray, reach: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Flat exact range query used when the cached grid has a stale phase.
+    def cell_of(self, pts: np.ndarray) -> np.ndarray:
+        return np.clip(np.floor((pts - self.lo) / self.voxel).astype(np.int64), 0, self.D - 1)
 
-        The block-binned grid can miss one frontier voxel when query cells fall
-        exactly on a boundary, so a wrong-length candidate set can appear; the
-        retry recomputes the candidates directly from the point coordinates.
-        """
-        reach_radius = reach * self.voxel * 1.45
-        qa, nb, dd = [], [], []
-        for k, c in enumerate(qc):
-            d2 = np.sum((self.points - c) ** 2, axis=1)
-            sel = np.nonzero(d2 <= reach_radius * reach_radius)[0]
-            qa.append(np.full(len(sel), k, dtype=np.int64))
-            nb.append(sel)
-            dd.append(np.sqrt(d2[sel]))
-        if not qa:
-            return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
-        return np.concatenate(qa), np.concatenate(nb), np.concatenate(dd)
+    def neighborhood(self, qc: np.ndarray, reach: int):
+        """Every point of the (2r+1)^3 voxel cube around each query.
 
-    def ranges(self, qc: np.ndarray, reach: int, bucket_of_query=None,
-               cap: int = 0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Candidates for every query; falls back to an exact query on any
-        consistency error (keeps the claim "one candidate per query")."""
-        try:
-            qidx, nbrs, d = self._ranges_impl(qc, reach, bucket_of_query, cap)
-            if len(qidx) and (qidx.max() >= len(qc) or nbrs.max() >= len(self.points)):
-                raise IndexError("candidate ids out of range")
-            return qidx, nbrs, d
-        except Exception:
-            return self._retry_range(qc, reach)
-
-    def _ranges_impl(self, qc: np.ndarray, reach: int, bucket_of_query=None,
-                     cap: int = 0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return ``(query_idx, candidate_idx, candidate_dist)`` for a query chunk.
-
-        When ``bucket_of_query`` is given only the candidate voxels residing in
-        the same bucket are used (bounded-size neighbourhoods for dense clouds).
+        Returns ``(starts, counts, columns, dist)``: query ``qi`` owns
+        ``columns[starts[qi]:starts[qi] + counts[qi]]`` with distances
+        ``dist`` (world units).  Empty cubes get a zero-length block.
         """
         offs = self._offs.get(reach)
         if offs is None:
             offs = np.stack(np.meshgrid(*[np.arange(-reach, reach + 1)] * 3, indexing="ij"), -1).reshape(-1, 3)
             self._offs[reach] = offs
-        ijk = np.floor((qc - self.lo) / self.voxel).astype(np.int64)
-        keys = ijk[:, None, :] + offs[None]
-        inside = np.all((keys >= 0) & (keys < self.D), axis=2)
-        ki = np.clip(keys, 0, self.D - 1)
-        lin = np.where(inside, (ki[..., 0] * self.D + ki[..., 1]) * self.D + ki[..., 2], 0).reshape(-1)
+        nq = len(qc)
+        noff = len(offs)
+        icl = self.cell_of(qc)
+        keys = np.clip(icl[:, None, :] + offs[None], 0, self.D - 1).reshape(-1, 3)
+        lin = (keys[:, 0] * np.int64(self.D) + keys[:, 1]) * np.int64(self.D) + keys[:, 2]
         pos = np.searchsorted(self.uniq, lin)
-        np.minimum(pos, max(0, len(self.uniq) - 1), out=pos)
-        hit = (self.uniq[pos] == lin) & inside.reshape(-1)
-        cf = np.where(hit, self.end[pos] - self.start[pos], 0)
+        np.minimum(pos, max(len(self.uniq) - 1, 0), out=pos)
+        cf = np.where(self.uniq[pos] == lin, self.end[pos] - self.start[pos], 0)
         total = int(cf.sum())
+        counts = np.zeros(nq, dtype=np.int64)
         if total == 0:
-            return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
-        cell_tot = np.repeat(np.arange(len(qc) * len(offs)), cf)
+            return np.zeros(nq, dtype=np.int64), counts, np.zeros(0, np.int64), np.zeros(0)
+        cell_tot = np.repeat(np.arange(nq * noff), cf)
         local = np.arange(total) - np.repeat(np.cumsum(cf) - cf, cf)
-        gather = np.repeat(self.start[pos], cf) + local
-        qidx = cell_tot // len(offs)
-        nbrs = self.order[gather]
-        d = np.sqrt(np.sum((self.points[nbrs] - qc[qidx]) ** 2, axis=1))
-        keep = d <= reach * self.voxel * 1.45
-        if bucket_of_query is not None:
-            # cache each candidate's bucket id (CSR order is stable)
-            cb = self._vox_cache
-            if cb is None or len(cb) != len(self.points):
-                c = np.floor((self.points - self.lo) / self.voxel).astype(np.int64)
-                cb = (c[:, 0] * self.D + c[:, 1]) * self.D + c[:, 2]
-                self._vox_cache = cb
-            keep &= cb[nbrs] == bucket_of_query[qidx]
-        qidx, nbrs, d = qidx[keep], nbrs[keep], d[keep]
-        if cap and len(d) and len(d) > cap * len(qc):
-            # deterministic random thinning of dense neighbourhoods; the cap is
-            # well above the k nearest of a surface sample of this density
-            h = ((nbrs.astype(np.int64) * 2654435761) ^ (qidx.astype(np.int64) * 40503)) & 0xFFFF
-            keys = (qidx.astype(np.int64) << 16) | h
-            order = np.argsort(keys, kind="stable")
-            sq = qidx[order]
-            first = np.searchsorted(sq, sq, side="left")
-            mask = (np.arange(len(sq)) - first) < cap
-            keep = order[mask]
-            del keys, sq, first
-            qidx, nbrs, d = qidx[keep], nbrs[keep], d[keep]
-        return qidx, nbrs, d
+        qidx = cell_tot // noff
+        cols = self.order[np.repeat(self.start[pos], cf) + local]
+        d = self.points[cols] - qc[qidx]
+        dist2 = np.maximum((d * d).sum(axis=1), 0.0)
+        # A point exactly on the face between two cells of the cube is
+        # answered twice (once per cell); the two copies are at the same
+        # (zero) distance, so one suffices.  Keying the de-duplication on
+        # (query, point) avoids a sort and keeps the blocks per query.
+        if len(qidx) > nq:
+            _, first = np.unique(qidx * (len(self.points) + 1) + cols, return_index=True)
+            keep = np.sort(first)
+            qidx, cols, dist2 = qidx[keep], cols[keep], dist2[keep]
+        counts = np.bincount(qidx, minlength=nq).astype(np.int64)
+        starts = np.zeros(nq, dtype=np.int64)
+        np.cumsum(counts[:-1], out=starts[1:])
+        return starts, counts, cols, np.sqrt(dist2)
+
+    def ranges(self, qc: np.ndarray, reach: int, bucket_of_query=None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Flat ``(query_idx, candidate, distance)`` for every query.
+
+        ``bucket_of_query`` is accepted for older callers; the cube is what
+        bounds a neighbourhood, not a key that could collide.
+        """
+        starts, counts, cols, d = self.neighborhood(qc, reach)
+        return np.repeat(np.arange(len(qc)), counts), cols, d
 
 
 class SpatialHash:
@@ -237,91 +218,165 @@ def _reach_for(points: np.ndarray, k: int, samples: int = 192) -> float:
         return float(np.linalg.norm(points.max(0) - points.min(0))) * 1.1
     q = points[sample_indices(n, m, seed=1)]
     d = np.linalg.norm(q[:, None, :] - q[None, :, :], axis=2)
-    kth = np.partition(d, k, axis=1)[:, k]
+    np.fill_diagonal(d, np.inf)  # a sample point is not its own neighbour
+    # the k-th true neighbour (0-based k-1); the old `partition(d, k)[:, k]`
+    # took the (k+1)-th, which double-counted the self distance and made
+    # every caller's radius ~2x too large
+    kth = np.partition(d, k - 1, axis=1)[:, k - 1]
     return float(np.percentile(kth, 90))
+
+
+def _knn_exact(points: np.ndarray, queries: np.ndarray, k: int,
+               exclude_self: bool) -> Tuple[np.ndarray, np.ndarray]:
+    """Reference answer: distance to every point, sorted, in query batches."""
+    n = len(points)
+    if n == 0:
+        return np.full((len(queries), 0), -1, np.int64), np.full((len(queries), 0), np.inf)
+    k = int(min(k, n))
+    idx = np.full((len(queries), k), -1, np.int64)
+    dist = np.full((len(queries), k), np.inf)
+    same = exclude_self and len(points) == len(queries) and np.array_equal(points, queries)
+    for s0 in range(0, len(queries), 256):
+        q = queries[s0:s0 + 256]
+        # direct differences: the |a|^2 - 2ab + |b|^2 expansion leaves ~1e-7
+        # of residue on identical coordinates, which is visible at zero
+        dv = q[:, None, :] - points[None, :, :]
+        d2 = np.maximum((dv * dv).sum(axis=2), 0.0)
+        if same:
+            d2[np.arange(len(q)), np.arange(s0, s0 + len(q))] = np.inf
+        order = np.argsort(d2, axis=1)[:, :k]
+        idx[s0:s0 + len(q)] = order
+        dist[s0:s0 + len(q)] = np.sqrt(np.take_along_axis(d2, order, axis=1))
+    return idx, dist
 
 
 def knn(points: np.ndarray, queries: np.ndarray, k: int, exclude_self: bool = True,
         cell: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray]:
-    """Exact KNN over a voxel grid (one pass when ``queries is points``).
+    """Exact KNN: the returned neighbours are the true k nearest points.
 
-    Voxel size targets ~8k points per 3x3x3 neighbourhood, dense
-    neighbourhoods are deterministically thinned to a 400-point candidate set
-    (far above k), and unresolved points escalate to a larger reach.  The cost
-    is linear in the number of queries for a point set of one surface.
+    A voxel grid proposes candidates; a proposal is **proved** when the k-th
+    candidate is nearer than any point the searched cube cannot contain (the
+    distance to the cube's wall).  Unproved queries widen the cube (5, 7, 9
+    voxels across) and, failing that, are answered by a full scan, so the
+    result is exact whatever the cloud looks like.  Dense neighbourhoods are
+    never thinned -- thinning was what let a candidate hide the true
+    neighbour.
+
+    The cell is tied to the k-NN radius (``_reach_for``): a cell about the
+    size of that radius keeps the 3x3x3 cube small and the wall test high
+    enough to prove most queries in one pass.
 
     Returns ``(indices, distances)`` padded with ``-1`` / ``inf``.
     """
     points = np.asarray(points, dtype=np.float64)
     queries = np.ascontiguousarray(queries, dtype=np.float64)
     n = len(points)
-    k = int(min(k, max(1, n)))
-    out_idx = np.full((len(queries), k), -1, dtype=np.int64)
-    out_d = np.full((len(queries), k), np.inf)
     if n == 0 or len(queries) == 0:
-        return out_idx, out_d
+        return np.full((len(queries), 0), -1, np.int64), np.full((len(queries), 0), np.inf)
+    k = int(min(k, max(1, n)))
+    if n <= 2048:
+        return _knn_exact(points, queries, k, exclude_self)
     same = len(points) == len(queries) and np.array_equal(points, queries) and exclude_self
-    lo, hi = points.min(0), points.max(0)
-    extent = max(float((hi - lo).max()), 1e-6)
-    voxel = max((8.0 * max(k, 1) / max(n, 1)) ** (1.0 / 3.0) * extent, 1e-7)
-    if cell:
-        voxel = max(voxel, cell)
-    grid = RamGrid(points, voxel)
     qpts = points if same else queries
-    q_self = np.arange(len(points)) if same else None
     nq = len(qpts)
-    cap = max(8 * k + 16, 400)
-    q_int = np.clip(((qpts - grid.lo) / grid.voxel).astype(np.int64), 0, grid.D - 1)
-    q_bucket = (q_int[:, 0] * grid.D + q_int[:, 1]) * grid.D + q_int[:, 2]
+
+    if cell:
+        voxel = float(cell)
+    else:
+        # the cell is tied to the k-NN radius, but a cube of 27 such cells
+        # holds a few dozen points per query -- on a *surface* a 0.7-radius
+        # cell would hold ~5000, because the shell of a thin cloud is filled
+        # by the cells above and below it.  Measure the cube and shrink the
+        # cell while it holds far more than a few dozen points; the proof
+        # below still handles every query a small cell cannot prove cheaply.
+        voxel = _reach_for(points, k)
+        q = qpts[np.linspace(0, nq - 1, min(nq, 256)).astype(np.int64)]
+        for _ in range(4):
+            probe = RamGrid(points, voxel)
+            n_cand = float(probe.neighborhood(q, 1)[1].mean())
+            if n_cand <= 256.0:
+                break
+            voxel *= min((256.0 / n_cand) ** (1.0 / 3.0), 1.0)
+    grid = RamGrid(points, voxel)
+    gi = (qpts - grid.lo) / grid.voxel
+    cell_idx = grid.cell_of(qpts)
+    # distance from the query to the wall of its own cell; zero on the data's
+    # bounding box, where nothing lies beyond
+    inb = np.all((cell_idx >= 1) & (cell_idx <= grid.D - 2), axis=1)
+    room = np.where(inb, np.minimum(gi - cell_idx, cell_idx + 1 - gi).min(axis=1), 0.0) * grid.voxel
+
+    def _pairs(fill, starts, counts, cols, dist):
+        """Rows (into ``fill``), distances and candidates of every pair."""
+        rows = np.repeat(np.arange(len(fill)), counts)
+        pos = np.repeat(starts, counts) + (np.arange(len(rows))
+                                           - np.repeat(np.cumsum(counts) - counts, counts))
+        dists = dist[pos]
+        cands = cols[pos]
+        if same:
+            # point i is its own neighbour with distance zero: drop it, so the
+            # k-th lookup is over the k neighbours it would have replaced
+            dists = np.where(cands == fill[rows], np.inf, dists)
+        return rows, dists, cands
+
+    def _kth(fill, starts, counts, cols, dist):
+        """The k-th smallest distance of every block (inf below k)."""
+        out = np.full(len(fill), np.inf)
+        rows, dists, _ = _pairs(fill, starts, counts, cols, dist)
+        if len(rows) == 0:
+            return out
+        srt = np.lexsort((dists, rows))
+        rr, dd = rows[srt], dists[srt]
+        rank = np.arange(len(rr)) - np.searchsorted(rr, rr, side="left")
+        hit = rank == k - 1
+        out[rr[hit]] = dd[hit]
+        return out
+
+    def _answer(fill, starts, counts, cols, dist):
+        """Write the k nearest of each query's block into ``found_*``."""
+        rows, dists, cands = _pairs(fill, starts, counts, cols, dist)
+        idx = np.full((len(fill), k), -1, np.int64)
+        dst = np.full((len(fill), k), np.inf)
+        if len(rows):
+            srt = np.lexsort((dists, rows))
+            rr = rows[srt]
+            rank = np.arange(len(rr)) - np.searchsorted(rr, rr, side="left")
+            keep = rank < k
+            idx[rr[keep], rank[keep]] = cands[srt[keep]]
+            dst[rr[keep], rank[keep]] = dists[srt[keep]]
+        found_idx[fill] = idx
+        found_d[fill] = dst
+
     found_idx = np.full((nq, k), -1, dtype=np.int64)
     found_d = np.full((nq, k), np.inf)
     pending = np.arange(nq)
-    for reach in (1, 2, 3, 4, 6):
+    for reach in (1, 2, 3, 4):
         if pending.size == 0:
             break
-        step = 1024
-        done = []
-        for s0 in range(0, len(pending), step):
-            sub = pending[s0:s0 + step]
-            qi, ni, di = grid.ranges(qpts[sub], reach, q_bucket[sub], cap)
-            if len(qi) == 0:
-                continue
-            qa = sub[qi]
-            if q_self is not None:
-                ok = ni != qa
-                qa, ni, di = qa[ok], ni[ok], di[ok]
-                if len(qa) == 0:
-                    continue
-            # presort by (source index, quantised distance) so each query's
-            # candidates form one contiguous block; the final k are then picked
-            # on exact distances
-            # presort by source index only (stable sort keeps voxel order, a
-            # good approximation inside each query) and pick k on exact dists
-            order = np.argsort(qa, kind="stable")
-            qa, ni, di = qa[order], ni[order], di[order]
-            sub_u = np.unique(qa)
-            starts = np.searchsorted(qa, sub_u)
-            ends = np.searchsorted(qa, sub_u, side="right")
-            cnts = ends - starts
-            okq = cnts >= k
-            done.append(sub_u)
-            if okq.any():
-                fill = sub_u[okq]
-                st = starts[okq]
-                cc = cnts[okq]
-                pos = st[:, None] + np.arange(int(cc.max()))[None, :]
-                pos = np.minimum(pos, (st + cc - 1)[:, None])
-                valid = np.arange(int(cc.max()))[None, :] < cc[:, None]
-                gidx = np.where(valid, ni[pos], -1)
-                gdist = np.where(valid, di[pos], np.inf)
-                order2 = np.argsort(gdist, axis=1)
-                found_idx[fill] = np.take_along_axis(gidx, order2[:, :k], axis=1)
-                found_d[fill] = np.take_along_axis(gdist, order2[:, :k], axis=1)
-        done = np.unique(np.concatenate(done)) if done else np.zeros(0, np.int64)
-        pending = pending[~np.isin(pending, done)]
-    out_idx[:] = found_idx
-    out_d[:] = found_d
-    return out_idx, out_d
+        # the nearest point the searched cube cannot hold
+        bla = gi[pending] - (cell_idx[pending] - reach)
+        bhi = (cell_idx[pending] + reach + 1) - gi[pending]
+        bound = np.minimum(bla, bhi).min(axis=1) * grid.voxel
+        rest = []
+        for s0 in range(0, len(pending), 2048):
+            sub = pending[s0:s0 + 2048]
+            starts, counts, cols, dist = grid.neighborhood(qpts[sub], reach)
+            kth = _kth(sub, starts, counts, cols, dist)
+            ok = (counts >= k) & (kth <= bound[s0:s0 + len(sub)])
+            if reach == 1:
+                # own cell only: a query on the cell wall has the next cell's
+                # points as near as its own, so it waits for the 27-cell pass
+                ok = ok & (room[sub] > 1e-6)
+            if ok.any():
+                _answer(sub[ok], starts[ok], counts[ok], cols, dist)
+            rest.append(sub[~ok])
+        pending = np.unique(np.concatenate(rest)) if rest else np.zeros(0, np.int64)
+    if len(pending):
+        for s0 in range(0, len(pending), 512):
+            sub = pending[s0:s0 + 512]
+            idx_e, d_e = _knn_exact(points, qpts[sub], k, exclude_self)
+            found_idx[sub] = idx_e
+            found_d[sub] = d_e
+    return found_idx, found_d
 
 
 @dataclass

@@ -121,6 +121,7 @@ export const zh: Record<string, string> = {
   'Search tools, modules and concepts…': '搜索工具、模块与概念…',
   'Search documentation': '搜索文档',
   'Nothing matches “{q}”.': '没有匹配“{q}”的内容。',
+  'Filter {n} tools by name or description…': '按名称或说明筛选 {n} 个工具…',
   'Type to search.': '输入以开始搜索。',
   API: '接口',
   PAGE: '页面',

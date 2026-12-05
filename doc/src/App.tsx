@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
-import { navigate, to, useLocation } from './lib/router'
+import { routeOf, to, useLocation } from './lib/router'
 import { PAGES, pageIndex, pageTitle } from './lib/site'
-import { useNavPill } from './lib/hooks'
+import { useDirection, useNavPill, useSwipe } from './lib/hooks'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { SearchPalette } from './components/SearchPalette'
+import { MobileNav } from './components/MobileNav'
 
 import { Overview } from './pages/Overview'
 import { Quickstart } from './pages/Quickstart'
@@ -24,8 +25,24 @@ const START = PAGES.filter((p) => p.group === 'start')
 const MODULES = PAGES.filter((p) => p.group === 'module')
 const REFERENCE = PAGES.filter((p) => p.group === 'reference')
 
+/**
+ * Pages travel along the axis of the section order. `custom` is the direction
+ * of travel: +1 for "next", -1 for "previous", read from the entering page's
+ * `custom` prop by both halves of the swap.
+ */
+const PAGE_VARIANTS = {
+  enter: (dir: number) => ({ opacity: 0, x: dir * OFFSET }),
+  center: { opacity: 1, x: 0 },
+  exit: (dir: number) => ({ opacity: 0, x: -dir * OFFSET }),
+}
+const OFFSET = 24
+
+/**
+ * `location.pathname` carries the site base (`/GSBlender/` on GitHub Pages), so
+ * deep links have to be reduced to a route before lookup.
+ */
 const resolve = (path: string) => {
-  const clean = (path.split('#')[0].replace(/\/+$/, '') || '/') as string
+  const clean = (routeOf(path).split('#')[0].replace(/\/+$/, '') || '/') as string
   return PAGES.some((p) => p.path === clean) ? clean : '/'
 }
 
@@ -35,8 +52,14 @@ export default function App() {
   const path = resolve(raw)
   const reduced = useReducedMotionQuery()
   const [searchOpen, setSearchOpen] = useState(false)
+  const [navOpen, setNavOpen] = useState(false)
   const shellRef = useRef<HTMLDivElement>(null)
   const title = t(pageTitle(path))
+  const dir = useDirection()
+  const { drag: swipe, handlers: swipeHandlers } = useSwipe()
+
+  // navigating from the sheet closes it; the new page is what they asked for
+  useEffect(() => setNavOpen(false), [path])
 
   // the rail's text line, published for the bar: the brand and the capsule both
   // start there, which is what makes the two feel aligned instead of merely
@@ -108,17 +131,31 @@ export default function App() {
         {/* the rail is permanent: every page is reachable from it, always */}
         <Sidebar path={path} />
         <div className="shell__main">
-          <TopBar path={path} layer={layer} pageTitle={title} onSearch={() => setSearchOpen(true)} />
+          <TopBar
+            path={path}
+            layer={layer}
+            pageTitle={title}
+            onSearch={() => setSearchOpen(true)}
+            onMenu={() => setNavOpen(true)}
+          />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
-            <AnimatePresence mode="wait" initial={false}>
+            <AnimatePresence mode="wait" initial={false} custom={dir}>
               <motion.main
                 key={`${path}:${lang}`}
                 id="main-start"
                 className="page"
                 tabIndex={-1}
-                initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                // the page follows the finger while a swipe is in progress, so the
+                // gesture is 1:1 instead of only landing at the end
+                style={swipe ? { x: swipe } : undefined}
+                {...swipeHandlers}
+                // entering from the right leaves to the left: returning plays the
+                // same path backwards instead of a new one
+                custom={dir}
+                variants={PAGE_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
                 transition={reduced ? FADE : SPRING_SOFT}
               >
                 <Page path={path} />
@@ -146,6 +183,7 @@ export default function App() {
           </div>
         </div>
       </div>
+      <MobileNav path={path} open={navOpen} onClose={() => setNavOpen(false)} />
       <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
       <a
         className="skip"
@@ -188,6 +226,7 @@ function Page({ path }: { path: string }) {
 
 function Sidebar({ path }: { path: string }) {
   const { t } = useI18n()
+  const reduced = useReducedMotionQuery()
   const pill = useNavPill(path)
   return (
     <aside className="sidebar" aria-label={t('Documentation')}>
@@ -199,7 +238,7 @@ function Sidebar({ path }: { path: string }) {
             style={{ height: pill.height }}
             initial={false}
             animate={{ y: pill.top }}
-            transition={SPRING_SOFT}
+            transition={reduced ? FADE : SPRING_SOFT}
           />
         )}
         <div className="nav-section">{t('Start')}</div>
@@ -259,14 +298,10 @@ function Nav({
   return (
     <a
       className="nav-item"
-      href={path}
+      {...to(path)}
       data-nav-key={path}
       aria-current={active ? 'page' : undefined}
       style={hue !== undefined ? ({ ['--layer' as string]: `hsl(${hue} 66% 45%)` } as React.CSSProperties) : undefined}
-      onClick={(e) => {
-        e.preventDefault()
-        navigate(path)
-      }}
     >
       <span className="nav-item__id">{plan}</span>
       <span className="nav-item__label">{label}</span>

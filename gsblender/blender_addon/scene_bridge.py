@@ -80,6 +80,29 @@ def image_pixels(img) -> np.ndarray:
     return buf.reshape(h, w, 4)
 
 
+def load_image(path: str) -> np.ndarray:
+    """Decode any image Blender understands (EXR with ZIP/PIZ/RLE/B44/DWAA,
+    HDR, PNG, ...) into float RGBA, row 0 = top.
+
+    Blender's own loader is the reference decoder for OpenEXR, so the toolkit
+    uses it for the compressions its built-in reader does not implement.  The
+    image is loaded without changing the scene: a temporary datablock is read
+    and released again.
+    """
+    bpy = _bpy()
+    img = bpy.data.images.load(str(path), check_existing=False)
+    try:
+        if not img.has_data:
+            img.reload()
+        rgba = image_pixels(img)
+        w, h = img.size
+        if img.colorspace_settings.name.lower().startswith("srgb"):
+            rgba[..., :3] = srgb_to_linear(rgba[..., :3])
+        return rgba
+    finally:
+        bpy.data.images.remove(img)
+
+
 def material_images(obj) -> Dict[str, Any]:
     mats = [m for m in obj.data.materials if m]
     if not mats or not mats[0].use_nodes:
@@ -206,11 +229,12 @@ def camera_matrix(camera_dict: Dict[str, Any]) -> "Any":
     up = np.asarray(camera_dict.get("up", (0.0, 0.0, 1.0)), dtype=np.float64)
     f = tgt - eye
     f /= max(np.linalg.norm(f), 1e-12)
-    # right-handed basis (right, up, backward) => "right = forward x up",
-    # which is the view matrix used by the toolkit rasterizer
-    r = np.cross(f, up)
+    # right-handed basis (right, up, backward).  For Blender's "+Y up" camera
+    # the right axis is "up x forward"; "forward x up" is the mirror image and
+    # produced renders that were horizontally flipped against the rasterizer.
+    r = np.cross(up, f)
     r /= max(np.linalg.norm(r), 1e-12)
-    u = np.cross(r, f)
+    u = np.cross(f, r)
     m = np.eye(4)
     m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = r, u, -f, eye
     return Matrix([list(row) for row in m]).to_4x4()
@@ -249,12 +273,19 @@ def render(camera_dict: Dict[str, Any], out_path: str, samples: int = 32,
     cam.hide_render = False
     cam.hide_set(False)
     mw = camera_matrix(camera_dict)
-    cam.location = mw.translation
-    # exact basis through the quaternion (Euler decomposition is ambiguous)
+    # The pose goes in as a rotation + location.  Assigning ``matrix_world``
+    # and then its quaternion is NOT equivalent in Blender 5.3: reading
+    # ``matrix_world`` back after the assignment returns a transposed
+    # (mirrored) TRS matrix until the depsgraph rebuilds it, and the quaternion
+    # derived from that mirror is the 180-degree-flipped pose, so Cycles
+    # rendered the scene upside down.
     cam.rotation_mode = "QUATERNION"
     cam.rotation_quaternion = mw.to_quaternion()
     cam.location = mw.translation
     bpy.context.view_layer.update()  # matrix_world is lazily rebuilt
+    if max(abs(a - b_) for ra, rb in zip(cam.matrix_world, mw) for a, b_ in zip(ra, rb)) > 1e-3:
+        cam.matrix_world = mw
+        bpy.context.view_layer.update()
     cam.data.sensor_fit = "HORIZONTAL"
     cam.data.lens = 0.5 * cam.data.sensor_width / math.tan(
         math.radians(float(camera_dict.get("fov_x_deg", 50.0))) * 0.5)

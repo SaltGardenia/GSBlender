@@ -26,6 +26,12 @@ from gsblender.core.results import GSBlenderError, to_jsonable
 SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc", "sh_rest")
 
 
+def IS_SESSION_KEY(key: str) -> bool:
+    """``before`` / ``after`` maps hold gaussians objects plus session-level
+    snapshots (``_regions``, ``_regions_after``) keyed with a leading '_'."""
+    return key.startswith("_")
+
+
 def _field(obj, name: str):
     # material fields are *always* per gaussian: never fill them lazily while
     # snapshotting, otherwise a later edit could see a different array length
@@ -185,6 +191,8 @@ class ActionLog:
         before_brief: Dict[str, Any] = {}
         after_brief: Dict[str, Any] = {}
         for oid, snap in before.items():
+            if IS_SESSION_KEY(oid):
+                continue
             g = self.session.objects[oid]
             bidx = before_brief.setdefault(oid, {})
             aidx = after_brief.setdefault(oid, {})
@@ -192,7 +200,7 @@ class ActionLog:
                 cur = _field(g, f)
                 if np.array_equal(v, cur):
                     continue
-                if indices is not None and len(indices) and cur is not None and len(cur) == len(v):
+                if indices is not None and len(indices) and cur is not None and v is not None and len(cur) == len(v):
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
@@ -202,6 +210,8 @@ class ActionLog:
         # record canonical indices per object for undo indexing
         rec_idx = {}
         for oid in before:
+            if IS_SESSION_KEY(oid):
+                continue
             rec_idx[oid] = None if indices is None else np.asarray(indices)
         rec = OpRecord(
             action_id=self.new_id(),
@@ -219,7 +229,18 @@ class ActionLog:
             accepted=True,
             verified=verified,
         )
+        # region structure travels with the record: a key starting with "_" is
+        # a session-level snapshot, not a gaussian object.  ``_regions`` is the
+        # state to restore on undo, ``_regions_after`` on redo (optional)
+        if "_regions" in before:
+            # already a private session-wide copy: {object: RegionSet}
+            rec.details["_regions_all"] = before["_regions"]
+        if "_regions_after" in before:
+            rec.details["_regions_redo"] = before["_regions_after"]
         rec.details["_indices_by_object"] = {k: (None if v is None else v) for k, v in rec_idx.items()}
+        # records and undo_stack must hold the *same* object: undoing an action
+        # marks it rejected (``accepted = False``) and every reader
+        # (get_operation_history, rollback_iteration) looks at ``records``
         self.records.append(rec)
         self.undo_stack.append(rec)
         self.redo_stack.clear()
@@ -250,7 +271,22 @@ class ActionLog:
     def _apply(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
         src = rec.before if use_before else rec.after
         changed = 0
+        # region structure first: a record made by create_region / merge /
+        # split carries the region set as a session-level snapshot
+        regions = rec.details.get("_regions_redo" if not use_before else "_regions_all",
+                                  rec.details.get("_regions_all"))
+        if isinstance(regions, dict) and all(hasattr(v, "to_dict") for v in regions.values()):
+            # session-wide snapshot: {object: RegionSet}; restore copies, the
+            # record may be applied again by a redo
+            from gsblender.selection.regions import RegionSet
+
+            self.session.regions = {
+                k: RegionSet.from_dict(self.session, k, v.to_dict()) for k, v in regions.items()
+            }
+            changed += 1
         for oid, fields in src.items():
+            if IS_SESSION_KEY(oid):
+                continue
             g = self.session.objects.get(oid)
             if g is None:
                 continue

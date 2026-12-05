@@ -176,6 +176,10 @@ kbd {
 .skip:focus {
   top: 12px;
 }
+/* a modal owns focus; the page's own skip link must not float over it */
+body:has([role='dialog']) .skip {
+  display: none;
+}
 
 /* ------------------------------------------------------------------- shell */
 /* Desktop only. The rail is a permanent column, not an overlay: the page can
@@ -1636,4 +1640,290 @@ html[lang='zh-CN'] .lede {
   color: var(--text-3);
   border-top: 1px solid var(--sep);
   background: var(--bg-elevated);
+}
+
+/* ============================================================================
+   Interaction & material pass
+   ========================================================================== */
+
+/* ------------------------------------------------------------ materials ---
+   Weight follows surface: a structural surface (rail, sheet) is heavier than
+   an interactive one (chips, buttons). Elements that only *look* translucent
+   do not use `--material`; they use `--material-light`. */
+:root {
+  --material-light: rgba(255, 255, 255, 0.55);
+  --material-rail: rgba(250, 250, 252, 0.9);
+  /* one step deeper than the rail's blur: bigger surfaces read as thicker */
+  --material-blur-heavy: blur(28px) saturate(180%);
+  --material-scrim: color-mix(in oklab, var(--text) 26%, transparent);
+}
+:root[data-theme='dark'] {
+  --material-light: rgba(255, 255, 255, 0.06);
+  --material-rail: rgba(15, 15, 20, 0.92);
+  --material-scrim: color-mix(in oklab, #000 55%, transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --material-light: #ffffff;
+    --material-rail: #ffffff;
+    --material-blur-heavy: none;
+  }
+  :root[data-theme='dark'] {
+    --material-light: #141419;
+    --material-rail: #111116;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --material-light: #ffffff;
+    --material-rail: #ffffff;
+  }
+  :root[data-theme='dark'] {
+    --material-light: #141419;
+    --material-rail: #0a0a0e;
+  }
+}
+
+/* -------------------------------------------------------- hit targets -----
+   The drawn control stays 32px; the touch target around it is 44px, which is
+   what a finger actually aims at. */
+.icon-btn {
+  position: relative;
+}
+.icon-btn::after {
+  content: '';
+  position: absolute;
+  inset: 50% 50% 50% 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+}
+
+/* Feedback on press, not on release. */
+.icon-btn:active,
+.chip:active,
+.navcaps__item:active {
+  transform: scale(0.96);
+}
+
+/* ---------------------------------------------------- scroll edge fade ---
+   Content crosses under the floating bar; a short fade where the two meet
+   says "there is more above" without drawing a divider. */
+.dockbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 14px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms var(--ease);
+  background: linear-gradient(to bottom, var(--bg), transparent);
+  mask-image: linear-gradient(to bottom, #000 30%, transparent);
+}
+.dockbar[data-scrolled='true']::after {
+  opacity: 0.9;
+}
+
+/* -------------------------------------------------------- mobile rail ----
+   Below 900px the rail cannot sit beside the article: it would leave ~90px of
+   text column. It becomes a sheet over the content instead. */
+.menu-btn {
+  display: none;
+}
+@media (max-width: 900px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    display: none;
+  }
+  .menu-btn {
+    display: inline-grid;
+  }
+  /* the bar was pulled left to sit over the rail; with no rail there is nothing
+     to pull over, and the pull would push the whole bar off-screen */
+  .dockbar {
+    margin-left: 0;
+    padding: 10px 10px;
+    gap: 4px;
+  }
+  .dockbar__brand {
+    margin-left: 6px;
+  }
+  /* five top-level tabs cannot share the bar with the brand, the sheet button
+     and the three controls. The sheet is the navigator on a phone, so the
+     capsule steps aside rather than being squeezed to unreadable labels. */
+  .navcaps {
+    display: none;
+  }
+  .dockbar__end {
+    margin-left: auto;
+  }
+  .search-pill .label,
+  .search-pill .kbd {
+    display: none;
+  }
+  .search-pill {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
+.sheet__scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--material-scrim);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.sheet__panel {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 272px;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  border-radius: 0 var(--r-xl) var(--r-xl) 0;
+  background: var(--material-rail);
+  -webkit-backdrop-filter: var(--material-blur-heavy);
+  backdrop-filter: var(--material-blur-heavy);
+  box-shadow: var(--sh-3);
+  /* the sheet follows the finger; this hint keeps the drag on the compositor */
+  will-change: transform;
+}
+
+/* ------------------------------------------------------ tool disclosure ---
+   255 rows stay one line each until asked; the open row is the exception. */
+.tool__head {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+}
+.tool__chev {
+  margin-left: auto;
+  color: var(--text-3);
+  transition: transform 180ms var(--ease);
+}
+.tool[data-open='true'] .tool__chev {
+  transform: rotate(180deg);
+}
+.tool__fold[hidden] {
+  display: none;
+}
+.tool__head:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}
+.filter {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-elevated);
+  border: 0;
+  box-shadow: var(--sh-1);
+}
+.filter::placeholder {
+  color: var(--text-3);
+}
+.chip {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  color: var(--text-2);
+  background: var(--material-light);
+  transition:
+    color 120ms var(--ease),
+    background 120ms var(--ease),
+    transform 120ms var(--ease);
+}
+.chip:hover {
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------ lightbox ---
+   The picture grows out of the thumbnail it came from (shared `layoutId`) and
+   shrinks back into it on close. */
+.gallery__item {
+  cursor: zoom-in;
+}
+.gallery__item:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 3px;
+}
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 4vh 4vw;
+  background: var(--material-scrim);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.lightbox__frame {
+  margin: 0;
+  width: min(1100px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-l);
+  overflow: hidden;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-3);
+}
+.lightbox__frame img {
+  display: block;
+  width: 100%;
+  max-height: 74vh;
+  object-fit: contain;
+  background: #0e0e12;
+}
+.lightbox__frame figcaption {
+  padding: 14px 18px 16px;
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.lightbox__frame figcaption b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 14.5px;
+  color: var(--text);
+}
+.lightbox__close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  background: var(--material-light);
+  box-shadow: var(--sh-1);
+}
+
+/* ---------------------------------------------------------- CJK type -----
+   Chinese has no optical sizing to lean on: negative display tracking that
+   helps Latin squeezes glyphs that were already drawn tight. Body leading is
+   looser for the same reason — denser glyphs need more air between lines. */
+html[lang^='zh'] .display {
+  letter-spacing: -0.005em;
+  line-height: 1.16;
+}
+html[lang^='zh'] h2,
+html[lang^='zh'] h3 {
+  letter-spacing: 0;
+}
+html[lang^='zh'] .page {
+  line-height: 1.8;
+}
+html[lang^='zh'] .nav-section {
+  letter-spacing: 0.04em;
 }

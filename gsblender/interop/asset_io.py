@@ -308,11 +308,13 @@ class InteropEngine:
         if spec_path.exists():
             return json.loads(spec_path.read_text(encoding="utf-8"))
         if p.suffix.lower() == ".ply":
+            # read_ply returns {element: PLYData}; PLYData is not a structured
+            # array, so the vertex element is taken by name
             data = ply_io.read_ply(p)
-            vertex = next(iter(data.values()))
-            props = list(vertex.dtype.names or [])
+            vertex = data.get("vertex") or next(iter(data.values()))
+            props = [name for name, _ in vertex.properties]
             rest = len([k for k in props if k.startswith("f_rest_")])
-            return {"format": "ply", "gaussian_count": int(len(vertex)), "sh_degree": _sh_degree(rest // 3),
+            return {"format": "ply", "gaussian_count": int(vertex.count), "sh_degree": _sh_degree(rest // 3),
                     "2dgs": ("scale_0" in props and "normal_0" in props), "properties": len(props)}
         if p.suffix.lower() == ".splat":
             size = p.stat().st_size

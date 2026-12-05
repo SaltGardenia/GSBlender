@@ -1,5 +1,5 @@
 import { copyFileSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -37,17 +37,19 @@ function toolText(): Plugin {
  * GitHub Pages answers unknown paths with 404.html. The site routes on the
  * client (pushState), so a deep link such as /material only works if 404.html
  * is the same shell as index.html — the router then reads the real path.
+ *
+ * The output dir comes from the resolved config, not `join(cwd, outDir)`: a
+ * relative `--outDir` is otherwise resolved twice (once by Vite, once here).
  */
 function pagesFallback(): Plugin {
-  let outDir = 'dist'
+  let dir = 'dist'
   return {
     name: 'gsb-pages-fallback',
     apply: 'build',
     configResolved: (config) => {
-      outDir = config.build.outDir
+      dir = resolve(config.root, config.build.outDir)
     },
     closeBundle: () => {
-      const dir = join(process.cwd(), outDir)
       copyFileSync(join(dir, 'index.html'), join(dir, '404.html'))
     },
   }

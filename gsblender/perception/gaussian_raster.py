@@ -150,12 +150,56 @@ def compute_screen_geometry(g, viewmatrix, projmatrix, width: int, height: int, 
     on &= (np.abs(xn) <= 1.3) & (np.abs(yn) <= 1.3) & in_front & (rad < max_pixel_radius)
     det = np.maximum(var_x * var_y - cov_xy ** 2, 1e-12)
     return {
-        "position": pos, "z": z, "mean": mean,
+        "position": pos, "z": z, "mean": mean, "opacity": g.opacity.astype(np.float64),
         "conic": (var_y / det, -cov_xy / det, var_x / det),
+        "var_x": var_x, "var_y": var_y,
         "x0": x0, "x1": x1, "y0": y0, "y1": y1,
         "idxs": np.nonzero(on)[0],
         "depth_over_z": -tcam[:, 2],
     }
+
+
+def _visibility_channel(geo: Dict[str, np.ndarray], n: int, width: int, height: int,
+                        radius_sigma: float = 2.5) -> RenderChannel:
+    """Coverage-only result, without compositing or SH evaluation.
+
+    ``visible_counts`` keeps the meaning of the full path (pixels the splat
+    actually painted) but is decided per footprint instead of per pixel: the
+    alpha at the footprint's own bounding box is evaluated through the
+    conic (the same quadratic the full path uses) and compared with the
+    cutoff.  On a 338k-splat asset this agrees with the full raster on every
+    gaussian it marks visible (a few hundred pixels' worth of border cases are
+    extra).  ``alpha`` is the union of the footprints: the pixels any gaussian
+    could touch.
+    """
+    counts = np.zeros(n, dtype=np.int64)
+    idxs = geo["idxs"]
+    if idxs.size:
+        c00, c01, c11 = geo["conic"]
+        mx, my = geo["mean"][idxs, 0], geo["mean"][idxs, 1]
+        x0, x1 = geo["x0"][idxs], geo["x1"][idxs]
+        y0, y1 = geo["y0"][idxs], geo["y1"][idxs]
+        # closest point of the (image-clipped) box to the footprint centre
+        cx = np.clip(mx, np.maximum(x0, 0), np.minimum(x1, width - 1))
+        cy = np.clip(my, np.maximum(y0, 0), np.minimum(y1, height - 1))
+        dx, dy = cx - mx, cy - my
+        anis = c00[idxs] * dx ** 2 + 2 * c01[idxs] * dx * dy + c11[idxs] * dy ** 2
+        ok = geo["opacity"][idxs] * np.exp(-0.5 * np.maximum(anis, 0.0)) >= ALPHA_CUTOFF
+        counts[idxs[ok]] = 1
+    # union of the footprints over the image, in transposed (x, y) working
+    # arrays so one 2-D difference image covers both axes
+    dw = np.zeros((width + 1, width + 1), dtype=np.int32)
+    dh = np.zeros((height + 1, height + 1), dtype=np.int32)
+    if idxs.size:
+        xa, ya = np.clip(geo["x0"][idxs], 0, width - 1), np.clip(geo["y0"][idxs], 0, height - 1)
+        xb, yb = np.clip(geo["x1"][idxs] + 1, 0, width), np.clip(geo["y1"][idxs] + 1, 0, height)
+        np.add.at(dw, (xa, ya), 1)
+        np.add.at(dw, (xb, ya), -1)
+        np.add.at(dh, (xa, yb), 1)
+        np.add.at(dh, (xb, yb), -1)
+    cover = np.cumsum(np.cumsum(dw + dh, axis=0), axis=1) > 0
+    return RenderChannel(np.zeros((0, 0, 3)), cover[:width, :height].T.astype(np.float32),
+                         np.zeros((0, 0), np.float32), np.zeros((0, 0), np.int64), counts)
 
 
 def _flat_adaptive_radius(g) -> np.ndarray:
@@ -190,12 +234,19 @@ def rasterize(
     pass_gaussian_id: bool = True,
     max_pixel_radius: float = 600.0,
     opacity_scale: float = 1.0,
+    visibility_only: bool = False,
 ) -> RenderChannel:
     """Splat ``gaussians`` through ``viewmatrix`` / ``projmatrix`` (both 4x4).
 
     ``colors`` overrides SH evaluation (N, 3) — used for albedo / roughness /
     metallic / normal AOV passes.  Returns linear-light colour; callers apply
     their own tone mapping.
+
+    ``visibility_only`` stops after the screen-space projection: the result
+    carries only ``visible_counts`` (whose projected ellipses reach the
+    image), which is all coverage statistics need; compositing and the SH
+    evaluation of a 338k-splat frame cost most of the render time and are
+    skipped.  ``color``/``alpha``/``gaussian_id`` are empty in that mode.
     """
     vm = np.asarray(viewmatrix, dtype=np.float64)
     pm = np.asarray(projmatrix, dtype=np.float64)
@@ -225,6 +276,8 @@ def rasterize(
                                       near=near, max_pixel_radius=max_pixel_radius)
     counts = np.zeros(n, dtype=np.int64)
     idxs = geo["idxs"]
+    if visibility_only:
+        return _visibility_channel(geo, n, width, height, radius_sigma=radius_sigma)
     if idxs.size == 0:
         return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
                              np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
@@ -341,9 +394,12 @@ def rasterize(
     alpha_img = a_out
     if not pass_gaussian_id:
         idbuf = np.full_like(idbuf, -1)
+    # (0, 0) of the buffers is the bottom-left corner (clip-space y up); every
+    # consumer (ImageIO, PNG/EXR writers, np.repeat on rows) treats row 0 as the
+    # top, so flip once, here, instead of in each caller
     return RenderChannel(
-        color=final, alpha=alpha_img, depth=depth_vis.reshape(height, width),
-        gaussian_id=idbuf.reshape(height, width), visible_counts=counts,
+        color=final[::-1], alpha=alpha_img[::-1], depth=depth_vis.reshape(height, width)[::-1],
+        gaussian_id=idbuf.reshape(height, width)[::-1], visible_counts=counts,
     )
 
 

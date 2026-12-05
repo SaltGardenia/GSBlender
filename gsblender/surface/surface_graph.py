@@ -240,8 +240,11 @@ class SurfaceEngine:
         return full
 
     def _default_k(self, n: int, spacing: float) -> int:
-        # enough neighbours for a stable local frame, capped for large assets
-        return int(np.clip(np.ceil(np.log2(max(n, 2))) + 2, 6, 24))
+        # enough neighbours for a stable local frame, capped for large assets:
+        # k*n candidate distances must stay in the millions (a 338k gaussian
+        # asset used k=21, i.e. 7M distances plus an exact KNN pass)
+        cap = int(np.clip(8_000_000 // max(int(n), 1), 6, 24))
+        return int(np.clip(np.ceil(np.log2(max(n, 2))) + 2, 6, min(24, cap)))
 
     # ------------------------------------------------------------ GB-01
     def build_surface_graph(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
@@ -253,9 +256,15 @@ class SurfaceEngine:
         rows = self._mask_rows(g, region_id, component)
         if len(rows) < 2:
             raise GSBlenderError("need at least two live gaussians for a surface graph", code="too_small")
+        # the parameters a graph was built with are part of its identity
         key = f"{g.name}|{region_id}|{component}|{k or 0}|{tang_cos}|{normal_cos}|{use_visibility}"
         cached = self._cache.get(key)
         if cached is not None and cached.version == self.session.version and not rebuild:
+            # the domain entry (the one graph() resolves) must point at the
+            # graph the caller asked for; it used to be overwritten by every
+            # build, so asking for k=8 and then resolving silently answered
+            # with the default-k graph (and vice versa)
+            self.session.last_graph_key[g.name] = key
             return {"object": g.name, "nodes": cached.n, "edges": cached.n_edges(),
                     "components": len(cached.components()), "k": cached.k, "cached": True}
 

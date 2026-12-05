@@ -81,7 +81,14 @@ class RegionSet:
         return self.session.get(self.object_id)
 
     def _space(self, kind: str) -> Dict[str, Region]:
-        return self.material if kind == MATERIAL else self.component
+        if kind in (MATERIAL, COMPONENT):
+            return self.material if kind == MATERIAL else self.component
+        # to_dict() serialises with the space names; from_dict() feeds them back
+        if kind == "material":
+            return self.material
+        if kind == "component":
+            return self.component
+        raise GSBlenderError(f"unknown region space {kind!r}", code="bad_kind")
 
     def get(self, name: str, kind: Optional[str] = None) -> Region:
         if kind:
@@ -137,12 +144,30 @@ class RegionSet:
                         "confidence": r.confidence, "observed": r.observed}
                     for k, r in sp.items()}
 
+        # the keys are the *serialised* names: the live spaces are addressed with
+        # the MATERIAL / COMPONENT constants ("Material Region" / "Component
+        # Region"), so they cannot be reused as dict keys here
         return {"object": self.object_id, "material": ser(self.material), "component": ser(self.component)}
+
+    def copy(self) -> "RegionSet":
+        """Independent deep copy (masks and arrays copied) for history snapshots."""
+        out = RegionSet(self.session, self.object_id)
+        for live, copied in ((self.material, out.material), (self.component, out.component)):
+            for name, reg in live.items():
+                copied[name] = Region(
+                    name=reg.name, kind=reg.kind, parent=reg.parent,
+                    mask=None if reg.mask is None else reg.mask.copy(),
+                    confidence=reg.confidence,
+                    observed=None if reg.observed is None else np.array(reg.observed),
+                    description=reg.description, tags=dict(reg.tags),
+                    material_target=dict(reg.material_target),
+                )
+        return out
 
     @classmethod
     def from_dict(cls, session, object_id: str, d: Dict[str, Any]) -> "RegionSet":
         rs = cls(session, object_id)
-        for space in (MATERIAL, COMPONENT):
+        for space in ("material", "component"):
             for k, v in d.get(space, {}).items():
                 n = session.get(object_id).count
                 mask = None
@@ -150,7 +175,8 @@ class RegionSet:
                     mask = np.zeros(n, dtype=bool)
                     mask[np.asarray(v["mask"])] = True
                 rs._space(space)[k] = Region(
-                    name=k, kind=space, parent=v.get("parent"), mask=mask,
+                    name=k, kind=(MATERIAL if space == "material" else COMPONENT),
+                    parent=v.get("parent"), mask=mask,
                     confidence=v.get("confidence"), observed=v.get("observed"),
                     description=v.get("description", ""), tags=v.get("tags", {}),
                     material_target=v.get("material_target", {}),
@@ -163,11 +189,41 @@ class RegionManager:
         self.session = session
 
     # ------------------------------------------------------------ GS-16
+    def _region_snapshot_without(self, name: str) -> Dict[str, "RegionSet"]:
+        """Copies of the region sets with ``name`` removed from every space."""
+        out = {}
+        for oid, rs in self.session.regions.items():
+            if not isinstance(rs, RegionSet):
+                continue
+            clone = rs.copy()
+            clone.material.pop(name, None)
+            clone.component.pop(name, None)
+            out[oid] = clone
+        return out
+
+    def _region_snapshot(self) -> Dict[str, "RegionSet"]:
+        """Deep copy of every region set (masks and arrays copied).
+
+        Used by the action log to remember the region set of a record.  The
+        copies are independent: restoring them on undo / redo never touches the
+        live sets.
+        """
+        return {
+            oid: rs.copy()
+            for oid, rs in self.session.regions.items()
+            if isinstance(rs, RegionSet)
+        }
+
     def set_for(self, object_id: Optional[str] = None) -> RegionSet:
         g = self.session.get(object_id)
-        if g.name not in self.session.regions:
-            self.session.regions[g.name] = RegionSet(self.session, g.name)
-        return self.session.regions[g.name]
+        existing = self.session.regions.get(g.name)
+        # a session without regions holds the *class* on the slot; anything else
+        # that is not a live RegionSet means "no regions yet" as well
+        if not isinstance(existing, RegionSet) or "RegionSet" in type(existing).__name__ and \
+                getattr(existing, "object_id", None) != g.name:
+            existing = RegionSet(self.session, g.name)
+            self.session.regions[g.name] = existing
+        return existing
 
     def create_region(self, name: str, indices=None, mask=None, object_id: Optional[str] = None,
                       kind: str = MATERIAL, parent: Optional[str] = None, description: str = "",
@@ -189,12 +245,30 @@ class RegionManager:
             m[np.asarray(indices, dtype=np.int64)] = True
         if mask is None and indices is None:
             m = self.session.selection.get_selection(g.name).copy()
+        # snapshot before the insert: the record keeps the pre-insert set for
+        # undo, plus the post-insert copy for redo
+        regions_before = self._region_snapshot()
         reg = Region(
             name=name, kind=kind, parent=parent, mask=m, confidence=confidence, observed=observed,
             description=description, tags=dict(tags or {}), material_target=dict(material_target or {}),
         )
         rs._space(kind)[name] = reg
-        self.session._bump()
+        regions_after = self._region_snapshot()
+        # region structure is session state an agent mutates (GS-17 .. GS-25 and
+        # every ME/GE call that targets a region); record it so undo / redo and
+        # rollback restore the region set together with the gaussian fields.
+        try:
+            self.session.actions.commit(
+                "create_region", name,
+                {"region": name, "kind": kind, "gaussians": int(m.sum())},
+                # "_regions" is the undo state, "_regions_after" the redo state
+                {"_regions": regions_before, "_regions_after": regions_after},
+                indices=np.nonzero(m)[0],
+            )
+        except Exception:  # never let bookkeeping break the edit itself
+            self.session._bump()
+        else:
+            self.session._bump()
         return reg.stats(g)
 
     # ------------------------------------------------------------ GS-17
@@ -450,36 +524,53 @@ def _region_knn(g, idx: np.ndarray, k: int = 8) -> Tuple[np.ndarray, np.ndarray]
     return nb, nd
 
 
-def _connected_components(g, idx: np.ndarray, k: int = 6) -> List[np.ndarray]:
+def _connected_components(g, idx: np.ndarray, k: int = 8) -> List[np.ndarray]:
+    """Connected pieces of ``idx`` under a geometry-only spatial graph.
+
+    Every member is linked to its ``k`` nearest gaussians of the *whole object*,
+    restricted to the selection.  The previous version used ``_region_knn``,
+    which returns neighbours *outside* the selection, so no two members were
+    ever linked: a 338k-gaussian region took ~145 s and split into one piece
+    per gaussian.  The k nearest are computed with a cKDTree over the full
+    cloud, which is linear in the number of members rather than in the number
+    of candidates.
+    """
+    from gsblender.core import gpu
+
     n = len(idx)
     if n == 0:
         return []
-    nb, nd = _region_knn(g, idx, k=k)
-    pos = {int(v): i for i, v in enumerate(idx)}
-    parent = list(range(n))
+    if n == 1:
+        return [np.asarray(idx)]
+    pos = np.ascontiguousarray(g.position, dtype=np.float64)
+    count = len(pos)
+    kk = int(min(max(int(k) + 1, 2), count))
+    member = np.zeros(count, dtype=bool)
+    member[idx] = True
+    try:
+        from scipy.spatial import cKDTree
 
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
+        _d, nn = cKDTree(pos).query(pos[idx], k=kk, workers=-1)
+    except ImportError:  # pragma: no cover - scipy is a declared dependency
+        from gsblender.core.pointcloud import knn
 
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for i in range(n):
-        for j, is_out in zip(nb[i], nb[i] < 0):
-            if is_out or j < 0:
-                continue
-            o = pos.get(int(j))
-            if o is not None:
-                union(i, o)
-    comps: Dict[int, List[int]] = {}
-    for i in range(n):
-        comps.setdefault(find(i), []).append(i)
-    return [np.array(idx[c]) for c in comps.values()]
+        nn, _d = knn(pos, pos[idx], kk)
+    nn = np.asarray(nn, dtype=np.int64).reshape(len(idx), -1)
+    rank = -np.ones(count, dtype=np.int64)
+    rank[idx] = np.arange(n)
+    src = np.repeat(np.arange(n), nn.shape[1])
+    dst_global = nn.reshape(-1)
+    ok = (dst_global >= 0) & (dst_global != idx[src])
+    dst_global = dst_global[ok]
+    src = src[ok]
+    dst = rank[dst_global]
+    on = dst >= 0
+    labels = gpu.components(n, src[on], dst[on])
+    labels = np.asarray(labels, dtype=np.int64).reshape(-1)
+    if labels.size != n:  # defensive: a component pass must label every member
+        raise GSBlenderError("connectivity labelling returned the wrong size", code="internal")
+    order = np.argsort(labels, kind="stable")
+    return [np.asarray(idx[grp]) for grp in np.split(order, np.flatnonzero(np.diff(labels[order])) + 1) if grp.size]
 
 
 def _kmeans_parts(g, idx: np.ndarray, k: int, iters: int = 12) -> List[np.ndarray]:

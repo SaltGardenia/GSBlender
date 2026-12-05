@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from gsblender.core.results import Artifact
+from gsblender.core.results import GSBlenderError
 from gsblender.perception.camera import Camera
 from gsblender.perception.camera_manager import CameraManager
 from gsblender.perception.gaussian_raster import rasterize
@@ -81,17 +82,7 @@ class ViewGenerator:
                 ImageIO.save(out_dir / f"frame_{i:04d}_full.exr", to_straight(full))
             frames.append({"index": i, "path": str(p), "azimuth": cam.metadata.get("azimuth"),
                            "elevation": cam.metadata.get("elevation")})
-        video = None
-        try:
-            import imageio  # type: ignore
-
-            video = str(out_dir / "turntable.mp4")
-            with imageio.get_writer(video, fps=fps, macro_block_size=None) as w:
-                for p in thumbnails:
-                    img = np.asarray(ImageIO.load(p))
-                    w.append_data((np.clip(img, 0, 1) * 255).astype(np.uint8))
-        except Exception:
-            video = None
+        video = self._encode_video(thumbnails, out_dir / "turntable.mp4", fps)
         self.last_batch = {
             "object": g.name, "num_frames": len(frames), "frames": frames,
             "video": video, "directory": str(out_dir), "fixed_lighting": fixed_lighting,
@@ -99,6 +90,50 @@ class ViewGenerator:
         artifacts = [Artifact(kind="video", path=video)] if video else []
         artifacts += [Artifact(kind="frames_dir", path=str(out_dir))]
         return self.last_batch | {"artifacts": [a.to_dict() for a in artifacts]}
+
+    @staticmethod
+    def _encode_video(frames, path: Path, fps: int) -> Optional[str]:
+        """Encode PNG frames to an MP4, or return None when no encoder exists.
+
+        ``opencv-python`` is a declared dependency of the package, so it is the
+        primary encoder; ``imageio`` (with ffmpeg) is only a fallback.  The
+        return value is the path on success and ``None`` otherwise — it used to
+        silently ``None`` because only ``imageio`` was tried.
+        """
+        from gsblender.perception.image_io import ImageIO
+
+        imgs = []
+        for p in frames:
+            img = np.clip(np.asarray(ImageIO.load(p), dtype=np.float64), 0, 1)
+            if img.ndim == 2:
+                img = np.repeat(img[..., None], 3, axis=2)
+            imgs.append((img[..., :3] * 255).astype(np.uint8))
+        if not imgs:
+            return None
+        codecs = ("avc1", "mp4v")
+        try:
+            import cv2  # type: ignore
+
+            h, w = imgs[0].shape[:2]
+            for codec in codecs:
+                writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*codec), float(fps), (w, h))
+                if writer.isOpened():
+                    for im in imgs:
+                        writer.write(cv2.cvtColor(im, cv2.COLOR_RGB2BGR) if im.shape[2] == 3 else im)
+                    writer.release()
+                    return str(path)
+                writer.release()
+        except Exception:
+            pass
+        try:
+            import imageio.v2 as imageio  # type: ignore
+
+            with imageio.get_writer(str(path), fps=fps) as w:
+                for im in imgs:
+                    w.append_data(im)
+            return str(path)
+        except Exception:
+            return None
 
     # ------------------------------------------------------------- CO-14
     def get_view_coverage(self, object_id: Optional[str] = None, cameras: Optional[List[Camera]] = None,
@@ -115,6 +150,13 @@ class ViewGenerator:
         if not cams:
             cams = [self.get_camera()]
         res = int(resolution or self.analysis_resolution)
+        if not 8 <= res <= 4096:
+            raise GSBlenderError(f"coverage resolution must be between 8 and 4096, got {res}", code="bad_args")
+        if not cameras:
+            cams = [cams[0]]
+        elif len(cams) > 256:
+            raise GSBlenderError(f"too many cameras for coverage ({len(cams)} > 256); "
+                                 "pass a smaller set", code="bad_args")
         covered = np.zeros(g.count, dtype=bool)
         area = np.zeros(g.count)
         union = np.zeros((res, res), dtype=bool)
@@ -123,9 +165,11 @@ class ViewGenerator:
             vm, pm = cam.viewmatrix, cam.projection
             a, b = _projected_radii(g, vm, pm, res, int(cam.width), int(cam.height))
             area = np.maximum(area, a * b * np.pi)
-            r = rasterize(g, vm, pm, res, res)
+            # visibility statistics only: the full colour/ID composite is
+            # not needed here and dominates the cost (16 views took ~10 s)
+            r = rasterize(g, vm, pm, res, res, visibility_only=True)
             covered |= r.visible_counts > 0
-            union |= r.alpha > 0.02
+            union |= r.alpha > 0.0  # visibility mode fills alpha with the covered pixels
             per_cam.append({"camera_id": cam.name, "visible": int((r.visible_counts > 0).sum()),
                             "screen_union": float(union.mean())})
         total_area = float(area[covered | (area > 0)].sum())
