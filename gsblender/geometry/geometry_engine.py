@@ -244,8 +244,18 @@ class GeometryEngine:
         return self._edit("delete_gaussians", region_id or g.name, idx, fn)
 
     def duplicate_gaussians(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
-                            offset=(0.0, 0.0, 0.0)) -> Dict[str, Any]:
-        """GE-08: append copies of the selected gaussians (ids of copies = appended tail)."""
+                            offset=(0.0, 0.0, 0.0), positions=None,
+                            attribute_offsets: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GE-08: append copies of the selected gaussians (ids of copies = appended tail).
+
+        ``offset`` is one vector added to every copy.  ``positions`` places the
+        copies one by one (same order as ``indices``) and replaces ``offset``.
+        ``attribute_offsets`` adds per-copy deltas to any copyable attribute --
+        ``rotation`` (quaternions), ``scale`` (multiplied), ``opacity`` (added
+        then clipped) and ``normal``.  Splat completion needs per-point
+        placement; a uniform offset alone leaves the new splats stacked on
+        their sources.
+        """
         g, idx = self._resolve(object_id, region_id, indices)
         if len(idx) == 0:
             return {"duplicated": 0}
@@ -253,10 +263,16 @@ class GeometryEngine:
         def fn():
             sub = g.subset(idx)
             n0 = g.count
-            g.position = np.concatenate([g.position, sub.position + np.asarray(offset, float)])
+            if positions is not None:
+                pos = np.asarray(positions, dtype=np.float64)
+                if pos.shape != (len(idx), 3):
+                    raise GSBlenderError(f"positions must be ({len(idx)}, 3), got {pos.shape}", code="bad_shape")
+            else:
+                pos = sub.position + np.asarray(offset, float)
+            g.position = np.concatenate([g.position, pos.astype(np.float32)])
             g.rotation = np.concatenate([g.rotation, sub.rotation])
             g.scale = np.concatenate([g.scale, sub.scale])
-            g.opacity = np.concatenate([g.opacity, sub.opacity])
+            g.opacity = np.concatenate([g.opacity, np.clip(sub.opacity, 0.0, 1.0)])
             g.sh_dc = np.concatenate([g.sh_dc, sub.sh_dc])
             if g.sh_rest.size:
                 g.sh_rest = np.concatenate([g.sh_rest, sub.sh_rest])
@@ -265,6 +281,29 @@ class GeometryEngine:
             g.metallic = np.concatenate([g.metallic, sub.metallic])
             if g.normal is not None:
                 g.normal = np.concatenate([g.normal, sub.normal])
+            tail = slice(n0, n0 + len(idx))
+            if attribute_offsets:
+                for name, delta in attribute_offsets.items():
+                    arr = getattr(g, name, None)
+                    if arr is None:
+                        raise GSBlenderError(f"cannot offset {name!r}: the asset has no such field", code="bad_field")
+                    d = np.asarray(delta, dtype=arr.dtype)
+                    try:
+                        d = np.broadcast_to(d, arr[tail].shape)
+                    except ValueError:
+                        raise GSBlenderError(
+                            f"{name} offset of shape {d.shape} does not broadcast to {arr[tail].shape}",
+                            code="bad_shape") from None
+                    updated = arr.copy()
+                    if name == "scale":
+                        updated[tail] = np.maximum(arr[tail] * d, 1e-8)
+                    elif name == "opacity":
+                        updated[tail] = np.clip(arr[tail] + d, 0.0, 1.0)
+                    elif name == "rotation":
+                        updated[tail] = arr[tail] + d
+                    else:
+                        updated[tail] = arr[tail] + d
+                    setattr(g, name, updated)
             g.deleted = np.concatenate([g.deleted, np.zeros(len(idx), dtype=bool)])
             from gsblender.core.identity import new_ids, register_duplicates, ensure_lineage
 

@@ -235,8 +235,12 @@ class GSBlender:
         return self.session.materials.set_material_prior(albedo, roughness, metallic, region_id, object_id, strength)
     def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None):
         return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id)
-    def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8):
-        return self.session.materials.smooth_material(region_id, object_id, strength, iterations, k)
+    def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8,
+                        fields=("albedo", "roughness", "metallic"), max_angle_deg=60.0,
+                        include_unobserved_only=False):
+        return self.session.materials.smooth_material(
+            region_id, object_id, strength, iterations, k,
+            max_angle_deg=max_angle_deg, fields=fields, include_unobserved_only=include_unobserved_only)
     def preserve_boundary(self, region_id, object_id=None): return self.session.materials.preserve_boundary(region_id, object_id=object_id)
     def enforce_region_consistency(self, region_id=None, object_id=None): return self.session.materials.enforce_region_consistency(region_id, object_id)
     def detect_material_outliers(self, region_id=None, object_id=None): return self.session.materials.detect_material_outliers(region_id, object_id)
@@ -270,11 +274,15 @@ class GSBlender:
         return self.session.geometry.transform_region(region_id, translation, rotation_deg, scale, pivot, object_id)
     def delete_gaussians(self, indices=None, object_id=None, region_id=None):
         return self.session.geometry.delete_gaussians(indices, object_id, region_id)
-    def duplicate_gaussians(self, indices=None, object_id=None, region_id=None, offset=(0, 0, 0)):
-        return self.session.geometry.duplicate_gaussians(indices, object_id, region_id, offset)
+    def duplicate_gaussians(self, indices=None, object_id=None, region_id=None, offset=(0, 0, 0),
+                            positions=None, attribute_offsets=None):
+        return self.session.geometry.duplicate_gaussians(
+            indices, object_id, region_id, offset, positions=positions,
+            attribute_offsets=attribute_offsets)
     def filter_gaussians(self, predicate="opacity", low=None, high=None, action="select", object_id=None, region_id=None):
         return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
-    def repair_gaussians(self, object_id=None): return self.session.geometry.repair_gaussians(object_id)
+    def repair_gaussians(self, object_id=None, max_scale_ratio=600.0, min_opacity=0.005, clamp_scales=True):
+        return self.session.geometry.repair_gaussians(object_id, max_scale_ratio, min_opacity, clamp_scales)
     def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
     def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
         return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
@@ -293,18 +301,21 @@ class GSBlender:
         return self.session.geometry.validate_material_geometry(region_id, object_id)
 
     # ------------------------------------------------------------------ PR
-    def render_current_scene(self, camera_id=None, object_id=None, channels=("rgb",)):
-        return self.session.pipeline.render_current_scene(camera_id, object_id, channels)
+    def render_current_scene(self, camera_id=None, object_id=None, channels=("rgb",), save=True):
+        return self.session.pipeline.render_current_scene(camera_id, object_id, channels, save=save)
     def render_material_preview(self, object_id=None, region_id=None, camera_id=None):
         return self.session.pipeline.render_material_preview(object_id, region_id, camera_id)
     def render_novel_view(self, camera_id=None, position=None, target=None, object_id=None):
         return self.session.pipeline.render_novel_view(camera_id, position, target, object_id)
-    def render_novel_lighting(self, camera_id=None, preset=None, hdri=None, intensity=None, object_id=None):
-        return self.session.pipeline.render_novel_lighting(camera_id, preset, hdri, intensity, object_id)
+    def render_novel_lighting(self, camera_id=None, preset=None, hdri=None, intensity=None, object_id=None,
+                              channels=("rgb",), save=True, restore=True):
+        return self.session.pipeline.render_novel_lighting(camera_id, preset, hdri, intensity, object_id,
+                                                           channels=channels, save=save, restore=restore)
     def render_region_closeup(self, region_id, object_id=None, resolution=(1024, 1024)):
         return self.session.pipeline.render_region_closeup(region_id, object_id, resolution)
-    def render_aov(self, camera_id=None, channels=("rgb", "depth", "normal"), object_id=None, physical=False):
-        return self.session.pipeline.render_aov(camera_id, channels, object_id, physical=physical)
+    def render_aov(self, camera_id=None, channels=("rgb", "depth", "normal"), object_id=None, physical=False,
+                   save=True):
+        return self.session.pipeline.render_aov(camera_id, channels, object_id, physical=physical, save=save)
     def set_render_quality(self, level="medium"): return self.session.pipeline.set_render_quality(level)
     def set_sampling(self, samples=1): return self.session.pipeline.set_sampling(samples)
     def get_render_statistics(self): return self.session.pipeline.get_render_statistics()
