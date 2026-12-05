@@ -296,8 +296,10 @@ class GSBlender:
     def normalize_material(self, indices=None, object_id=None, region_id=None): return self.session.materials.normalize_material(indices, object_id, region_id)
     def set_material_prior(self, region_id=None, albedo=None, roughness=None, metallic=None, object_id=None, strength=1.0):
         return self.session.materials.set_material_prior(albedo, roughness, metallic, region_id, object_id, strength)
-    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None):
-        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id)
+    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None,
+                                 apply=True):
+        """ME-20: a standing range for ``field``; ``apply`` also clips the rows now."""
+        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id, apply)
     def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8,
                         fields=("albedo", "roughness", "metallic"), max_angle_deg=60.0,
                         include_unobserved_only=False):

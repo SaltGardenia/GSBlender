@@ -60,6 +60,8 @@ class SafetyEngine:
             "strict": False,
             "require_approval": False,
         }
+        #: standing per-object parameter ranges (ME-20): with region, object
+        self._param_rules: List[Dict[str, Any]] = []
         self._approvals: Dict[str, Dict[str, Any]] = {}
         # tokens granted but not yet spent, in grant order: execute_action hands
         # one down to the call it wraps, and a direct call claims the oldest one
@@ -304,6 +306,7 @@ class SafetyEngine:
         if reset:
             self.constraints = {"forbidden_tools": set(), "max_affected_ratio": None,
                                 "param_ranges": {}, "strict": False, "require_approval": False}
+            self._param_rules = []
         if require_approval is not None:
             self.constraints["require_approval"] = bool(require_approval)
         if forbidden_tools is not None:
@@ -327,9 +330,35 @@ class SafetyEngine:
         c["forbidden_tools"] = sorted(c["forbidden_tools"])
         return c
 
-    def check_parameters(self, args: Dict[str, Any]) -> List[str]:
-        """Range check for constrained parameters (roughness, metallic, ...)."""
+    def add_param_range(self, object_id: str, field: str, low: float, high: float,
+                        region_id: Optional[str] = None) -> Dict[str, Any]:
+        """A standing range rule for one object's ``field`` (ME-20).
+
+        ``set_parameter_constraint`` clips what it finds now; the rule is what
+        the later edits are judged by.  The range applies to regions that
+        overlap the named one (``None`` = the whole object).
+        """
+        self._param_rules = [r for r in self._param_rules if not (r["object"] == object_id and r["field"] == field)]
+        rule = {"object": object_id, "field": field, "low": float(low), "high": float(high),
+                "region_id": region_id}
+        self._param_rules.append(rule)
+        return rule
+
+    def param_rules_for(self, target: Optional[str]) -> List[Dict[str, Any]]:
+        """The ranges that cover ``target`` (and every whole-object rule)."""
+        return [r for r in self._param_rules if r["object"] in (None, target)]
+
+    def check_parameters(self, args: Dict[str, Any], target: Optional[str] = None,
+                         affected: Optional[np.ndarray] = None) -> List[str]:
+        """Range check for constrained parameters (roughness, metallic, ...).
+
+        ``args`` is what the edit writes; ``target`` the object and
+        ``affected`` its rows.  A rule whose region does not touch those rows
+        is not this edit's rule -- the handle may have a glossier range than
+        the shell, and an edit on the shell must not be refused for it.
+        """
         problems = []
+        target = target or getattr(self.session, "active_object", None)
         for key, (lo, hi) in self.constraints.get("param_ranges", {}).items():
             value = args.get(key)
             if value is None:
@@ -337,6 +366,23 @@ class SafetyEngine:
             vals = np.asarray(value, dtype=np.float64).reshape(-1)
             if (vals < lo).any() or (vals > hi).any():
                 problems.append(f"{key}={vals.tolist()} outside [{lo}, {hi}]")
+        for rule in self.param_rules_for(target):
+            value = args.get(rule["field"])
+            if value is None or rule["field"] in self.constraints.get("param_ranges", {}):
+                continue
+            if affected is not None and rule["region_id"] is not None:
+                g = self.session.get(target)
+                rs = self.session.regions.get(g.name)
+                if rs is None or not rs.exists(rule["region_id"]):
+                    continue
+                rows = np.asarray(affected)
+                if rows.size and not rs.mask(rule["region_id"])[rows].any():
+                    continue
+            vals = np.asarray(value, dtype=np.float64).reshape(-1)
+            if (vals < rule["low"]).any() or (vals > rule["high"]).any():
+                where = f"region {rule['region_id']!r}" if rule["region_id"] else "the object"
+                problems.append(f"{rule['field']}={vals.tolist()} outside [{rule['low']}, "
+                                f"{rule['high']}] (a range set on {where})")
         return problems
 
     # ------------------------------------------------------------ SF-06
@@ -514,7 +560,7 @@ class SafetyEngine:
         evaluated for the rows it touches, because the inner edit may widen
         what the outer call does.
         """
-        problems = self.check_parameters(args)
+        problems = self.check_parameters(args, target, np.asarray(args.get("indices")) if args.get("indices") is not None else None)
         if problems:
             raise ValidationError("; ".join(problems), code="param_out_of_range")
         kind = self.classify(action)
@@ -557,7 +603,7 @@ class SafetyEngine:
         """
         if self.standing_approval(action, target):
             return
-        problems = self.check_parameters(args)
+        problems = self.check_parameters(args, target, np.asarray(args.get("indices")) if args.get("indices") is not None else None)
         if problems:
             raise ValidationError("; ".join(problems), code="param_out_of_range")
         if action in self.constraints.get("forbidden_tools", set()):
