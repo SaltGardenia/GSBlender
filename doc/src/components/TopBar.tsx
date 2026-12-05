@@ -3,7 +3,7 @@ import { motion } from 'motion/react'
 import { layerMeta } from '../lib/catalog'
 import type { LayerMeta } from '../types'
 import { to } from '../lib/router'
-import { SPRING } from '../lib/motion'
+import { FADE, SPRING, useReducedMotionQuery } from '../lib/motion'
 import { useI18n } from '../i18n'
 import { ThemeToggle, LangToggle } from './Preferences'
 
@@ -28,13 +28,17 @@ export function TopBar({
   layer,
   pageTitle,
   onSearch,
+  onMenu,
 }: {
   path: string
   layer?: LayerMeta
   pageTitle: string
   onSearch: () => void
+  /** opens the rail as a sheet; only rendered on narrow screens */
+  onMenu: () => void
 }) {
   const { t, lang } = useI18n()
+  const reduced = useReducedMotionQuery()
   const [scrolled, setScrolled] = useState(false)
   const [mod, setMod] = useState('⌘')
   const navRef = useRef<HTMLElement>(null)
@@ -82,6 +86,12 @@ export function TopBar({
 
   return (
     <header className="dockbar" data-scrolled={scrolled}>
+      {/* below 900px the rail is a sheet, so this is the only way to it */}
+      <button className="icon-btn menu-btn" onClick={onMenu} aria-label={t('Open navigation')}>
+        <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden>
+          <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      </button>
       {/* the brand is the bar's own left cell, padded to the rail's text line */}
       <a className="dockbar__brand" {...to('/')}>
         <span className="brand__mark" aria-hidden />
@@ -99,7 +109,7 @@ export function TopBar({
             className="navcaps__pill"
             initial={false}
             animate={{ x: box.x, width: box.w }}
-            transition={SPRING}
+            transition={reduced ? FADE : SPRING}
           />
         )}
         {NAV.map((n) => {
