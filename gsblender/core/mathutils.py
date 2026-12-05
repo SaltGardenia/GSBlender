@@ -27,6 +27,12 @@ def look_at(eye: Sequence[float], target: Sequence[float], up: Sequence[float] =
     if abs(float(np.dot(fwd, normalize(up)))) > 0.999:
         up = np.array([0.0, 1.0, 0.0]) if abs(fwd[2]) > 0.9 else np.array([0.0, 0.0, 1.0])
         up = up - fwd * float(np.dot(up, fwd))
+    # camera axes (right, up, backward) in the Blender camera basis
+    # (right x up = -fwd, i.e. +X right, +Y up, -Z forward).  "fwd x up"
+    # is the basis of the original 3DGS CUDA code: feeding it to code written
+    # for the Blender convention mirrored every render horizontally (the
+    # kettle's spout changed sides, the Cycles and raster images disagreed).
+    # The matrix rows are the camera axes expressed in world space.
     right = normalize(np.cross(fwd, up))
     up2 = np.cross(right, fwd)
     R = np.stack([right, up2, -fwd], axis=0)
