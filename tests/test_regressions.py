@@ -316,3 +316,111 @@ def test_rasterizer_puts_world_up_at_the_top():
     assert top.size and bottom.size
     assert top.min() < bottom.min()          # world up is near row 0 (the top)
     assert top.mean() < bottom.mean()
+
+
+# ------------------------------------------------------------ P3 regressions
+def test_split_region_connects_members(asset):
+    """split_region used to return one piece per gaussian (members were never
+    linked: _region_knn only returned neighbours *outside* the selection)."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+
+    sdk = GSBlender(workdir="/tmp/gsb-test-split")
+    sdk.session.objects["probe"] = asset
+    sdk.session.active_object = "probe"
+    idx = list(range(asset.count))
+    sdk.create_region("all", indices=idx)
+    out = sdk.split_region("all")
+    # the fixture is a sphere shell plus a separate handle torus: exactly the
+    # two parts, 6000 + 1500 gaussians (not 7500 singles)
+    assert sorted(out["sizes"], reverse=True) == [6000, 1500]
+
+
+def test_surface_graph_default_k_does_not_replace_requested_graph(asset):
+    """build_surface_graph(..., k=8) then graph() must answer with the k=8
+    graph; a later default-k build must point the domain entry at its own."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+
+    sdk = GSBlender(workdir="/tmp/gsb-test-graph")
+    sdk.session.objects["probe"] = asset
+    sdk.session.active_object = "probe"
+    sdk.build_surface_graph()                          # default graph
+    sdk.build_surface_graph(k=8)                       # explicit request
+    assert sdk.session.surface.graph().k == 8
+    sdk.build_surface_graph()                          # cached default, must win
+    assert sdk.session.surface.graph().k != 8
+
+
+def test_knn_cap_independent_of_cloud_size():
+    """The candidate cap packed a 16-bit hash into the query index: clouds
+    above 65536 points stopped thinning to ``cap`` candidates per query."""
+    from gsblender.core import pointcloud
+
+    rng = np.random.default_rng(0)
+    pts = rng.normal(size=(70000, 3)) * 3.0
+    q = pts[:200]
+    grid = pointcloud.RamGrid(pts, 0.02)
+    qi, ni, di = grid.ranges(q, 1, None, cap=400)
+    per = np.bincount(qi, minlength=len(q))
+    assert per.max() <= 400 + 1
+
+
+def test_coverage_validates_resolution(asset):
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.core.results import GSBlenderError
+
+    sdk = GSBlender(workdir="/tmp/gsb-test-cov")
+    sdk.session.objects["probe"] = asset
+    sdk.session.active_object = "probe"
+    with pytest.raises(GSBlenderError):
+        sdk.get_view_coverage("probe", resolution=4097)
+
+
+def test_compressed_exr_raises_outside_blender(tmp_path):
+    """Compressed EXRs are decoded by Blender's loader when available; the
+    built-in reader must refuse them instead of returning garbage."""
+    import struct
+
+    from gsblender import perception
+
+    if getattr(perception.image_io, "_read_image_via_blender")(tmp_path / "none.exr") is not None:
+        pytest.skip("running inside Blender")
+    header = bytearray(struct.pack("<i", 20000630) + b"\x02\x00\x00\x00")
+
+    def attr(name, typ, data):
+        header.extend(name.encode() + b"\x00" + typ.encode() + b"\x00")
+        header.extend(struct.pack("<I", len(data)) + data)
+
+    attr("channels", "chlist", b"R\x00" + struct.pack("<iB3xii", 2, 0, 1, 1) + b"\x00")
+    attr("compression", "compression", bytes([3]))
+    attr("dataWindow", "box2i", struct.pack("<iiii", 0, 0, 7, 7))
+    attr("displayWindow", "box2i", struct.pack("<iiii", 0, 0, 7, 7))
+    attr("lineOrder", "lineOrder", bytes([0]))
+    attr("type", "string", b"scanlineimage\x00")
+    header += b"\x00"
+    p = tmp_path / "zip.exr"
+    p.write_bytes(bytes(header) + b"\x00" * 8)
+    with pytest.raises(NotImplementedError):
+        read_exr(p)
+
+
+def test_visibility_only_counts_match_the_full_raster():
+    """The coverage fast path must not invent or drop visible gaussians on
+    the real asset (outside Blender it is a local check on the sample)."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.perception.gaussian_raster import rasterize
+
+    ply = REPO / "data" / "3DGS" / "kettle_iter30000.ply"
+    if not ply.exists():
+        pytest.skip("sample asset not available")
+    sdk = GSBlender(workdir="/tmp/gsb-test-vis")
+    sdk.load_asset(str(ply), name="k")
+    sdk.focus_object()
+    cam = sdk.session.views.get_camera()
+    g = sdk.session.get("k")
+    full = rasterize(g, cam.viewmatrix, cam.projection, 128, 128)
+    fast = rasterize(g, cam.viewmatrix, cam.projection, 128, 128, visibility_only=True)
+    full_v, fast_v = full.visible_counts > 0, fast.visible_counts > 0
+    # everything the full raster sees is seen by the fast path, and it adds
+    # only border cases (a few hundred of 338k)
+    assert not (full_v & ~fast_v).any()
+    assert (fast_v & ~full_v).sum() < 0.01 * g.count

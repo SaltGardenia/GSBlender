@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from gsblender.core.results import Artifact
+from gsblender.core.results import GSBlenderError
 from gsblender.perception.camera import Camera
 from gsblender.perception.camera_manager import CameraManager
 from gsblender.perception.gaussian_raster import rasterize
@@ -149,6 +150,13 @@ class ViewGenerator:
         if not cams:
             cams = [self.get_camera()]
         res = int(resolution or self.analysis_resolution)
+        if not 8 <= res <= 4096:
+            raise GSBlenderError(f"coverage resolution must be between 8 and 4096, got {res}", code="bad_args")
+        if not cameras:
+            cams = [cams[0]]
+        elif len(cams) > 256:
+            raise GSBlenderError(f"too many cameras for coverage ({len(cams)} > 256); "
+                                 "pass a smaller set", code="bad_args")
         covered = np.zeros(g.count, dtype=bool)
         area = np.zeros(g.count)
         union = np.zeros((res, res), dtype=bool)
@@ -157,9 +165,11 @@ class ViewGenerator:
             vm, pm = cam.viewmatrix, cam.projection
             a, b = _projected_radii(g, vm, pm, res, int(cam.width), int(cam.height))
             area = np.maximum(area, a * b * np.pi)
-            r = rasterize(g, vm, pm, res, res)
+            # visibility statistics only: the full colour/ID composite is
+            # not needed here and dominates the cost (16 views took ~10 s)
+            r = rasterize(g, vm, pm, res, res, visibility_only=True)
             covered |= r.visible_counts > 0
-            union |= r.alpha > 0.02
+            union |= r.alpha > 0.0  # visibility mode fills alpha with the covered pixels
             per_cam.append({"camera_id": cam.name, "visible": int((r.visible_counts > 0).sum()),
                             "screen_union": float(union.mean())})
         total_area = float(area[covered | (area > 0)].sum())

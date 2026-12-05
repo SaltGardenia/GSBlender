@@ -182,7 +182,14 @@ def load_hdri(path: str, width: int = 128) -> np.ndarray:
 
         img = read_exr(p)
     elif p.suffix.lower() == ".hdr":
-        img = read_hdr(p)
+        # inside Blender its loader also covers the non-RLE ("flat") .hdr
+        # variants this minimal reader does not (read_hdr assumes the header
+        # lines start with whitespace and mis-parses several encodings)
+        from gsblender.perception.image_io import _read_image_via_blender
+
+        img = _read_image_via_blender(p)
+        if img is None:
+            img = read_hdr(p)
     else:
         try:
             from PIL import Image  # type: ignore
