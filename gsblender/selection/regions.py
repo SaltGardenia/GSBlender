@@ -201,18 +201,49 @@ class RegionManager:
             out[oid] = clone
         return out
 
-    def _region_snapshot(self) -> Dict[str, "RegionSet"]:
-        """Deep copy of every region set (masks and arrays copied).
+    def _region_snapshot(self, object_id: Optional[str] = None) -> Dict[str, "RegionSet"]:
+        """Deep copy of the region sets (masks and arrays copied).
 
         Used by the action log to remember the region set of a record.  The
         copies are independent: restoring them on undo / redo never touches the
-        live sets.
+        live sets.  With ``object_id`` only that object's set is copied: an
+        operation on one object's regions must not carry the other objects'
+        sets into the record, or undoing it would roll their regions back to
+        whenever this edit happened.
         """
+        items = self.session.regions.items()
         return {
             oid: rs.copy()
-            for oid, rs in self.session.regions.items()
-            if isinstance(rs, RegionSet)
+            for oid, rs in items
+            if isinstance(rs, RegionSet) and (object_id is None or oid == object_id)
         }
+
+    def _record_region_change(self, action: str, target: str, object_id: str,
+                              before: Dict[str, "RegionSet"], gaussians: int = 0,
+                              details: Optional[Dict[str, Any]] = None) -> None:
+        """Put a region-structure change on the action log with undo / redo state.
+
+        Region structure is session state an agent mutates (GS-16 .. GS-25), so
+        every operation that adds, removes or renames a region records the
+        object's region set before and after: undo restores the previous set,
+        redo the new one.  ``before`` is a copy of that object's set only.
+        """
+        details = dict(details or {})
+        details["gaussians"] = int(gaussians)
+        # private copies, twice: the action log crops the arrays it is handed to
+        # the rows a record changed, and a record's undo state is restored again
+        # by a redo, so neither side may share arrays with the live sets
+        undo_state = {k: v.copy() for k, v in before.items()}
+        redo_state = self._region_snapshot(object_id)
+        try:
+            self.session.actions.commit(
+                action, target, details,
+                # "_regions" is the undo state, "_regions_after" the redo state
+                {"_regions": undo_state, "_regions_after": redo_state},
+            )
+        except Exception:  # never let bookkeeping break the edit itself
+            pass
+        self.session._bump()
 
     def set_for(self, object_id: Optional[str] = None) -> RegionSet:
         g = self.session.get(object_id)
@@ -247,28 +278,14 @@ class RegionManager:
             m = self.session.selection.get_selection(g.name).copy()
         # snapshot before the insert: the record keeps the pre-insert set for
         # undo, plus the post-insert copy for redo
-        regions_before = self._region_snapshot()
+        regions_before = self._region_snapshot(g.name)
         reg = Region(
             name=name, kind=kind, parent=parent, mask=m, confidence=confidence, observed=observed,
             description=description, tags=dict(tags or {}), material_target=dict(material_target or {}),
         )
         rs._space(kind)[name] = reg
-        regions_after = self._region_snapshot()
-        # region structure is session state an agent mutates (GS-17 .. GS-25 and
-        # every ME/GE call that targets a region); record it so undo / redo and
-        # rollback restore the region set together with the gaussian fields.
-        try:
-            self.session.actions.commit(
-                "create_region", name,
-                {"region": name, "kind": kind, "gaussians": int(m.sum())},
-                # "_regions" is the undo state, "_regions_after" the redo state
-                {"_regions": regions_before, "_regions_after": regions_after},
-                indices=np.nonzero(m)[0],
-            )
-        except Exception:  # never let bookkeeping break the edit itself
-            self.session._bump()
-        else:
-            self.session._bump()
+        self._record_region_change("create_region", name, g.name, regions_before, int(m.sum()),
+                                   {"region": name, "kind": kind})
         return reg.stats(g)
 
     # ------------------------------------------------------------ GS-17
@@ -285,12 +302,13 @@ class RegionManager:
         for r in regs:
             m |= rs.mask(r.name)
         name = new_name or "+".join(names)
+        regions_before = self._region_snapshot(g.name)
         reg = Region(name=name, kind=regs[0].kind, parent=regs[0].parent, mask=m)
         if delete_sources:
             for r in regs:
                 rs._space(r.kind).pop(r.name, None)
         rs._space(reg.kind)[name] = reg
-        self.session._bump()
+        self._record_region_change("merge_regions", name, g.name, regions_before, int(m.sum()))
         return reg.stats(g)
 
     # ------------------------------------------------------------ GS-18
@@ -314,6 +332,7 @@ class RegionManager:
         else:
             raise GSBlenderError(f"unknown split method {split_method!r}", code="bad_method")
         parts = sorted(parts, key=len, reverse=True)
+        regions_before = self._region_snapshot(g.name)
         created = []
         for i, p in enumerate(parts):
             sub = Region(name=f"{name}.{i + 1}", kind=reg.kind, parent=name,
@@ -321,7 +340,8 @@ class RegionManager:
             rs._space(reg.kind)[sub.name] = sub
             created.append(sub.name)
         rs._space(reg.kind).pop(name, None)
-        self.session._bump()
+        self._record_region_change("split_region", name, g.name, regions_before, int(len(idx)),
+                                   {"split": name, "created": created})
         return {"split": name, "created": created, "sizes": [int(len(p)) for p in parts]}
 
     # ------------------------------------------------------------ GS-19
@@ -329,8 +349,9 @@ class RegionManager:
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
+        regions_before = self._region_snapshot(g.name)
         rs._space(reg.kind).pop(name, None)
-        self.session._bump()
+        self._record_region_change("delete_region", name, g.name, regions_before)
         return {"deleted": name, "remaining": rs.labels}
 
     # ------------------------------------------------------------ GS-20
@@ -341,13 +362,15 @@ class RegionManager:
         if rs.exists(new_name):
             raise GSBlenderError(f"region {new_name!r} already exists", code="exists")
         sp = rs._space(reg.kind)
+        regions_before = self._region_snapshot(g.name)
         del sp[name]
         reg.name = new_name
         sp[new_name] = reg
         for r in sp.values():
             if r.parent == name:
                 r.parent = new_name
-        self.session._bump()
+        self._record_region_change("rename_region", new_name, g.name, regions_before,
+                                   details={"renamed": {"from": name, "to": new_name}})
         return {"renamed": {"from": name, "to": new_name}, "regions": rs.labels}
 
     # ------------------------------------------------------------ GS-21
