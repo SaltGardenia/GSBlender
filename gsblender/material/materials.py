@@ -98,7 +98,9 @@ class MaterialEngine:
         return f"{oid}:{region_id}" if region_id else oid
 
     def _region_target(self, oid: str, region_id: Optional[str]) -> str:
-        return region_id or oid
+        # the object whose rows are edited: a region is a scope inside it, not
+        # a different target (``_edit`` passes the region separately)
+        return oid
 
     def _baseline(self, g: GaussianObject, field: str) -> Dict[str, np.ndarray]:
         store = g.metadata.setdefault("region_baseline", {})
@@ -420,7 +422,14 @@ class MaterialEngine:
     def normalize_material(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
                            target_range=(0.0, 1.0)) -> Dict[str, Any]:
         """ME-18: clamp / rescale parameters to the physically valid range."""
-        g, idx = self._resolve(object_id, region_id, indices)
+        # a whole scene's material state, not whatever the last edit left in
+        # ``_last_target``: the caller's own arguments scope what is written
+        g = self.session.get(object_id)
+        self._last_target = {"region_id": region_id, "object_id": g.name}
+        if region_id is None:
+            idx = self.session.selection.indices(g.name, indices)
+        else:
+            idx = np.nonzero(self.session.regions.get(g.name).mask(region_id))[0]
 
         def fn():
             a = np.clip(g.albedo, 0.0, 1.0)
@@ -780,6 +789,9 @@ class MaterialEngine:
         """ME-31: full per-gaussian material reconstruction (albedo, roughness, metallic, confidence)."""
         g = self.session.get(object_id)
         g, idx = self._resolve(g.name, region_id, None)
+        # the edit this call opens edits the object it resolved, even though
+        # the estimators it runs resolve themselves again
+        self._last_target = {"region_id": region_id, "object_id": g.name}
         prior = g.metadata.get("material_prior", {}).get(region_id or "*")
         # one multi-view observation pass, three readers: the estimates are
         # correlated by construction and must come from the same rig.  The
