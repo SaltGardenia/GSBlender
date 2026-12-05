@@ -1,4 +1,4 @@
-"""PBR material editing (ME-01 ... ME-34).
+"""PBR material editing (ME-01 ... ME-35).
 
 Three operation granularities are accepted everywhere, either explicitly as
 ``indices``/``target`` or implicitly as the current selection:
@@ -818,6 +818,58 @@ class MaterialEngine:
             }
 
         return self._edit("reconstruct_material", self._region_target(g.name, region_id), {"indices": idx}, fn)
+
+    def estimate_sh_base_colour(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                                num_views: int = 12, resolution: int = 256, elevations=None,
+                                remove_specular: bool = True, min_confidence: float = 0.0,
+                                ) -> Dict[str, Any]:
+        """ME-35: SH -> PBR base colour from the views that *show* each splat.
+
+        The material readers ME-28..31 de-light the SH DC term with one
+        lighting sample per splat.  A shaded 3DGS stores its lighting in the
+        SH *as a function of the view*, so that is exactly the information
+        this pass uses (``gsblender.material.base_colour``): every orbit view
+        contributes the splats its owner map shows, each read along the
+        splat-to-eye direction the renderer shades it with and divided by the
+        renderer's own white-Lambertian probe at that splat; a splat every
+        view hid is read in its normal's neighbourhood instead.  Splats a
+        view hid behind another are not readings of the point (the raster's
+        occlusion, not an assumption), saturated reads carry no information
+        and do not vote, and a splat with no readable read takes its nearest
+        well-read neighbour's value (``unexplained``).
+
+        The pass renders, so it is prepared before the edit opens; with
+        ``region_id`` only that region's splats are written.
+        """
+        g, idx = self._resolve(object_id, region_id, None)
+        from gsblender.material import base_colour as bc
+
+        # the multi-view pass renders: run it before ``_edit`` opens
+        result = bc.sh_to_base_colour(self.session, g.name, num_views=num_views,
+                                      resolution=resolution, elevations=elevations,
+                                      remove_specular=remove_specular)
+
+        def fn():
+            a = np.array(g.albedo, dtype=np.float64)
+            seen = np.asarray(result["seen"])[idx]
+            conf = np.asarray(result["confidence"])[idx]
+            take = seen & (conf >= float(min_confidence))
+            est = np.asarray(result["albedo"], dtype=np.float64)[idx]
+            a[idx[take]] = est[take]
+            g.albedo = a
+            g.metadata["albedo_source"] = bc.BASE_COLOUR_METHOD
+            material_conf = np.array(g.metadata.get("material_confidence",
+                                                    np.ones(g.count, dtype=np.float32)), dtype=np.float32)
+            material_conf[idx[take]] = np.maximum(material_conf[idx[take]], np.clip(conf[take], 0, 1))
+            material_conf[idx[~take]] = np.minimum(material_conf[idx[~take]], 0.3)
+            g.metadata["material_confidence"] = material_conf
+            out = bc.summary(result)
+            out.update({"updated": int(take.sum()), "unobserved": int((~take).sum()),
+                        "region": region_id})
+            return out
+
+        return self._edit("estimate_sh_base_colour", self._region_target(g.name, region_id),
+                          {"indices": idx}, fn)
 
     def reconstruct_region_material(self, region_id: str, object_id: Optional[str] = None,
                                     use_prior: bool = True) -> Dict[str, Any]:

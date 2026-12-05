@@ -311,6 +311,16 @@ class GSBlender:
     def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
     def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
+    def estimate_sh_base_colour(self, object_id=None, region_id=None, num_views=12, resolution=256,
+                                elevations=None, remove_specular=True, min_confidence=0.0):
+        """ME-35: base colour from the SH's multi-view appearance (occlusion aware).
+
+        The pass renders every orbit view, so it runs before ``execute_action``
+        opens the edit; the write itself goes through the action log.
+        """
+        return self.session.materials.estimate_sh_base_colour(
+            object_id, region_id, num_views=num_views, resolution=resolution,
+            elevations=elevations, remove_specular=remove_specular, min_confidence=min_confidence)
     def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
     def reconstruct_material(self, object_id=None, region_id=None, use_prior=True, iterations=2, smooth=True):
         """ME-31 with its multi-view observation pass prepared up front.
@@ -939,6 +949,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "reconstruct_region_material": _spec("ME-32", "material", "reconstruct", "sdk", "Region material reconstruction incl. unobserved.", mutates=True),
     "fuse_multiview_material": _spec("ME-33", "material", "reconstruct", "sdk", "Multi-view material fusion.", mutates=True),
     "estimate_material_confidence": _spec("ME-34", "material", "reconstruct", "sdk", "Per-gaussian material confidence.", mutates=True),
+    "estimate_sh_base_colour": _spec("ME-35", "material", "reconstruct", "sdk",
+                                     "SH -> base colour from the views that show each splat.", mutates=True),
     # Geometry
     "set_position": _spec("GE-01", "geometry", "edit", "sdk", "Move gaussians.", mutates=True),
     "set_rotation": _spec("GE-02", "geometry", "edit", "sdk", "Rotate gaussians.", mutates=True),
