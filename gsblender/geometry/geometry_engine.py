@@ -73,7 +73,8 @@ class GeometryEngine:
             return pending
         return None
 
-    def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None) -> Dict[str, Any]:
+    def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None,
+              before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         # the safety layer can refuse the edit before anything is touched; a
         # destructive call may arrive with an approval token (``approval=``)
         # a destructive edit may arrive under an approval handed down by
@@ -96,7 +97,8 @@ class GeometryEngine:
             # nothing was granted for this direct call
             safety.refuse_without_approval(action, guard_args, name)
         safety.guard(action, guard_args, token, inherited=bool(safety.running_approved), target=name)
-        before = self.session.actions.snapshot()
+        if before is None:
+            before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:
             out = fn()
@@ -264,14 +266,22 @@ class GeometryEngine:
 
     def delete_gaussians(self, indices=None, object_id: Optional[str] = None,
                          region_id: Optional[str] = None) -> Dict[str, Any]:
-        """GE-07: mark gaussians deleted (compacted lazily; ids stay stable until then)."""
+        """GE-07: mark gaussians deleted (compacted lazily; ids stay stable until then).
+
+        The rows are not removed, only flagged: the flag is part of the record
+        so ``undo_action`` brings them back.
+        """
         g, idx = self._resolve(object_id, region_id, indices)
+        deleted_before = np.array(g.deleted)
 
         def fn():
             n = g.delete(idx)
             return {"deleted": n, "remaining": int((~g.deleted).sum())}
 
-        return self._edit("delete_gaussians", region_id or g.name, idx, fn)
+        action = "delete_gaussians"
+        before = self.session.actions.snapshot()
+        before[g.name]["_deleted"] = deleted_before
+        return self._edit(action, region_id or g.name, idx, fn, object_id=g.name, before=before)
 
     def duplicate_gaussians(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
                             offset=(0.0, 0.0, 0.0), positions=None,

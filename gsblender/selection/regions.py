@@ -41,6 +41,11 @@ class Region:
 
     def stats(self, g) -> Dict[str, Any]:
         m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
+        if len(m) != g.count:
+            # rows were appended after this region was made (see RegionSet.mask)
+            grown = np.zeros(g.count, dtype=bool)
+            grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
+            m = grown
         mat = g.material
         out = {
             "name": self.name,
@@ -109,13 +114,20 @@ class RegionSet:
         return list(self.material) + [f"{k} (component)" for k in self.component]
 
     def masks(self) -> Dict[str, np.ndarray]:
-        out = {k: r.mask for k, r in self.material.items() if r.mask is not None}
-        return out
+        return {k: self.mask(k) for k in self.material}
 
     def mask(self, name: str) -> np.ndarray:
         r = self.get(name)
+        n = self.g.count
         if r.mask is None:
-            return np.zeros(self.g.count, dtype=bool)
+            return np.zeros(n, dtype=bool)
+        if len(r.mask) != n:
+            # the object gained (or lost) rows after this region was made:
+            # back its mask with an array of the object's size.  Rows that did
+            # not exist when the region was defined are not in it.
+            grown = np.zeros(n, dtype=bool)
+            grown[:min(n, len(r.mask))] = np.asarray(r.mask)[:n]
+            r.mask = grown
         return r.mask
 
     def unobserved(self, name: str) -> np.ndarray:
@@ -123,7 +135,12 @@ class RegionSet:
         m = self.mask(name)
         if r.observed is None:
             return np.zeros_like(m)
-        return m & ~r.observed
+        obs = np.asarray(r.observed)
+        if len(obs) != len(m):
+            grown = np.zeros(len(m), dtype=bool)
+            grown[:min(len(m), len(obs))] = obs[:len(m)]
+            obs = grown
+        return m & ~obs
 
     def by_id(self) -> Dict[str, int]:
         return {name: i for i, name in enumerate(self.material)}

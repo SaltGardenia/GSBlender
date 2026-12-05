@@ -597,3 +597,35 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_regions_survive_rows_being_appended_and_removed_again(sdk):
+    """``duplicate_gaussians`` grows the object; every region made before the
+    append serves reads afterwards, and the undo removes the copies again."""
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    g = sdk.session.get("probe")
+    n0 = g.count
+    out = sdk.duplicate_gaussians(object_id="probe", region_id="all", offset=(0.0, 0.0, 0.01))
+    assert out["duplicated"] == 6000 and g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    assert sdk.list_regions("probe")["regions"][0]["count"] == 6000
+    sdk.undo_action()
+    assert g.count == n0
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+    sdk.redo_action()
+    assert g.count == n0 + 6000
+
+
+def test_undo_brings_deleted_rows_back(sdk):
+    """``delete_gaussians`` flags rows; the flag is in the record, so undo (and
+    redo) move ``g.deleted`` back and forth."""
+    g = sdk.session.get("probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": [0, 1, 2]},
+                                approve=True)
+    sdk.delete_gaussians(indices=[0, 1, 2], object_id="probe")
+    assert g.deleted[:3].all()
+    sdk.undo_action()
+    assert not g.deleted[:3].any()
+    sdk.redo_action()
+    assert g.deleted[:3].all()
