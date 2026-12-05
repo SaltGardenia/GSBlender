@@ -58,6 +58,19 @@ def rgb_to_sh_dc(rgb: np.ndarray) -> np.ndarray:
     return (np.asarray(rgb, dtype=np.float32) - 0.5) / SH_C0
 
 
+def _json_safe(value):
+    """numpy arrays / scalars inside metadata -> JSON-safe python values."""
+    if isinstance(value, np.ndarray):
+        return value.tolist() if value.size <= 4096 else f"<ndarray {value.shape}>"
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 def sh_dc_to_rgb(dc: np.ndarray) -> np.ndarray:
     return np.clip(SH_C0 * np.asarray(dc, dtype=np.float64) + 0.5, 0.0, 1.0)
 
@@ -265,6 +278,51 @@ class GaussianObject:
             )
             return path
         return ply_io.write_gaussian_ply(path, self)
+
+    # a PLY carries gaussians and their material columns, not the session
+    # provenance; the sidecar keeps the metadata an agent needs to resume
+    SIDECAR_SUFFIX = ".gsblender.json"
+    SIDECAR_FORMAT = "gsblender/asset-sidecar/1"
+
+    def save_sidecar(self, path: str | Path) -> Path:
+        """Provenance next to an asset file: metadata + stable ids + name."""
+        path = Path(path)
+        out = path.with_name(path.stem + self.SIDECAR_SUFFIX) if path.suffix else path.with_suffix(self.SIDECAR_SUFFIX)
+        payload = {
+            "format": self.SIDECAR_FORMAT,
+            "name": self.name,
+            "representation": self.representation,
+            "gaussian_count": int(self.count),
+            "metadata": _json_safe(self.metadata),
+            "stable_ids": bool(getattr(self, "stable_id", np.zeros(0)).size == self.count),
+        }
+        out.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        return out
+
+    @classmethod
+    def sidecar_path(cls, path: str | Path) -> Path:
+        path = Path(path)
+        return path.with_name(path.stem + cls.SIDECAR_SUFFIX)
+
+    def apply_sidecar(self, path: str | Path) -> bool:
+        """Restore the provenance written by :meth:`save_sidecar`; True when found."""
+        sidecar = self.sidecar_path(path)
+        if not sidecar.exists():
+            return False
+        try:
+            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if payload.get("gaussian_count") not in (None, int(self.count)):
+            # an asset that was re-exported by another tool: do not trust it
+            return False
+        meta = payload.get("metadata")
+        if isinstance(meta, dict):
+            self.metadata = {**meta, **self.metadata}
+        if payload.get("representation"):
+            self.representation = payload["representation"]
+        self.metadata["sidecar"] = str(sidecar)
+        return True
 
     @classmethod
     def from_table(cls, table, name: str = "asset", *, representation: str = "3DGS") -> "GaussianObject":
