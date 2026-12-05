@@ -81,17 +81,7 @@ class ViewGenerator:
                 ImageIO.save(out_dir / f"frame_{i:04d}_full.exr", to_straight(full))
             frames.append({"index": i, "path": str(p), "azimuth": cam.metadata.get("azimuth"),
                            "elevation": cam.metadata.get("elevation")})
-        video = None
-        try:
-            import imageio  # type: ignore
-
-            video = str(out_dir / "turntable.mp4")
-            with imageio.get_writer(video, fps=fps, macro_block_size=None) as w:
-                for p in thumbnails:
-                    img = np.asarray(ImageIO.load(p))
-                    w.append_data((np.clip(img, 0, 1) * 255).astype(np.uint8))
-        except Exception:
-            video = None
+        video = self._encode_video(thumbnails, out_dir / "turntable.mp4", fps)
         self.last_batch = {
             "object": g.name, "num_frames": len(frames), "frames": frames,
             "video": video, "directory": str(out_dir), "fixed_lighting": fixed_lighting,
@@ -99,6 +89,50 @@ class ViewGenerator:
         artifacts = [Artifact(kind="video", path=video)] if video else []
         artifacts += [Artifact(kind="frames_dir", path=str(out_dir))]
         return self.last_batch | {"artifacts": [a.to_dict() for a in artifacts]}
+
+    @staticmethod
+    def _encode_video(frames, path: Path, fps: int) -> Optional[str]:
+        """Encode PNG frames to an MP4, or return None when no encoder exists.
+
+        ``opencv-python`` is a declared dependency of the package, so it is the
+        primary encoder; ``imageio`` (with ffmpeg) is only a fallback.  The
+        return value is the path on success and ``None`` otherwise — it used to
+        silently ``None`` because only ``imageio`` was tried.
+        """
+        from gsblender.perception.image_io import ImageIO
+
+        imgs = []
+        for p in frames:
+            img = np.clip(np.asarray(ImageIO.load(p), dtype=np.float64), 0, 1)
+            if img.ndim == 2:
+                img = np.repeat(img[..., None], 3, axis=2)
+            imgs.append((img[..., :3] * 255).astype(np.uint8))
+        if not imgs:
+            return None
+        codecs = ("avc1", "mp4v")
+        try:
+            import cv2  # type: ignore
+
+            h, w = imgs[0].shape[:2]
+            for codec in codecs:
+                writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*codec), float(fps), (w, h))
+                if writer.isOpened():
+                    for im in imgs:
+                        writer.write(cv2.cvtColor(im, cv2.COLOR_RGB2BGR) if im.shape[2] == 3 else im)
+                    writer.release()
+                    return str(path)
+                writer.release()
+        except Exception:
+            pass
+        try:
+            import imageio.v2 as imageio  # type: ignore
+
+            with imageio.get_writer(str(path), fps=fps) as w:
+                for im in imgs:
+                    w.append_data(im)
+            return str(path)
+        except Exception:
+            return None
 
     # ------------------------------------------------------------- CO-14
     def get_view_coverage(self, object_id: Optional[str] = None, cameras: Optional[List[Camera]] = None,
