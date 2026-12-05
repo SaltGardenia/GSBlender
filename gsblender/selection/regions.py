@@ -524,36 +524,53 @@ def _region_knn(g, idx: np.ndarray, k: int = 8) -> Tuple[np.ndarray, np.ndarray]
     return nb, nd
 
 
-def _connected_components(g, idx: np.ndarray, k: int = 6) -> List[np.ndarray]:
+def _connected_components(g, idx: np.ndarray, k: int = 8) -> List[np.ndarray]:
+    """Connected pieces of ``idx`` under a geometry-only spatial graph.
+
+    Every member is linked to its ``k`` nearest gaussians of the *whole object*,
+    restricted to the selection.  The previous version used ``_region_knn``,
+    which returns neighbours *outside* the selection, so no two members were
+    ever linked: a 338k-gaussian region took ~145 s and split into one piece
+    per gaussian.  The k nearest are computed with a cKDTree over the full
+    cloud, which is linear in the number of members rather than in the number
+    of candidates.
+    """
+    from gsblender.core import gpu
+
     n = len(idx)
     if n == 0:
         return []
-    nb, nd = _region_knn(g, idx, k=k)
-    pos = {int(v): i for i, v in enumerate(idx)}
-    parent = list(range(n))
+    if n == 1:
+        return [np.asarray(idx)]
+    pos = np.ascontiguousarray(g.position, dtype=np.float64)
+    count = len(pos)
+    kk = int(min(max(int(k) + 1, 2), count))
+    member = np.zeros(count, dtype=bool)
+    member[idx] = True
+    try:
+        from scipy.spatial import cKDTree
 
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
+        _d, nn = cKDTree(pos).query(pos[idx], k=kk, workers=-1)
+    except ImportError:  # pragma: no cover - scipy is a declared dependency
+        from gsblender.core.pointcloud import knn
 
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for i in range(n):
-        for j, is_out in zip(nb[i], nb[i] < 0):
-            if is_out or j < 0:
-                continue
-            o = pos.get(int(j))
-            if o is not None:
-                union(i, o)
-    comps: Dict[int, List[int]] = {}
-    for i in range(n):
-        comps.setdefault(find(i), []).append(i)
-    return [np.array(idx[c]) for c in comps.values()]
+        nn, _d = knn(pos, pos[idx], kk)
+    nn = np.asarray(nn, dtype=np.int64).reshape(len(idx), -1)
+    rank = -np.ones(count, dtype=np.int64)
+    rank[idx] = np.arange(n)
+    src = np.repeat(np.arange(n), nn.shape[1])
+    dst_global = nn.reshape(-1)
+    ok = (dst_global >= 0) & (dst_global != idx[src])
+    dst_global = dst_global[ok]
+    src = src[ok]
+    dst = rank[dst_global]
+    on = dst >= 0
+    labels = gpu.components(n, src[on], dst[on])
+    labels = np.asarray(labels, dtype=np.int64).reshape(-1)
+    if labels.size != n:  # defensive: a component pass must label every member
+        raise GSBlenderError("connectivity labelling returned the wrong size", code="internal")
+    order = np.argsort(labels, kind="stable")
+    return [np.asarray(idx[grp]) for grp in np.split(order, np.flatnonzero(np.diff(labels[order])) + 1) if grp.size]
 
 
 def _kmeans_parts(g, idx: np.ndarray, k: int, iters: int = 12) -> List[np.ndarray]:

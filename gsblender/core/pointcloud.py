@@ -118,16 +118,18 @@ class RamGrid:
             keep &= cb[nbrs] == bucket_of_query[qidx]
         qidx, nbrs, d = qidx[keep], nbrs[keep], d[keep]
         if cap and len(d) and len(d) > cap * len(qc):
-            # deterministic random thinning of dense neighbourhoods; the cap is
-            # well above the k nearest of a surface sample of this density
+            # deterministic thinning of dense neighbourhoods; the cap is well
+            # above the k nearest of a surface sample of this density.  The
+            # keys used to pack a 16-bit hash into bits 16.. of the query index,
+            # so a cloud with more than 65536 points (337999 on the kettle
+            # asset) merged queries with equal low bits and kept far more than
+            # ``cap`` candidates each.
             h = ((nbrs.astype(np.int64) * 2654435761) ^ (qidx.astype(np.int64) * 40503)) & 0xFFFF
-            keys = (qidx.astype(np.int64) << 16) | h
-            order = np.argsort(keys, kind="stable")
+            order = np.lexsort((h, qidx))
             sq = qidx[order]
             first = np.searchsorted(sq, sq, side="left")
-            mask = (np.arange(len(sq)) - first) < cap
-            keep = order[mask]
-            del keys, sq, first
+            keep = order[(np.arange(len(sq)) - first) < cap]
+            del sq, first
             qidx, nbrs, d = qidx[keep], nbrs[keep], d[keep]
         return qidx, nbrs, d
 
