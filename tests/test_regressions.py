@@ -1092,3 +1092,30 @@ def test_focus_object_makes_the_object_it_framed_the_active_one(sdk):
     # list_objects says which one that is
     listed = {o["id"]: o["active"] for o in sdk.list_objects()}
     assert listed == {"probe": False, "second": True}
+
+
+def test_a_geodesic_source_can_be_a_row_an_id_or_a_point(tmp_path):
+    """GB-07 says "from one gaussian across the surface": the call took the row
+    positionally only (``source``), although a positional there is a row *and*
+    the schema says ``index``; a caller that has a position had nothing to
+    pass.  ``source``, ``index`` and ``point`` now all name the gaussian."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.core.gaussian import GaussianObject
+
+    sdk = GSBlender(workdir=str(tmp_path / "geo"))
+    rng = np.random.default_rng(0)
+    n = 300
+    g = GaussianObject("grid", position=rng.normal(0, 0.1, (n, 3)).astype(np.float32),
+                       rotation=np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                       scale=np.full((n, 3), 0.01, np.float32), opacity=np.full(n, 0.9, np.float32),
+                       sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32))
+    sdk.session.objects["grid"] = g
+    sdk.session.active_object = "grid"
+    rows = sdk.get_surface_geodesic_distance(0)
+    idx = sdk.get_surface_geodesic_distance(index=0)
+    pt = sdk.get_surface_geodesic_distance(point=g.position[0])
+    assert rows["source_row"] == idx["source_row"] == pt["source_row"] == int(rows["rows"][0])
+    assert np.allclose(rows["distances"], pt["distances"], equal_nan=True)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_surface_geodesic_distance()
+    assert excinfo.value.code == "bad_argument" and "point" in str(excinfo.value)
