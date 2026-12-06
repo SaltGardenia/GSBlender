@@ -24,7 +24,7 @@ export function Quickstart() {
         lang="bash"
         code={`pip install -e .            # numpy only
 pip install -e ".[dev]"      # + pytest, scipy, Pillow, mcp
-gsblender tools --layer material   # list the 34 material tools`}
+gsblender tools --layer material   # list the 35 material tools`}
       />
       <p className="muted">
         {t('The package exposes a console script (')}

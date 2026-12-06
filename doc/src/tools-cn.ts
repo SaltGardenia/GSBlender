@@ -6,6 +6,9 @@
  */
 
 export const TOOLS_CN: Record<string, string> = {
+  fill_surface_holes: "在空洞处补全表面（多视角确认后再追加）。",
+  measure_surface_coverage: "多视角表面覆盖率测量。",
+  import_region_annotations: "导入导出的区域标注 JSON。",
   adaptive_view_sampling: "在仍未观察到的表面补充视角。",
   adjust_disk_scale: "调整圆盘平面内的两个轴。",
   adjust_material: "相对调整（缩放 + 偏移）。",
