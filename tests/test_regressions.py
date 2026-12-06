@@ -597,3 +597,34 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_a_deleted_row_stays_deleted_after_save_and_load(sdk, tmp_path):
+    """``delete_gaussians`` tombstones rows; ``export_gaussian_asset`` writes the
+    PLY and a sidecar, so the reloaded rows were live again -- a region read
+    through the reload came back with the deleted rows in it."""
+    from gsblender.core.gaussian import GaussianObject
+
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
+    # region readers count rows for now (a tombstone is still a row); the flag
+    # itself is what has to survive, so the round trip is checked through it
+    before = sdk.get_region_info("top", object_id="probe")["count"]
+    assert int(sdk.session.objects["probe"].deleted.sum()) == 3
+    out = tmp_path / "probe.ply"
+    sdk.save_asset(object_id="probe", path=str(out))
+    reloaded = GaussianObject.load(out)
+    assert int(reloaded.deleted.sum()) == 3
+    assert reloaded.count == sdk.session.objects["probe"].count
+    again = sdk.import_gaussian_asset(str(out), name="probe2")
+    assert again["gaussian_count"] == reloaded.count
+    assert int(sdk.session.objects["probe2"].deleted.sum()) == 3
+    # a PLY with no tombstones does not grow a ``deleted`` column
+    clean = sdk.session.objects["probe"]
+    clean.deleted[:] = False
+    clean_ply = tmp_path / "clean.ply"
+    clean.save(clean_ply)
+    loaded = GaussianObject.load(clean_ply)
+    assert "deleted" not in loaded.metadata.get("ply_header_properties", [])
+    assert int(loaded.deleted.sum()) == 0
