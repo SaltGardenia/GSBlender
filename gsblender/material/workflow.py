@@ -933,6 +933,14 @@ class ReferenceMatcher:
                             break
                     if raw is None and z.files:
                         raw = z[z.files[0]]
+            elif path.suffix.lower() in (".ply", ".npz", ".splat", ".json") and path.exists():
+                # another asset is a reference only as the image it renders
+                # from the camera that faces it; anything else read it as raw
+                # bytes ("unsupported image format .ply")
+                raise GSBlenderError(
+                    f"{path.name!r} is an asset, not a reference image: render it "
+                    "(render_rgb / render_rgb_deliverable) and pass that image",
+                    code="bad_argument")
             else:
                 from gsblender.perception.image_io import ImageIO
 
@@ -1000,6 +1008,13 @@ class ReferenceMatcher:
         from gsblender.perception.render_aov import render_albedo_frame
 
         g = self.session.get(object_id)
+        if camera is None:
+            # an image line for the object's centre: a reference taken from
+            # another orbit is only usable through a camera that faces it
+            from gsblender.perception.camera import Camera
+
+            camera = Camera(name="reference_view", width=512, height=512, fov_x_deg=40)
+            camera.frame_bounds(g.bounds())
         ref = self._rgb(self.load_reference(reference))
         cams = list(cameras) if cameras else ([camera] if camera is not None else
                                               [self.session.views.get_camera(None)])

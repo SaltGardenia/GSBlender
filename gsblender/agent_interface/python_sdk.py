@@ -288,7 +288,10 @@ class GSBlender:
             names = [names]
         names = list(names)
         return self.session.region_manager.merge_regions(names, new_name, True, object_id)
-    def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
+    def split_region(self, name, split_method="connectivity", k=None, num_parts=None, object_id=None):
+        """GS-18.  ``num_parts`` / ``k`` set the part count; material and position
+        splits default to two, a connectivity split to as many islands as the
+        region holds."""
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
     def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
@@ -854,7 +857,9 @@ class GSBlender:
         bare string that is the usual SDK object-name shorthand, it names the
         object to describe rather than a file to read.
         """
-        if isinstance(spec, str) and not spec.lower().endswith(".json") and object_id is None:
+        if isinstance(spec, str) and not spec.lower().endswith((".json", ".ply", ".npz", ".splat")) \
+                and object_id is None:
+            # a file path is a spec path / an asset file, not an object name
             object_id, spec = spec, None
         return self.session.interop.validate_asset_compatibility(spec, required, object_id)
 

@@ -34,6 +34,9 @@ from gsblender.core.gaussian import GaussianObject, sh_dc_to_rgb
 from gsblender.core.results import GSBlenderError
 
 SPEC_FORMAT = "gsblender/asset-spec/1"
+#: the files an asset can be stored in (a path with one of these names an
+#: asset, anything else is a spec / annotation json)
+ASSET_SUFFIXES = (".ply", ".npz", ".splat")
 SPLAT_RECORD = 56          # 3 pos + 3 scale + 4 rgba + 4 quaternion (14 float32 = 56 bytes)
 
 
@@ -44,6 +47,21 @@ def _digest(*arrays) -> str:
         h.update(str(a.shape).encode())
         h.update(a.astype(np.float32).tobytes())
     return h.hexdigest()[:16]
+
+
+def _describe_ply(p: Path) -> Dict[str, Any]:
+    """IO-07 on a PLY: what the vertex element says, without loading it.
+
+    ``2dgs`` is the convention, not a guess: the ``2dgs_normal_*`` properties
+    a 2DGS asset stores its disk normals in once they are estimated (an
+    untouched 2DGS file only records its representation in the side spec).
+    """
+    data = ply_io.read_ply(p)
+    vertex = data.get("vertex") or next(iter(data.values()))
+    props = [name for name, _ in vertex.properties]
+    rest = len([k for k in props if k.startswith("f_rest_")])
+    return {"format": "ply", "gaussian_count": int(vertex.count), "sh_degree": _sh_degree(rest // 3),
+            "2dgs": any(k.startswith("2dgs_normal_") for k in props), "properties": len(props)}
 
 
 class InteropEngine:
@@ -344,6 +362,16 @@ class InteropEngine:
         """Can a consumer with ``required`` needs load this asset?"""
         if spec is None:
             spec = self._spec(self.session.get(object_id))
+        elif isinstance(spec, (str, Path)) and Path(spec).suffix.lower() in ASSET_SUFFIXES:
+            # an asset file is not a spec: a PLY says what it stores (its
+            # side spec / disk-normal columns), a binary asset nothing here
+            if str(spec).lower().endswith(".ply"):
+                return self._validate_ply(Path(spec), dict(required or {}))
+            warnings: List[str] = []
+            if required and required.get("regions"):
+                warnings.append("regions requested but a bare asset file carries none")
+            return {"compatible": True, "problems": [], "warnings": warnings,
+                    "representation": None, "gaussian_count": None}
         elif isinstance(spec, str) and Path(spec).exists():
             spec = json.loads(Path(spec).read_text(encoding="utf-8"))
         required = dict(required or {})
@@ -366,6 +394,32 @@ class InteropEngine:
         return {"compatible": not problems, "problems": problems, "warnings": warnings,
                 "representation": spec.get("representation"), "gaussian_count": spec.get("gaussian_count")}
 
+    @staticmethod
+    def _validate_ply(p: Path, required: Dict[str, Any]) -> Dict[str, Any]:
+        """What can be checked of a bare PLY: its `representation` and the
+        normals it stores."""
+        if not p.exists():
+            raise GSBlenderError(f"asset not found: {p}", code="not_found")
+        described = _describe_ply(p)
+        side = p.with_suffix(".spec.json")
+        if side.exists():
+            # the side spec the export writes is the file's own statement
+            stated = json.loads(side.read_text(encoding="utf-8")).get("representation")
+            described["2dgs"] = stated == "2DGS"
+        warnings: List[str] = []
+        rep = required.get("representation")
+        if rep and described.get("2dgs") != (str(rep).upper() == "2DGS"):
+            warnings.append(f"requested {rep}; the file "
+                            f"{'stores' if described.get('2dgs') else 'does not store'} disk normals")
+        normal = required.get("normal")
+        if normal and not described.get("2dgs"):
+            warnings.append(f"normal convention {normal} requested; the file stores no normals")
+        if required.get("regions"):
+            warnings.append("regions requested but a bare PLY carries none")
+        return {"compatible": True, "problems": [], "warnings": warnings,
+                "representation": "2DGS" if described.get("2dgs") else "3DGS",
+                "gaussian_count": described["gaussian_count"]}
+
     # ------------------------------------------------------------ IO-07
     def describe_asset_file(self, path) -> Dict[str, Any]:
         """Read what a file contains without loading it into the session."""
@@ -379,14 +433,7 @@ class InteropEngine:
         if spec_path.exists():
             return json.loads(spec_path.read_text(encoding="utf-8"))
         if p.suffix.lower() == ".ply":
-            # read_ply returns {element: PLYData}; PLYData is not a structured
-            # array, so the vertex element is taken by name
-            data = ply_io.read_ply(p)
-            vertex = data.get("vertex") or next(iter(data.values()))
-            props = [name for name, _ in vertex.properties]
-            rest = len([k for k in props if k.startswith("f_rest_")])
-            return {"format": "ply", "gaussian_count": int(vertex.count), "sh_degree": _sh_degree(rest // 3),
-                    "2dgs": ("scale_0" in props and "normal_0" in props), "properties": len(props)}
+            return _describe_ply(p)
         if p.suffix.lower() == ".splat":
             size = p.stat().st_size
             return {"format": "splat", "gaussian_count": size // SPLAT_RECORD,
