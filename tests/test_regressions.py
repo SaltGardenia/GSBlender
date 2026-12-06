@@ -1423,3 +1423,42 @@ def test_a_text_query_grounds_through_its_filler_words(sdk):
     out = sdk.ground_text_to_region("the red part of the surface")
     assert out["method"] == "property" and out["gaussians"] >= 600, out
     assert isinstance(out["region"], str) and out["region"] == "the red part of the surface"
+
+
+# ------------------------------------------------------ round 14 (E2E pass)
+
+def test_baking_a_graph_into_the_material_can_be_undone(sdk):
+    """NT-07 rewrote albedo, SH, roughness and metallic outside the action
+    log: ``undo_action`` answered "nothing to undo" and the bake stayed."""
+    g = sdk.session.get("probe")
+    before = np.array(g.albedo, copy=True)
+    graph = sdk.create_procedural_material("metal", name="mat")["graph"]
+    out = sdk.bake_material_to_gaussians(graph_id=graph)
+    assert out["action_id"]
+    assert not np.allclose(g.albedo, before)
+    assert sdk.undo_action()["restored"] == "before"
+    assert np.allclose(g.albedo, before)
+
+def test_set_material_honours_the_target_it_is_given(sdk):
+    """ME-12 let a non-``None`` ``indices`` override ``target``: asking for 5
+    hundred rows edited the whole previous selection (253k on a real asset)."""
+    g = sdk.session.get("probe")
+    sdk.select_gaussians_by_position(axis="z", low=-1e3)       # selection = everything
+    out = sdk.set_material(target="indices", indices=list(range(5000, 5500)), metallic=1.0)
+    assert out["updated"] == 500
+    assert abs(float(g.metallic.mean()) - 500 / 7500) < 1e-6
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_material(target="everything", metallic=0.5)
+    assert excinfo.value.code == "bad_argument"
+
+def test_the_brdf_switch_is_applied_and_reported(sdk):
+    """PR-21 built the adapter, dropped it on the floor and reported the old
+    one; ``disney_like`` was shadowed by the dataclass field default and
+    answered "metallic_ggx" too."""
+    out = sdk.set_brdf_parameters("disney_like")
+    assert out["name"] == "disney_like"
+    assert sdk.set_brdf_parameters()["name"] == "disney_like"
+    assert sdk.set_brdf_parameters("metallic_ggx")["name"] == "metallic_ggx"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_brdf_parameters("no_such_brdf")
+    assert excinfo.value.code == "bad_argument"

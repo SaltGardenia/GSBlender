@@ -326,15 +326,29 @@ class MaterialEngine:
                      roughness=None, metallic=None, indices=None, object_id: Optional[str] = None,
                      preserve_boundary: bool = True, albedo_scale: Optional[float] = None,
                      roughness_scale: Optional[float] = None, metallic_scale: Optional[float] = None) -> Dict[str, Any]:
-        """ME-12: set a complete material in one call (target: region | selection | gaussian | indices)."""
-        if target == "gaussian" and indices is not None:
+        """ME-12: set a complete material in one call (target: region | selection | gaussian | indices).
+
+        ``target`` decides what ``indices`` means, so it is honoured, not
+        second-guessed by a non-``None`` ``indices``: ``"region"`` edits
+        ``region_id``, ``"selection"`` the current selection, ``"gaussian"`` /
+        ``"indices"`` exactly the rows given.
+        """
+        target = str(target or "region").lower()
+        if target in ("gaussian", "indices"):
+            if indices is None:
+                raise GSBlenderError(f"target={target!r} needs indices=", code="bad_argument")
             g, idx = self._resolve(object_id, None, np.atleast_1d(indices))
         elif target == "selection":
             g, idx = self._resolve(object_id, None, None)
-        elif indices is not None:
-            g, idx = self._resolve(object_id, region_id, indices)
+        elif target == "region":
+            if indices is not None and region_id is None:
+                # documented shorthand: a bare row set with no region named
+                g, idx = self._resolve(object_id, None, np.atleast_1d(indices))
+            else:
+                g, idx = self._resolve(object_id, region_id, None)
         else:
-            g, idx = self._resolve(object_id, region_id, None)
+            raise GSBlenderError(f"unknown target {target!r}; use 'region', 'selection', 'gaussian' "
+                                 "or 'indices'", code="bad_argument")
         if region_id:
             for f in ("albedo", "roughness", "metallic"):
                 if (f == "albedo" and albedo is not None) or (f == "roughness" and roughness is not None) or (

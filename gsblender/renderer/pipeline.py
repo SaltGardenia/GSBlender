@@ -354,16 +354,30 @@ class IRGSAdapter:
 
     # PR-21
     def set_brdf_parameters(self, brdf: Optional[str] = None, **params) -> Dict[str, Any]:
+        from gsblender.renderer.brdf.ggx import ADAPTERS
+
         if brdf:
+            if brdf not in ADAPTERS:
+                raise GSBlenderError(f"unknown BRDF adapter {brdf!r}; available: {sorted(ADAPTERS)}",
+                                     code="bad_argument")
             # keep the adapter only when the parameters are valid for it: a
             # failed swap must not leave the renderer without a BRDF
             try:
-                self.brdf = get_brdf(brdf, **params)
+                adapter = get_brdf(brdf, **params)
             except TypeError as exc:
                 raise GSBlenderError(
                     f"BRDF {brdf!r} does not accept {sorted(params)}; "
-                    f"supported adapters: metallic_ggx (no constructor parameters)", code="bad_params") from exc
-        return self.brdf.describe()
+                    f"supported adapters: {sorted(ADAPTERS)} (no constructor parameters)", code="bad_params") from exc
+            self.brdf = adapter   # the swap reported used to never happen
+        elif params:
+            try:
+                self.brdf = get_brdf(self.brdf.name, **params)
+            except TypeError as exc:
+                raise GSBlenderError(f"BRDF {self.brdf.name!r} does not accept {sorted(params)}",
+                                     code="bad_params") from exc
+        out = self.brdf.describe()
+        out["brdf"] = self.brdf.name
+        return out
 
     # PR-22
     def trace_gaussian_rays(self, camera: Camera, object_id: Optional[str] = None,
