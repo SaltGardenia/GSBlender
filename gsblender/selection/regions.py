@@ -42,6 +42,12 @@ class Region:
     def stats(self, g) -> Dict[str, Any]:
         m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
         if len(m) != g.count:
+            # a mask from before rows were appended / renumbered: lay it over
+            # the object's rows before indexing anything with it
+            grown = np.zeros(g.count, dtype=bool)
+            grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
+            m = grown
+        if len(m) != g.count:
             # rows were appended after this region was made (see RegionSet.mask)
             grown = np.zeros(g.count, dtype=bool)
             grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
