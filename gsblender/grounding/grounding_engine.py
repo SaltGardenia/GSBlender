@@ -15,6 +15,8 @@ geometry, and says so in ``method``.
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
@@ -113,7 +115,11 @@ class GroundingEngine:
                                 extra={"resolved_region": known, "query": q})
 
         # property descriptions: metallic / matte / bright / dark / red / ...
-        rows = self._property_rows(g, q)
+        # matched on the words the query is made of, so "the red part of the
+        # surface" grounds on "red" and "a round body" (no property word)
+        # stays unresolvable
+        words = set(re.findall(r"[a-z]+", q.lower()))
+        rows = self._property_rows(g, " ".join(sorted(words))) if words else None
         if rows is not None:
             return self._finish(g, rows, "property", region_name=q if create_region else None,
                                 description=q, extra={"query": q})
@@ -126,7 +132,8 @@ class GroundingEngine:
                                 description=q, extra={"query": q, "embedder": out.get("selected")})
         raise GSBlenderError(
             f"cannot ground {q!r}: not a known region/alias and not a property the toolkit "
-            "can measure here (pass embedder= for a text-promptable segmenter)",
+            "can measure here (name a property like 'metallic', 'bright', 'red', "
+            "or pass embedder= for a text-promptable segmenter)",
             code="unresolvable",
         )
 

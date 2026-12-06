@@ -1413,3 +1413,13 @@ def test_a_merged_region_is_not_its_own_ancestor(sdk):
     out = sdk.merge_regions(["r.1", "r.2"], "r")
     assert out["parent"] is None
     assert [r["name"] for r in sdk.list_regions()["objects"]["probe"]] == ["r"]
+
+
+def test_a_text_query_grounds_through_its_filler_words(sdk):
+    """MG-01 matched property words as substrings of the whole query, which
+    includes "metal" inside "metallic" but not "red" inside "the red part of
+    the surface": the phrase failed as unresolvable."""
+    sdk.set_albedo([0.9, 0.1, 0.1], indices=list(range(0, 600)))
+    out = sdk.ground_text_to_region("the red part of the surface")
+    assert out["method"] == "property" and out["gaussians"] >= 600, out
+    assert isinstance(out["region"], str) and out["region"] == "the red part of the surface"
