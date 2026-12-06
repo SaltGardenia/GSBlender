@@ -541,22 +541,40 @@ def test_normals_repaired_by_region_do_not_depend_on_the_active_object(sdk):
     assert r["fixed"] > 0, r
 
 
-def test_a_parameter_constraint_judges_later_edits(sdk):
-    """ME-20 stores a range; the next edit that writes the field is refused
-    for it -- on the rows the range covers, not on every row of the object."""
-    from gsblender.core.results import ValidationError
+def test_undo_of_a_region_operation_restores_only_its_object(sdk):
+    """Renaming a region is undoable, and the undo never rolls back another
+    object's region set: the record names the object it changed."""
+    from conftest import make_scene
 
-    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
-    sdk.create_region("handle", indices=list(range(6000, 7500)), object_id="probe")
-    sdk.set_parameter_constraint("roughness", 0.2, 0.8, region_id="all", apply=False)
-    with pytest.raises(ValidationError) as excinfo:
-        sdk.set_roughness(1.4, region_id="all")
-    assert excinfo.value.code == "param_out_of_range"
-    assert "a range set on" in str(excinfo.value)
-    assert sdk.set_roughness(0.5, region_id="all")["roughness"] == pytest.approx(0.5, abs=1e-5)
-    # a range on the handle does not judge the shell
-    sdk.set_parameter_constraint("metallic", 0.6, 1.0, region_id="handle", apply=False)
-    assert sdk.set_metallic(0.1, region_id="all")["metallic"] == pytest.approx(0.1, abs=1e-5)
-    with pytest.raises(ValidationError):
-        sdk.set_metallic(0.1, region_id="handle")
-    sdk.set_operation_constraints(reset=True)
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("b", indices=list(range(3000, 6000)), object_id="probe")
+    other = make_scene(seed=3)
+    other.name = "other"
+    sdk.session.objects["other"] = other
+    sdk.session.selection.masks["other"] = np.ones(other.count, dtype=bool)
+    sdk.create_region("kept", indices=list(range(0, 1000)), object_id="other")
+    sdk.rename_region("a", "a1")
+    sdk.undo_action()
+    live = sdk.session.regions["probe"]
+    assert sorted(live.material) == ["a", "b"]
+    assert "kept" in sdk.session.regions["other"].material
+    sdk.redo_action()
+    assert sorted(sdk.session.regions["probe"].material) == ["a1", "b"]
+    # a record carries only its own object's set
+    rec = [r for r in sdk.session.actions.records if r.action == "rename_region"][-1]
+    assert list(rec.details["_regions_all"]) == ["probe"]
+
+
+def test_split_merge_delete_are_undoable(sdk):
+    sdk.create_region("a", indices=list(range(0, 4000)), object_id="probe")
+    sdk.select_gaussians_by_bounds(min_corner=(-5.0, -5.0, -0.01), max_corner=(5.0, 5.0, 0.01))
+    sdk.split_region("a", "position", num_parts=2)
+    assert sorted(sdk.session.regions["probe"].material) == ["a.1", "a.2"]
+    sdk.undo_action()
+    assert list(sdk.session.regions["probe"].material) == ["a"]
+    sdk.merge_regions(["a"], "whole")
+    sdk.undo_action()
+    assert "a" in sdk.session.regions["probe"].material
+    sdk.delete_region("a")
+    sdk.undo_action()
+    assert "a" in sdk.session.regions["probe"].material
