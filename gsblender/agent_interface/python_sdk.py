@@ -420,6 +420,9 @@ class GSBlender:
         return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
     def repair_gaussians(self, object_id=None, max_scale_ratio=600.0, min_opacity=0.005, clamp_scales=True):
         return self.session.geometry.repair_gaussians(object_id, max_scale_ratio, min_opacity, clamp_scales)
+    def delete_gaussians_scored(self, indices=None, object_id=None, region_id=None, keep_fraction=None, score=None):
+        """GE-22: delete rows a score selected (reported, undoable; not the token-guarded GE-07)."""
+        return self.session.geometry.delete_gaussians_scored(indices, object_id, region_id, keep_fraction, score)
     def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
     def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
         return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
@@ -688,6 +691,30 @@ class GSBlender:
         """CO-26: ``render_rgb`` with a name — the image is a deliverable."""
         return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
                                                             object_id=object_id)
+
+    # ------------------------------------------------- scan quality (SC)
+    def classify_scan_artifacts(self, object_id=None, outlier_scale=6.0, isolated_spacings=3.0, limit=40):
+        """SC-01: outliers, ghosts and normal flips with their evidence."""
+        return self.session.quality.classify_scan_artifacts(
+            object_id, outlier_scale=outlier_scale, isolated_spacings=isolated_spacings, limit=limit)
+
+    def repair_scan_artifacts(self, object_id=None, classes=None, protect_preserve=True):
+        """SC-02: repair the named artefact classes, keep legitimate structure."""
+        return self.session.quality.repair_scan_artifacts(object_id, classes=classes,
+                                                          protect_preserve=protect_preserve)
+
+    def assess_completeness(self, object_id=None, views=8, resolution=320, symmetry=True):
+        """SC-03: observed / repairable / unrecoverable per component."""
+        return self.session.quality.assess_completeness(object_id, views=views, resolution=resolution,
+                                                        symmetry=symmetry)
+
+    def fill_missing_regions(self, object_id=None, regions=None, copies=1):
+        """SC-04: fill repairable components by mirroring observed surface onto the gap."""
+        return self.session.quality.fill_missing_regions(object_id, regions=regions, copies=copies)
+
+    def reduce_gaussian_count(self, object_id=None, keep=0.5):
+        """SC-05: keep the splats that matter most, down to ``keep`` of the count."""
+        return self.session.quality.reduce_gaussian_count(object_id, keep=keep)
 
     def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
@@ -1315,6 +1342,20 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
                          default_required=None),
     "list_deliverables": _spec("DL-06", "deliverables", "deliver", "sdk", "The deliverables registered so far."),
     "render_rgb_deliverable": _spec("CO-26", "perception", "render", "sdk", "RGB of the current view, kept as a named deliverable."),
+    "delete_gaussians_scored": _spec("GE-22", "geometry", "edit", "sdk",
+                                     "Delete rows a score selected (reported and undoable, no approval token).",
+                                     mutates=True),
+    # Scan quality
+    "classify_scan_artifacts": _spec("SC-01", "quality", "scan", "sdk",
+                                     "Outliers, ghosts and normal flips of a capture, with their evidence."),
+    "repair_scan_artifacts": _spec("SC-02", "quality", "scan", "sdk",
+                                   "Repair the named artefact classes; legitimate structure is kept."),
+    "assess_completeness": _spec("SC-03", "quality", "scan", "sdk",
+                                 "Per component: observed, repairable or unrecoverable."),
+    "fill_missing_regions": _spec("SC-04", "quality", "scan", "sdk",
+                                  "Fill repairable components from what was observed."),
+    "reduce_gaussian_count": _spec("SC-05", "quality", "scan", "sdk",
+                                   "Lighten an asset to a keep fraction, keeping what matters most."),
     # Identity tracking (plan 2, #1)
     "get_gaussian_identity": _spec("ID-01", "identity", "identity", "sdk", "Stable id, lineage links and state of a few gaussians."),
     "track_gaussian_lineage": _spec("ID-02", "identity", "identity", "sdk", "Walk origin / merge / split links around a gaussian."),

@@ -1360,8 +1360,9 @@ def build_components(session, object_id: Optional[str], *, names: Optional[Dict[
     #    board's two sides at a fence post, a lid and its rim): split it on the
     #    side of its dominant axis.  Voxel cells do not help here — a splat
     #    footprint is larger than the board.
-    pn = _point_normals(pos, live_idx, spacing)
-    face = _face_labels(base, pn)
+    live_rows = np.flatnonzero(live)
+    pn = _point_normals(pos, live_rows, spacing)
+    face = _face_labels(base, pn, live_rows)
     pieces = _merge_small(face, live, min_size)
 
     # 3. pieces grow into the ungrown cells as before, and every gaussian
@@ -1549,7 +1550,7 @@ def _point_normals(pos: np.ndarray, idx: np.ndarray, spacing: float, k: int = 10
     return nrm
 
 
-def _face_labels(base: np.ndarray, pn: np.ndarray) -> np.ndarray:
+def _face_labels(base: np.ndarray, pn: np.ndarray, live_rows: np.ndarray) -> np.ndarray:
     """Split a connected piece into flat faces where its normals point two ways.
 
     ``pn`` holds one normal per *live* row; ``base`` is indexed by row.  A
@@ -1561,7 +1562,6 @@ def _face_labels(base: np.ndarray, pn: np.ndarray) -> np.ndarray:
     out = base.copy()
     lab_rows = base >= 0
     nxt = int(base.max(initial=-1)) + 1
-    live_rows = np.flatnonzero(lab_rows)
     pn_row = np.full((len(base), 3), 0.0)
     pn_row[live_rows] = pn
     for comp in np.unique(base[lab_rows]):

@@ -3009,6 +3009,42 @@
   "mutates": true
  },
  {
+  "name": "delete_gaussians_scored",
+  "id": "GE-22",
+  "layer": "geometry",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Delete rows a score selected (reported and undoable, no approval token).",
+  "params": [
+   {
+    "name": "indices",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "keep_fraction",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "score",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
   "name": "get_compute_backend",
   "id": "GPU-01",
   "layer": "interop",
@@ -6978,6 +7014,141 @@
    {
     "name": "object_id",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "classify_scan_artifacts",
+  "id": "SC-01",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Outliers, ghosts and normal flips of a capture, with their evidence.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "outlier_scale",
+    "default": 6.0,
+    "required": false
+   },
+   {
+    "name": "isolated_spacings",
+    "default": 3.0,
+    "required": false
+   },
+   {
+    "name": "limit",
+    "default": 40,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "repair_scan_artifacts",
+  "id": "SC-02",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Repair the named artefact classes; legitimate structure is kept.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "classes",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "protect_preserve",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "assess_completeness",
+  "id": "SC-03",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Per component: observed, repairable or unrecoverable.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "views",
+    "default": 8,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 320,
+    "required": false
+   },
+   {
+    "name": "symmetry",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "fill_missing_regions",
+  "id": "SC-04",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Fill repairable components from what was observed.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "regions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "copies",
+    "default": 1,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "reduce_gaussian_count",
+  "id": "SC-05",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Lighten an asset to a keep fraction, keeping what matters most.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "keep",
+    "default": 0.5,
     "required": false
    }
   ],

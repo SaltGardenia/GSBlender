@@ -284,6 +284,32 @@ class GeometryEngine:
         before[g.name]["_deleted"] = deleted_before
         return self._edit(action, region_id or g.name, idx, fn, object_id=g.name, before=before)
 
+    def delete_gaussians_scored(self, indices=None, object_id: Optional[str] = None,
+                                region_id: Optional[str] = None, keep_fraction: Optional[float] = None,
+                                score=None) -> Dict[str, Any]:
+        """GE-22: delete rows a score selected (a scan repair, a lightening pass).
+
+        Unlike GE-07 this is not the token-guarded "remove what I named": the
+        rows were chosen by a classifier from a keep fraction or a score, the
+        call reports how many it removed out of how many candidates, and it is
+        one ``undo_action`` away.  ``keep_fraction`` and ``score`` are recorded
+        with the action so a replay can see why these rows went.
+        """
+        g, idx = self._resolve(object_id, region_id, indices)
+        if len(idx) == 0:
+            return {"deleted": 0, "candidates": 0, "remaining": int((~g.deleted).sum())}
+        deleted_before = np.array(g.deleted)
+
+        def fn():
+            n = g.delete(idx)
+            return {"deleted": n, "candidates": int(len(idx)), "remaining": int((~g.deleted).sum()),
+                    "keep_fraction": keep_fraction,
+                    "score_range": None if score is None else [float(np.min(score)), float(np.max(score))]}
+
+        before = self.session.actions.snapshot()
+        before[g.name]["_deleted"] = deleted_before
+        return self._edit("delete_gaussians_scored", region_id or g.name, idx, fn, object_id=g.name, before=before)
+
     def duplicate_gaussians(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
                             offset=(0.0, 0.0, 0.0), positions=None,
                             attribute_offsets: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
