@@ -65,7 +65,11 @@ class DeliverableEngine:
         prev = board.items.get(name)
         board.items[name] = {"name": name, "kind": kind, "payload": payload,
                              "replaced": prev is not None}
-        self.session.actions.commit("publish_deliverable", name, {"kind": kind}, {})
+        # registering a deliverable changes no gaussian: pushing it on the undo
+        # stack made the first undo after a tool a no-op (the last edit stayed
+        # in place and only the second undo returned the asset), and a pipeline
+        # recording a deliverable per stage would bury real edits under them
+        self.session.actions.record_external("publish_deliverable", name, {"kind": kind})
         return board.items[name]
 
     # ------------------------------------------------------------ DL-01

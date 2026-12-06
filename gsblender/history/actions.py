@@ -197,6 +197,17 @@ class ActionLog:
         ids = object_ids or list(self.session.objects)
         return {i: {f: _field(self.session.objects[i], f) for f in SNAPSHOT_FIELDS} for i in ids}
 
+    def record_external(self, action: str, target: str, details: Dict[str, Any]) -> OpRecord:
+        """Log an action that changed no gaussian (a deliverable, a note).
+
+        It goes to ``records`` for the history view but not to the undo stack:
+        undoing an asset edit must never land on a record with nothing to undo.
+        """
+        rec = OpRecord(action_id=self.new_id(), iteration=self.session.control.iteration,
+                       action=action, target=target, details=details, before={}, after={})
+        self.records.append(rec)
+        return rec
+
     def commit(self, action: str, target: str, details: Dict[str, Any],
                before: Dict[str, Dict[str, np.ndarray]], indices: Optional[np.ndarray] = None,
                render_before: Optional[str] = None, render_after: Optional[str] = None,
@@ -217,7 +228,11 @@ class ActionLog:
                 cur = _field(g, f)
                 if np.array_equal(v, cur):
                     continue
-                if indices is not None and len(indices) and cur is not None and v is not None and len(cur) == len(v):
+                # a tombstone mask is one bit per row: it is also "len(cur) ==
+                # len(v)" on an unthinned asset, and slicing it to the edited
+                # rows stored a mask that can never line up again
+                if indices is not None and len(indices) and cur is not None and v is not None \
+                        and len(cur) == len(v) and f != SNAPSHOT_DELETED:
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
@@ -357,7 +372,15 @@ class ActionLog:
             g = self.session.objects.get(oid)
             if g is None:
                 continue
+            # tombstones are restored whole, never through the edited-row
+            # slice: a mask indexed by rows does not describe a mask
             idx_by_obj = rec.details.get("_indices_by_object", {}).get(oid)
+            if rec.details.get("_whole_fields"):
+                # the record carries whole fields (they belong to no named
+                # region, so undo cannot address its rows): restore them whole
+                idx_by_obj = None
+            if fields.get(SNAPSHOT_DELETED) is not None:
+                idx_by_obj = None
             lengths = want_len.get(oid) or {}
             # a field whose row count changed is restored whole: that is how
             # undoing an append removes the appended rows, and undoing a

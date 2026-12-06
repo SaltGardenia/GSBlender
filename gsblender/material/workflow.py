@@ -12,14 +12,16 @@ change is one undoable action, and never touches geometry.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from gsblender.core.results import GSBlenderError
+from gsblender.history.actions import OpRecord
 from gsblender.selection.regions import MATERIAL
 
-__all__ = ["MaterialWorkflowEngine"]
+__all__ = ["MaterialWorkflowEngine", "ReferenceMatcher"]
 
 #: L1 distance (albedo / sqrt(3), roughness, metallic) between two smoothed
 #: palette entries: smaller than this the two are one material
@@ -46,6 +48,13 @@ _CLASS_WORDS = {
     "plastic_or_matte": ("plastic", "matte", "rubber"),
 }
 
+#: RF-01: how heavily a recolour is held to the frame it started from.  The
+#: pixels a protected row paints and the pixels the moved regions' splats touch
+#: must not drift; the rest of the frame carries no weight (a bare gain fit
+#: tints the whole scene with the brightest region's colour)
+DRIFT_WEIGHT = 1.0
+#: a per-region colour gain below this (in log space) is noise
+GAIN_TOLERANCE = 1e-3
 
 class MaterialWorkflowEngine:
     """MW-01 .. MW-06 on top of the material engine's primitives."""
@@ -790,6 +799,8 @@ class MaterialWorkflowEngine:
                 "scores": {k: round(v, 3) for k, v in votes.items()}, "evidence": evidence}
 
 
+
+
 # ------------------------------------------------------------------ helpers
 def _write_material_region(session, g, region: Dict[str, Any]) -> None:
     """Create (or replace) a material region from a segmentation entry."""
@@ -874,3 +885,490 @@ def _view_gloss(session, g, cam, idx: np.ndarray) -> Optional[float]:
     if not ok.any():
         return None
     return float(np.mean(np.clip(spec[ok] / np.maximum(total[ok], 1e-6), 0, 1)))
+
+
+# ---------------------------------------------------------------- RF-01
+class ReferenceMatcher:
+    """Fit material values so a render matches a reference image (plan RF-01).
+
+    A reference is a photo or a benchmark target: one image *and the camera it
+    was taken from*.  ``match_reference_appearance`` finds that camera, splits
+    the asset into material regions, and solves the colour (and optionally the
+    roughness) of the regions the caller allows, leaving everything else --
+    geometry, the protected parts, the rows the view does not see -- alone.
+
+    A 3DGS render is shaded from the trained SH field, which a material edit
+    does not move, so the solve measures its own frames: each candidate
+    splats its albedo, composited per tile by this caller (the delivered
+    map also survives in the shared frame cache, so it cannot be trusted to
+    follow the candidate).  The ownership map says which region paints each
+    foreground pixel, and each region takes a damped step toward the
+    reference's colour there; every write is one undoable material edit
+    (``set_albedo``), and the report gives the frame PSNR and each region's
+    colour gain residual.
+    """
+
+    def __init__(self, session):
+        self.session = session
+        self.materials = session.materials
+        # a matcher with its own workflow: the session's workflow remembers the
+        # last edited region between calls, and the solve writes through it
+        self.workflow = MaterialWorkflowEngine(session)
+
+    def _segmentation(self, *args, **kwargs):
+        return self.workflow._segmentation(*args, **kwargs)
+
+    # ------------------------------------------------------------ inputs
+    @staticmethod
+    def load_reference(reference) -> np.ndarray:
+        path = None
+        raw = None
+        if isinstance(reference, (str, Path)):
+            path = Path(reference)
+            if path.suffix.lower() == ".npz":
+                with np.load(path) as z:
+                    for key in ("image", "rgb", "reference", "ref"):
+                        if key in z.files:
+                            raw = z[key]
+                            break
+                    if raw is None and z.files:
+                        raw = z[z.files[0]]
+            else:
+                from gsblender.perception.image_io import ImageIO
+
+                raw = ImageIO.load(path)
+        else:
+            raw = reference
+        if raw is None:
+            raise GSBlenderError(f"no image in reference {reference!r}", code="bad_argument")
+        img = np.asarray(raw, dtype=np.float64)
+        if img.ndim == 2:
+            img = np.repeat(img[..., None], 3, axis=2)
+        if img.shape[-1] > 3:
+            img = img[..., :3]
+        if float(img.max(initial=0.0)) > 1.5:  # 8-bit input
+            img = img / 255.0
+        if img.ndim != 3 or img.shape[-1] != 3:
+            raise GSBlenderError(f"reference must be an RGB image, got shape {img.shape}", code="bad_argument")
+        return img
+
+    @staticmethod
+    def _rgb(img: np.ndarray) -> np.ndarray:
+        img = np.asarray(img, dtype=np.float64)
+        if img.ndim == 2:
+            return np.repeat(img[..., None], 3, axis=2)
+        return img[..., :3]
+
+    def _fit_camera(self, g, reference: np.ndarray, cameras) -> Tuple[Any, List[Dict[str, Any]]]:
+        """The camera whose silhouette agrees with the reference's foreground."""
+        from gsblender.perception.render_aov import render_albedo_frame
+
+        ref = self._rgb(reference)
+        ref_fg = ref.max(-1) > 0.02
+        scored: List[Dict[str, Any]] = []
+        best, best_iou = None, -1.0
+        for cam in cameras or ():
+            if tuple(int(v) for v in ref_fg.shape) != (int(cam.height), int(cam.width)):
+                cam.width, cam.height = int(ref.shape[1]), int(ref.shape[0])
+            shot = render_albedo_frame(g, cam)
+            fg = shot.reshape(int(cam.height), int(cam.width), 3).max(-1) > 0.02
+            inter = float(np.sum(fg & ref_fg))
+            union = float(np.sum(fg | ref_fg))
+            iou = inter / union if union else 0.0
+            scored.append({"camera": cam.name, "silhouette_iou": round(iou, 4)})
+            if iou > best_iou:
+                best, best_iou = cam, iou
+        return best, scored
+
+    # -------------------------------------------------------------- solve
+    def match_reference_appearance(self, reference, object_id: Optional[str] = None, *,
+                                   camera=None, cameras=None, regions=None, protect=None,
+                                   solve: Sequence[str] = ("albedo", "roughness"),
+                                   steps: int = 6, damping: float = 0.7,
+                                   verify: bool = True) -> Dict[str, Any]:
+        """Solve the allowed regions' appearance against a reference image.
+
+        ``reference`` is an image (path, array) or an ``.npz`` holding one;
+        ``camera`` the viewpoint it was taken from, or ``cameras`` a set to
+        search over (the silhouette IoU picks one).  ``regions`` are the
+        material regions allowed to change (default: every material region);
+        ``protect`` regions (and components) never change; rows the chosen view
+        does not see are left alone.  See the class docstring for what each
+        frame measures.
+        """
+        from gsblender.perception.gaussian_raster import rasterize
+        from gsblender.perception.render_aov import render_albedo_frame
+
+        g = self.session.get(object_id)
+        ref = self._rgb(self.load_reference(reference))
+        cams = list(cameras) if cameras else ([camera] if camera is not None else
+                                              [self.session.views.get_camera(None)])
+        cam, scored = self._fit_camera(g, ref, cams)
+        if cam is None:
+            raise GSBlenderError("no camera produced a render", code="bad_argument")
+        fg = ref.max(-1) > 0.02
+        pixel_fg = fg.reshape(-1)
+        obs = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
+        img0 = np.asarray(obs.maps["rgb"], dtype=np.float64).reshape(-1, 3)
+        # The map must come from a full pass: the renderer's owner map is left
+        # behind by the last tile-resolved pass, and under a reduction that is
+        # an empty picture.  What counts as seen is still the delivered map's
+        # ownership -- a foreground pixel is an owning splat, not a covered one.
+        target_ids = rasterize(g, cam.viewmatrix, cam.projection, int(cam.width), int(cam.height),
+                               pass_gaussian_id=True)
+        ids0 = np.asarray(target_ids.gaussian_id).reshape(-1)
+        seen_rows = np.unique(ids0[pixel_fg])
+        seen_rows = seen_rows[(seen_rows >= 0) & (seen_rows < g.count)]
+        seen = np.zeros(g.count, bool)
+        seen[seen_rows] = True
+        seg = self._segmentation(g, None, MATERIAL_EPS, 4, write=False)
+        protect_rows = np.zeros(g.count, bool)
+        allowed = {r["name"] for r in seg["regions"]} if regions is None else set(regions)
+        rs = self.session.regions.get(g.name)
+        for name in protect or ():
+            if rs is not None and (name in rs.component or name in rs.material):
+                protect_rows |= np.asarray(rs.mask(name), dtype=bool)
+            for r in seg["regions"]:
+                if r["name"] == name or r["component"] == name:
+                    protect_rows[r["rows"]] = True
+        rows_by_name = {r["name"]: r["rows"] for r in seg["regions"]}
+        alb = np.asarray(g.albedo, dtype=np.float64).copy()
+        rough = np.asarray(g.roughness, dtype=np.float64).copy()
+        changes: List[Dict[str, Any]] = []
+        written = 0
+
+        # What the reference asks of the rendered pixels, blurred over its own
+        # foreground only: a background pixel has no colour to average in, and a
+        # box blur of the whole image drags the edge colours toward black --
+        # every region would then be asked to darken by a quarter.
+        def smooth(img: np.ndarray, radius: int = 3) -> np.ndarray:
+            mask = (img.max(-1) > 0.02).astype(np.float64)
+            pad = lambda a: np.pad(a, ((radius, radius), (radius, radius), (0, 0)), mode="edge")  # noqa: E731
+            acc = np.zeros_like(img)
+            wsum = np.zeros(img.shape[:2] + (1,))
+            padded, pmask = pad(img * mask[..., None]), pad(mask[..., None])
+            for dy in range(2 * radius + 1):
+                for dx in range(2 * radius + 1):
+                    acc += padded[dy:dy + img.shape[0], dx:dx + img.shape[1]]
+                    wsum += pmask[dy:dy + img.shape[0], dx:dx + img.shape[1]]
+            return np.where(wsum > 0, acc / np.maximum(wsum, 1e-9), img)
+
+        ref2 = smooth(ref).reshape(-1, 3)
+        target = ref2[pixel_fg]
+
+        # The frame the solve measures is composited here from the candidate it
+        # carries -- see ``render_albedo_frame``.
+        cam_w, cam_h = int(cam.width), int(cam.height)
+
+        def frame(base: Optional[np.ndarray] = None) -> np.ndarray:
+            if base is None:
+                base = np.asarray(g.albedo, dtype=np.float64)
+            return render_albedo_frame(g, cam, np.array(base, dtype=np.float64, copy=True))
+
+        def err(shot: np.ndarray, mask=None, want=None) -> float:
+            if mask is None:
+                mask = pixel_fg
+            a = shot[mask]
+            b = target if want is None else want
+            return float(np.mean((a - b) ** 2)) if a.size else 0.0
+
+        # the pixels protected rows paint (their footprint, not only the
+        # pixels they own): a recoloured region's cut-out edge shows them, and
+        # their colour is the one thing the reference must not move
+        cover = rasterize(g, cam.viewmatrix, cam.projection, cam_w, cam_h,
+                          colors=np.repeat(protect_rows.astype(np.float64)[:, None], 3, axis=1),
+                          pass_gaussian_id=False)
+        trace_mask = (np.asarray(cover.color).reshape(-1, 3).max(1) > 1e-3) & pixel_fg
+
+        # region masks on the frame, from the ownership map: a region needs
+        # enough pixels of its own for its gain to mean anything
+        region_mask: Dict[str, np.ndarray] = {}
+        for r in seg["regions"]:
+            if r["name"] not in allowed:
+                continue
+            editable = r["rows"][seen[r["rows"]] & ~protect_rows[r["rows"]]]
+            if editable.size == 0:
+                continue
+            mask = np.isin(ids0, editable) & pixel_fg
+            if mask.sum() >= 8:
+                region_mask[r["name"]] = mask
+        touched = np.zeros(g.count, bool)
+        # the pixels the moved regions' splats touch: not to drift
+        touch = rasterize(g, cam.viewmatrix, cam.projection, cam_w, cam_h,
+                          colors=np.repeat(np.isin(np.arange(g.count), np.concatenate(
+                              [rows_by_name[n] for n in region_mask])).astype(np.float64)[:, None], 3, axis=1),
+                          pass_gaussian_id=False)
+        touch = np.asarray(touch.color).reshape(-1, 3).max(1) > 1e-3
+        touch &= pixel_fg
+
+        ref_flat = ref2
+
+        def region_gains(shot: np.ndarray) -> np.ndarray:
+            """Per region, the colour gain log(reference / rendered) on its pixels."""
+            out = []
+            for mask in region_mask.values():
+                got = np.maximum(shot[mask].mean(0), 1e-3)
+                want = np.maximum(ref_flat[mask].mean(0), 1e-3)
+                out.append(np.log(want / got))
+            return np.array(out) if out else np.zeros((0, 3))
+
+        def objective(shot: np.ndarray) -> float:
+            # the gain fits the reference's colours (in log space); what a
+            # protected row paints must keep the colour it showed -- the level
+            # the part started with -- and the rest of the frame must not drift
+            gains = region_gains(shot)
+            if not gains.size:
+                return 0.0
+            # a region within a rounding step of its reference asks for nothing:
+            # committing that (then rejecting it) marked every allowed row as
+            # changed on a reference that needed no work at all
+            gains = np.where(np.abs(gains) <= GAIN_TOLERANCE, 0.0, gains)
+            guard = float(np.mean((shot[trace_mask] - framed0[trace_mask]) ** 2)) if trace_mask.any() else 0.0
+            drift = float(np.mean((shot[touch] - framed0[touch]) ** 2)) if touch.any() else 0.0
+            return float(np.mean(gains ** 2) + DRIFT_WEIGHT * (guard + drift))
+
+        start_albedo = alb.copy()
+        start_rough = rough.copy()
+        framed0 = frame()
+        # the identity step is the anchor: a candidate must beat the asset as
+        # it stands, never merely out-drift the last rejection (one global
+        # "best" let a rejected step lower the bar, and a run that only ever
+        # failed wrote nothing while three pixels' worth of rows got rewritten)
+        identity = objective(framed0)
+
+        def improvement(e: float) -> float:
+            return identity - e
+
+        best = identity - 1.0  # one accepted step at least
+        if float(np.mean(region_gains(framed0) ** 2)) <= 1e-9:
+            # the reference already matches every region: there is nothing to solve
+            return self._reference_payload(g, cam, scored, seg, allowed, changes, protect_rows, seen, written,
+                                           framed0, framed0, ref, region_mask, ref_flat, gains_static=True,
+                                           protect=protect, touched_mask=touched)
+        fold_from = len(self.session.actions.undo_stack)
+        steps_committed: List[str] = []
+
+        def write(name: str, field: str = "albedo") -> int:
+            """Write the allowed rows of one region from ``alb`` / ``rough``.
+
+            One undoable material edit; returns the rows written, or 0 when the
+            edit was refused (a guard, a budget, a cancellation).
+            """
+            nonlocal written
+            r = rows_by_name.get(name)
+            if r is None:
+                return 0
+            hit = r[seen[r] & ~protect_rows[r]]
+            if hit.size == 0:
+                return 0
+
+            def fn():
+                # the material fields are whole arrays: a candidate written over
+                # them is trimmed to the object's rows first
+                # (``alb`` is the whole asset; the candidate is kept exactly in
+                # step with its dtype so writing it back is never a no-change)
+                shape = (g.count, 3)
+                if field == "albedo":
+                    g.albedo = np.clip(np.asarray(alb).reshape(shape), 0.0, 1.0).astype(np.float32)
+                else:
+                    g.roughness = np.clip(np.asarray(rough).reshape(-1)[:g.count], 0.0, 1.0).astype(np.float32)
+                return {"updated": int(hit.size)}
+
+            try:
+                out = self.materials._edit("set_albedo", g.name,
+                                           {"indices": hit, "object_id": g.name, "region_id": name}, fn)
+            except GSBlenderError:
+                return 0
+            if out.get("status") in ("cancelled", "blocked") or out.get("blocked"):
+                return 0
+            steps_committed.append(out.get("action_id"))
+            touched[hit] = True
+            written += int(hit.size)
+            return int(hit.size)
+
+        def fold() -> None:
+            """Fold the solve's per-step records into one undoable action.
+
+            The steps are applied to the asset already; their records leave the
+            undo stack and one record that carries the whole fields replaces them
+            (the rows belong to no named region, so undo restores them whole).
+            """
+            nonlocal written
+            ids = {i for i in steps_committed if i}
+            if not ids or not written:
+                return
+            steps_committed.clear()
+            log = self.session.actions
+            log.undo_stack[:] = [r for r in log.undo_stack if r.action_id not in ids]
+            rows = np.flatnonzero(touched)
+            if rows.size == 0:
+                return
+            before = {g.name: {"albedo": np.array(start_albedo), "roughness": np.array(start_rough)}}
+            after = {g.name: {"albedo": np.array(g.albedo), "roughness": np.array(g.roughness)}}
+            rec = OpRecord(action_id=log.new_id(), iteration=self.session.control.iteration,
+                           action="match_reference", target=g.name,
+                           details={"indices": rows, "folded_steps": len(ids), "_whole_fields": True,
+                                    "_indices_by_object": {g.name: None}},
+                           before=before, after=after, indices=rows)
+            log.records.append(rec)
+            log.undo_stack.append(rec)
+            written = int(rows.size)
+
+        for _ in range(max(1, int(steps))):
+            moved = False
+            for name, mask in region_mask.items():
+                rows = rows_by_name[name]
+                editable = rows[seen[rows] & ~protect_rows[rows]]
+                if editable.size == 0:
+                    continue
+                if "albedo" in solve:
+                    shot = frame(alb)
+                    got = shot[mask].mean(0)
+                    want = ref2[mask].mean(0)
+                    # in log space, a damped fraction of the gain (a widening
+                    # additive floor was what pulled a region to one colour)
+                    ratio = np.exp(damping * np.log(np.clip(want / np.maximum(got, 1e-3), 0.25, 4.0)))
+
+                    prev = alb[editable].copy()
+                    nxt = np.clip(prev * ratio, 0.0, 1.0)
+                    # a gain that rounds to nothing is no request
+                    if float(np.abs(nxt - prev).max(initial=0.0)) <= GAIN_TOLERANCE:
+                        continue
+                    alb[editable] = nxt
+                    if write(name) == 0:
+                        alb[editable] = prev
+                        continue
+                    e = improvement(objective(frame(alb)))
+                    if e > best + 1e-9:
+                        best, moved = e, True
+                    else:
+                        alb[editable] = prev
+                        write(name)
+                if "roughness" in solve:
+                    for d in (0.2, -0.2):
+                        prev = rough[editable].copy()
+                        rough[editable] = np.clip(prev + d, 0.08, 0.95)
+                        if write(name, "roughness") == 0:
+                            rough[editable] = prev
+                            continue
+                        e = improvement(objective(frame(alb)))
+                        if e > best + 1e-9:
+                            best, moved = e, True
+                            break
+                        rough[editable] = prev
+                        write(name, "roughness")
+            if not moved:
+                break
+        # only the solve's own records are folded: anything before it keeps its undo
+        del fold_from
+        fold()
+        return self._reference_payload(g, cam, scored, seg, allowed, changes, protect_rows, seen, written,
+                                       framed0, frame(alb), ref, region_mask, ref_flat, protect=protect,
+                                       touched_mask=touched)
+
+    def _reference_payload(self, g, cam, scored, seg, allowed, changes, protect_rows, seen, written,
+                           framed0, framed1, ref, region_mask, ref_flat, *, protect,
+                           gains_static: bool = False, touched_mask=None):
+        """The RF-01 report: similarity before / after, per-region change, images."""
+        pixel_fg = (ref.max(-1) > 0.02).reshape(-1)
+
+        def gain_errors(shot: np.ndarray) -> np.ndarray:
+            # the same measure the solver follows: the reference as the solve
+            # reads it (the smooth), or a move the solve accepted would count as
+            # a regression here
+            out = []
+            for mask in region_mask.values():
+                got = np.maximum(shot[mask].mean(0), 1e-3)
+                want = np.maximum(ref_flat[mask].mean(0), 1e-3)
+                out.append(np.abs(np.log(want / got)))
+            return np.array(out) if out else np.zeros((0, 3))
+
+        def gain_psnr(a: np.ndarray) -> float:
+            if a.size == 0:
+                return 0.0
+            return float(10 * np.log10(1.0 / max(float(np.mean(a ** 2)), 1e-12)))
+
+        def mse(a, b):
+            return float(np.mean((a[pixel_fg] - b[pixel_fg]) ** 2))
+
+        def psnr(a, b):
+            m = mse(a, b)
+            return 99.0 if m <= 1e-12 else float(10 * np.log10(1.0 / m))
+
+        gains_before = gain_errors(framed0)
+        gains_after = gain_errors(framed1)
+        for r in seg["regions"]:
+            if r["name"] not in allowed:
+                continue
+            rows = r["rows"]
+            editable = rows[seen[rows] & ~protect_rows[rows]]
+            if editable.size == 0:
+                continue
+            changes.append({"region": r["name"], "component": r["component"],
+                            "delta_albedo": round(float(np.linalg.norm(
+                                np.asarray(g.albedo)[rows].mean(0) - np.asarray(r["albedo"]))), 4),
+                            "delta_roughness": round(float(np.asarray(g.roughness)[rows].mean() - r["roughness"]), 4),
+                            "pixels": int(region_mask.get(r["name"], np.zeros(1, bool)).sum()),
+                            # rows the solve moved, not the rows it could move
+                            "changed_rows": int(editable[touched_mask[editable]].size) if touched_mask is not None else 0})
+        before_obs = self.session.perception.render(cam, g.name, channels=("rgb", "gaussian_id"), save=False)
+        after_obs = self.session.perception.render(cam, g.name, channels=("rgb", "gaussian_id"), save=False)
+        for target_obs, shot in ((before_obs, framed0), (after_obs, framed1)):
+            target_obs.maps["rgb"] = shot.reshape(cam.height, cam.width, 3).astype(np.float32)
+        before = self.session.perception.save_observation(before_obs, prefix="reference_before")
+        after = self.session.perception.save_observation(after_obs, prefix="reference_after")
+        payload = {"object": g.name, "camera": cam.name, "camera_iou": scored,
+                   "similarity": {"psnr_before": round(psnr(framed0, ref.reshape(-1, 3)), 3),
+                                  "psnr_after": round(psnr(framed1, ref.reshape(-1, 3)), 3),
+                                  "mse_before": round(mse(framed0, ref.reshape(-1, 3)), 6),
+                                  "mse_after": round(mse(framed1, ref.reshape(-1, 3)), 6),
+                                  "improved": bool(gains_after.size and not gains_static and
+                                                   float(np.mean(gains_after ** 2)) < float(np.mean(gains_before ** 2)) - 1e-9),
+                                  "gain_error_before": round(float(gains_before.mean()) if gains_before.size else 0.0, 4),
+                                  "gain_error_after": round(float(gains_after.mean()) if gains_after.size else 0.0, 4),
+                                  "gain_psnr_before": round(gain_psnr(gains_before), 3),
+                                  "gain_psnr_after": round(gain_psnr(gains_after), 3)},
+                   "regions": sorted(changes, key=lambda c: -c["pixels"]),
+                   "protected_rows": int(protect_rows.sum()),
+                   "unseen_rows": int((~seen).sum()),
+                   "changed_rows": int(written),
+                   "protected": sorted(set(protect or ())),
+                   "images": {"before": _first_rgb(before), "after": _first_rgb(after)}}
+        self.session.deliverables.publish_deliverable("reference_match", payload, kind="reference")
+        return payload
+
+
+def _first_rgb(artifacts) -> Optional[str]:
+    for a in artifacts or ():
+        kind = a.get("kind") if isinstance(a, dict) else getattr(a, "kind", None)
+        path = a.get("path") if isinstance(a, dict) else getattr(a, "path", None)
+        if kind == "rgb" and path:
+            return path
+    return None
+
+
+def _tile_mean(alpha, px, py, colours):
+    """Per-pixel mean of one raster tile's splats (straight colour, (h, w, 3))."""
+    if alpha is None or len(alpha) == 0:
+        return None
+    y0, y1 = int(py.min()), int(py.max()) + 1
+    x0, x1 = int(px.min()), int(px.max()) + 1
+    h, w = y1 - y0, x1 - x0
+    a = np.asarray(alpha, dtype=np.float64)
+    c = np.asarray(colours, dtype=np.float64)
+    lin = (py - y0).astype(np.int64) * w + (px - x0).astype(np.int64)
+    acc = np.zeros((h * w, 3), dtype=np.float64)
+    cnt = np.zeros(h * w, dtype=np.float64)
+    np.add.at(cnt, lin, a)
+    # the (h*w, 3) buffer is indexed directly: ``np.add.at`` on a *column*
+    # view (``acc[:, k]``) scatters into the parent's rows, not its entries,
+    # which mixed every channel into the others
+    np.add.at(acc, lin, a[:, None] * c)
+    return np.where(cnt[:, None] > 1e-12, acc / np.maximum(cnt, 1e-12)[:, None], 0.0).reshape(h, w, 3)
+
+
+def _candidate_frame(g, cam, colour: np.ndarray) -> np.ndarray:
+    """The frame a candidate colour draws under ``cam`` (RF-01), as pixels (h*w, 3)."""
+    from gsblender.perception.render_aov import render_albedo_frame
+
+    return render_albedo_frame(g, cam, colour)

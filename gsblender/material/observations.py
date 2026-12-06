@@ -48,7 +48,7 @@ def _white_gbuffer(g, camera):
     vm, pm = camera.viewmatrix, camera.projection
     n = int(g.count)
     rgb = rasterize(g, vm, pm, w, h)
-    nrm = rasterize(g, vm, pm, w, h, colors=g.ensure_normal().astype(np.float64))
+    nrm = rasterize(g, vm, pm, w, h, colors=np.asarray(g.ensure_normal(), dtype=np.float64))
     alb = rasterize(g, vm, pm, w, h, colors=np.ones((n, 3)))
     flat = np.repeat(np.ones((n, 1)), 3, 1)
     rough = rasterize(g, vm, pm, w, h, colors=flat)
@@ -104,7 +104,7 @@ def _lighting_per_splat(g, env_maps, env, camera=None) -> np.ndarray:
     """
     from gsblender.renderer.pipeline import ambient_radiance
 
-    normals = g.ensure_normal().astype(np.float64)
+    normals = np.asarray(g.ensure_normal(), dtype=np.float64)
     pos = g.position.astype(np.float64)
     # environment irradiance, prefiltered at the splat normal
     # (``ambient_radiance`` takes image-space points; one row makes it a table)
@@ -133,7 +133,12 @@ def _lighting_per_splat(g, env_maps, env, camera=None) -> np.ndarray:
 
 
 def _removed_lighting(g, env_maps, env, light: Optional[np.ndarray] = None) -> np.ndarray:
-    """Per-splat colour with the lighting divided out (the S=1 de-light)."""
+    """Per-splat colour with the lighting divided out (the S=1 de-light).
+
+    ``light`` is the irradiance the point receives over pi -- the scale
+    ``_lighting_per_splat`` reports, and the one the projection divides out
+    (the same quantity ``shade_gbuffer``'s diffuse term was built with).
+    """
     from gsblender.core.gaussian import sh_dc_to_rgb
 
     rgb = sh_dc_to_rgb(g.sh_dc)
@@ -207,8 +212,14 @@ def material_observations(session, object_id: Optional[str] = None, views=None, 
         # Lambertian returns under the same rig, ``E / pi``.  Both terms go
         # through the same renderer, so normals, compositing and exposure
         # cancel.  The analytic model stays as the fallback for unseen points.
-        light_now = np.where((diffuse_count > 0)[:, None], diffuse / np.maximum(diffuse_count, 1.0)[:, None],
-                             model_light / np.pi)
+        measured = diffuse / np.maximum(diffuse_count, 1.0)[:, None]
+        model = np.asarray(model_light, dtype=np.float64)
+        # the renderer's own reading when it has light in it; the analytic model
+        # otherwise (a fixture whose diffuse pass measures nothing -- a headless
+        # rig on a coarse asset -- must not de-light by ~0 and push every albedo
+        # to white).  Both are irradiance over pi: the same scale the de-light
+        # divides out.
+        light_now = np.where(((diffuse_count > 0)[:, None]) & (measured > 1e-3), measured, model)
         per_splat = _removed_lighting(g, env_maps, env, light=np.maximum(light_now, 1e-4))
         shown = np.where((ids >= 0)[..., None], per_splat[np.clip(ids, 0, n - 1)], 0.0)
         # the count is how *often* a point was seen; the composited alpha is a

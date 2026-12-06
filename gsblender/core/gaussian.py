@@ -284,7 +284,7 @@ class GaussianObject:
                 roughness=self._roughness if self._roughness is not None else np.zeros(0),
                 metallic=self._metallic if self._metallic is not None else np.zeros(0),
                 deleted=self.deleted, representation=self.representation,
-                name=self.name, metadata=json.dumps(self.metadata),
+                name=self.name, metadata=json.dumps(_json_safe(self.metadata)),
             )
             return path
         return ply_io.write_gaussian_ply(path, self)
@@ -819,3 +819,20 @@ def gaussian_from_sh(
         name, representation=representation, position=position, rotation=rotation,
         scale=scale, opacity=opacity, sh_dc=sh_dc, sh_rest=sh_rest,
     )
+
+
+def _json_safe(value):
+    """Metadata as JSON can hold it: arrays become lists (and round-trip as lists)."""
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating,)):
+        return float(value)
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    return value

@@ -330,8 +330,8 @@ class QualityAuditEngine:
         return {k: out[k] for k in keep if k in out}
 
     # ------------------------------------------------------------ OR-01
-    def render_studio_set(self, object_id: Optional[str] = None, *, width: int = 512, height: int = 512,
-                          preset: str = "studio_white") -> Dict[str, Any]:
+    def render_studio_presentation(self, object_id: Optional[str] = None, *, width: int = 512,
+                                   height: int = 512, preset: str = "studio_white") -> Dict[str, Any]:
         """The standard presentation set: three views, a detail, one new rig.
 
         Registers ``studio_front`` / ``studio_back`` / ``studio_side`` /
@@ -353,6 +353,11 @@ class QualityAuditEngine:
                    "relit": relit["variants"][0]["lighting"]}
         self.session.deliverables.publish_deliverable("studio_set", payload, kind="render_set")
         return payload
+
+    def render_studio_set(self, object_id: Optional[str] = None, *, width: int = 512, height: int = 512,
+                          preset: str = "studio_white") -> Dict[str, Any]:
+        """OR-01: the standard presentation set (see :meth:`render_studio_presentation`)."""
+        return self.render_studio_presentation(object_id, width=width, height=height, preset=preset)
 
 
 def _lazy_sdk(session):
