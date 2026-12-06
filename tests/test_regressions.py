@@ -1066,3 +1066,29 @@ def test_a_closeup_resolution_is_a_size_however_it_is_written(sdk):
     assert out["resolution"] == [96, 48]
     out = sdk.render_region_closeup("top", object_id="probe")
     assert out["resolution"] == [1024, 1024]
+
+
+def test_focus_object_makes_the_object_it_framed_the_active_one(sdk):
+    # second object = 2000 points at a known offset
+    import numpy as np
+    from gsblender.core.gaussian import GaussianObject
+    a = sdk.session.objects["probe"]
+    n = 500
+    b = GaussianObject("second", position=np.full((n, 3), 5.0, np.float32),
+                       rotation=np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                       scale=np.full((n, 3), 0.01, np.float32), opacity=np.full(n, 0.9, np.float32),
+                       sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32))
+    sdk.session.objects["second"] = b
+    assert sdk.get_object_info().get("object") == a.name
+    out = sdk.focus_object("second")
+    assert out.get("object") == "second"
+    # the camera looked at second: the target is second's centre
+    assert out["target"] == [5.0, 5.0, 5.0]
+    # and a call that leaves the object out now edits second
+    assert sdk.get_object_info().get("object") == "second"
+    assert sdk.set_roughness(0.4)["updated"] == n
+    assert abs(float(b.roughness.mean()) - 0.4) < 1e-6
+    assert abs(float(a.roughness.mean()) - 0.4) > 1e-6
+    # list_objects says which one that is
+    listed = {o["id"]: o["active"] for o in sdk.list_objects()}
+    assert listed == {"probe": False, "second": True}

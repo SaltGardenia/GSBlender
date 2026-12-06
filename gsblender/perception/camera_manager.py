@@ -127,12 +127,19 @@ class CameraManager:
         When no ``camera_id`` is given a camera is created if the session has
         none; ``created`` says whether this call made it, so a later
         ``set_camera_pose(camera_id=...)`` never has to guess.
+
+        Focusing an object also makes it the active one: a later call that
+        leaves ``object_id`` out edits the object the agent just looked at,
+        not whichever asset was loaded first.
         """
         created = camera_id is None and not self.cameras
         cam = self.get(camera_id)
-        _, bounds, _ = self._object_center(object_id)
+        center, bounds, _ = self._object_center(object_id)
         cam.frame_bounds(bounds, margin=margin, direction=direction)
+        g = self.session.get(object_id)
+        self.session.active_object = g.name
         out = cam.to_dict()
+        out["object"] = g.name
         out["created"] = created
         return out
 
