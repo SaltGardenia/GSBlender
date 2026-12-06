@@ -196,6 +196,7 @@ export const TOOLS_CN: Record<string, string> = {
   trace_gaussian_rays: "对反射光线做高斯光线追踪。",
   transform_region: "对区域做刚体变换。",
   undo_action: "撤销上一步操作。",
+  restore_previous: "撤销一次 restore_checkpoint：回到它替换掉的状态。",
   validate_action: "操作前的干跑校验。",
   validate_material_geometry: "区域编辑前的预检。",
   verify_action: "验证上一步操作。",

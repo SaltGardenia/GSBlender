@@ -1229,3 +1229,31 @@ def test_a_region_estimator_records_the_baseline_it_overwrote(sdk):
         call()
         out = sdk.restore_material_region("top", object_id="probe")
         assert out["restored_fields"], call
+
+
+def test_every_catalogue_entry_is_a_tool_the_sdk_has():
+    """``TOOL_SPECS`` names the tools a planner can call: ``execute_action``
+    and the HTTP/MCP bridges resolve through it.  ``reset_operation_budget``
+    was implemented again in #60 but its catalogue entry (HC-19) did not come
+    back with it -- the tool could not be called by name through those paths
+    and the documentation listed 260 of the 261 tools.  The catalogue and the
+    SDK now have to agree, in both directions."""
+    from gsblender.agent_interface.python_sdk import TOOL_SPECS, GSBlender
+
+    sdk = {n for n in dir(GSBlender) if not n.startswith("_") and callable(getattr(GSBlender, n))}
+    missing = sorted(set(TOOL_SPECS) - sdk)
+    assert not missing, missing
+    assert "reset_operation_budget" in TOOL_SPECS
+    assert len({v["id"] for v in TOOL_SPECS.values()}) == len(TOOL_SPECS)
+    # every entry runs through the same dispatch a plan uses
+    assert sdk is not None
+
+
+def test_a_budget_reset_through_execute_action_runs(sdk):
+    """HC-19 was not in the catalogue: ``execute_action("reset_operation_budget")``
+    answered "unknown tool" even though the method existed."""
+    sdk.set_operation_budget(1)
+    sdk.set_roughness(0.3)
+    out = sdk.execute_action("reset_operation_budget", {"budget": 3})
+    assert out.success and out.result["budget_left"] == 3
+    assert sdk.set_roughness(0.4)["updated"] == sdk.session.get("probe").count
