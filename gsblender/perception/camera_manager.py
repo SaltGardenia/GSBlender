@@ -10,6 +10,26 @@ from gsblender.core.mathutils import fibonacci_sphere_angles
 from gsblender.perception.camera import Camera
 
 
+def _resolution(resolution, default) -> Tuple[int, int]:
+    """``(width, height)`` from a ``resolution`` argument.
+
+    Every camera-taking tool documents ``resolution`` as a size; callers write
+    it as one number (a square) as often as as ``(w, h)``, and a JSON request
+    can carry it as ``"256"`` or ``[256, 256]``.  One number means a square.
+    """
+    if resolution is None:
+        return int(default[0]), int(default[1])
+    if isinstance(resolution, str):
+        parts = resolution.replace("x", ",").replace(" ", "").split(",")
+        if len(parts) == 2:
+            return int(parts[0]), int(parts[1])
+        return int(parts[0]), int(parts[0])
+    if np.isscalar(resolution) or isinstance(resolution, (int, float)):
+        return int(resolution), int(resolution)
+    w, h = resolution
+    return int(w), int(h)
+
+
 class CameraManager:
     def __init__(self, session):
         self.session = session
@@ -77,7 +97,7 @@ class CameraManager:
         cam = self.get(camera_id)
         cam.set_pose(position, target, up, fov_x_deg)
         if resolution:
-            cam.width, cam.height = int(resolution[0]), int(resolution[1])
+            cam.width, cam.height = _resolution(resolution, (cam.width, cam.height))
         return cam.to_dict()
 
     def orbit_camera(self, delta_azimuth: float = 0.0, delta_elevation: float = 0.0,
@@ -167,7 +187,7 @@ class CameraManager:
         azs = np.linspace(az0, az1, num_views, endpoint=abs(az1 - az0) < 360.0 - 1e-6)
         for i, az in enumerate(azs):
             cam = self._new("orbit")
-            cam.width, cam.height = resolution or self.session.config.default_resolution
+            cam.width, cam.height = _resolution(resolution, self.session.config.default_resolution)
             cam.fov_x_deg = fov_x_deg or self.session.config.default_fov
             cam.place_spherical(az, elevation, radius, pivot=center)
             cam.metadata.update({"orbit_index": i, "azimuth": float(az), "elevation": elevation})
@@ -214,7 +234,7 @@ class CameraManager:
             fov = np.deg2rad(fov_x_deg or self.session.config.default_fov)
             radius = r / np.sin(fov * 0.5) * 1.15
         traj = self.turntable_trajectory(num_frames, azimuth_range, elevation_range, radius, object_id)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i, (az, el, rad) in enumerate(traj):
             cam = Camera(name=f"{prefix}_{i:04d}", width=res[0], height=res[1],
@@ -232,7 +252,7 @@ class CameraManager:
         center, _, r = self._object_center(object_id)
         fov = np.deg2rad(fov_x_deg or self.session.config.default_fov)
         radius = radius or (r / np.sin(fov * 0.5) * 1.2)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i, (az, el) in enumerate(fibonacci_sphere_angles(num_views)):
             cam = Camera(name=f"{prefix}_{i:03d}", width=res[0], height=res[1],
@@ -262,7 +282,7 @@ class CameraManager:
         t1 = np.cross(nrm, helper)
         t1 /= max(np.linalg.norm(t1), 1e-9)
         t2 = np.cross(nrm, t1)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i in range(num_views):
             ang = 2 * np.pi * i / num_views

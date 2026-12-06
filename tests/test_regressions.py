@@ -1034,8 +1034,40 @@ def test_a_region_read_answers_over_the_rows_it_finds(sdk):
     assert len(rb.mask) == 5
 
 
-import sys, tempfile, os
-sys.path.insert(0, "/tmp/gsb-e2e/round10")
+def test_a_view_resolution_is_a_size_however_it_is_written(sdk):
+    """``resolution`` on the view generators is a size: callers pass one number
+    for a square (and an HTTP/MCP client passes ``"256"`` or ``[256, 256]``).
+    ``generate_orbit_views(resolution=32)`` failed unpacking an int,
+    ``generate_spherical_views`` / ``generate_local_views`` subscripted it."""
+    sdk.create_region("r", indices=list(range(0, 50)), object_id="probe")
+    orbit = sdk.generate_orbit_views(num_views=2, resolution=32)
+    assert orbit["num_views"] == 2
+    cams = sdk.session.views.cameras.cameras
+    for name in orbit["cameras"]:
+        assert (cams[name].width, cams[name].height) == (32, 32)
+    sph = sdk.generate_spherical_views(num_views=4, resolution=(48, 24))
+    for name in sph["cameras"]:
+        assert (cams[name].width, cams[name].height) == (48, 24)
+    loc = sdk.generate_local_views("r", num_views=2, resolution="40")
+    for name in loc["cameras"]:
+        assert (cams[name].width, cams[name].height) == (40, 40)
+    out = sdk.set_camera_pose(position=[1.0, 1.0, 1.0], target=[0, 0, 0], resolution=20)
+    assert out["resolution"] == [20, 20]
+
+def test_a_closeup_resolution_is_a_size_however_it_is_written(sdk):
+    """``render_region_closeup(resolution=...)`` is documented as a size; only
+    a ``(w, h)`` tuple worked (``int(resolution[0])`` on ``64`` raised
+    ``TypeError: 'int' object is not subscriptable``).  Same rule as the view
+    generators: one number is a square, a string is parsed."""
+    sdk.create_region("top", indices=list(range(0, 400)), object_id="probe")
+    out = sdk.render_region_closeup("top", object_id="probe", resolution=64)
+    assert out["resolution"] == [64, 64]
+    out = sdk.render_region_closeup("top", object_id="probe", resolution="96x48")
+    assert out["resolution"] == [96, 48]
+    out = sdk.render_region_closeup("top", object_id="probe")
+    assert out["resolution"] == [1024, 1024]
+
+
 def test_focus_object_makes_the_object_it_framed_the_active_one(sdk):
     # second object = 2000 points at a known offset
     import numpy as np
