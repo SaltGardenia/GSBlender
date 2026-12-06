@@ -215,6 +215,11 @@ class GaussianObject:
         if all(k in extra for k in ("2dgs_normal_0", "2dgs_normal_1", "2dgs_normal_2")):
             disk_normal = np.stack([extra.pop("2dgs_normal_0"), extra.pop("2dgs_normal_1"),
                                     extra.pop("2dgs_normal_2")], axis=1)
+        # a tombstoned row (delete_gaussians) is still a row: keep the flag so a
+        # save/load round trip does not resurrect it
+        deleted = None
+        if "deleted" in extra and np.asarray(extra["deleted"]).ndim == 1:
+            deleted = np.asarray(extra.pop("deleted")).astype(bool)
         obj = cls(
             name or path.stem,
             representation=rep,
@@ -223,6 +228,8 @@ class GaussianObject:
             albedo=albedo, roughness=roughness, metallic=metallic, disk_normal=disk_normal,
             extra_properties=extra,
         )
+        if deleted is not None and len(deleted) == obj.count:
+            obj.deleted = deleted
         obj.metadata["ply_header_properties"] = [p for p, _ in elems["vertex"].properties]
         obj.metadata["loaded_from"] = str(path)
         obj.compute_covariance_scale()
@@ -261,6 +268,9 @@ class GaussianObject:
         dn = getattr(self, "disk_normal", None)
         if dn is not None and len(dn) == self.count:
             cols.update({"2dgs_normal_0": dn[:, 0], "2dgs_normal_1": dn[:, 1], "2dgs_normal_2": dn[:, 2]})
+        deleted = getattr(self, "deleted", None)
+        if deleted is not None and np.asarray(deleted).any():
+            cols["deleted"] = np.asarray(deleted).astype(np.float32)
         return cols
 
     def save(self, path: str | Path) -> Path:

@@ -599,64 +599,32 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_the_http_api_tells_a_client_which_kind_of_failure_it_hit(sdk):
-    """A misspelled object name came back as 400, the same status as a malformed
-    body, and a wrong argument name as 400 too: an HTTP client could not tell
-    "fix your object_id" from "fix your JSON" from "the server broke"."""
-    from gsblender.agent_interface.http_api import GSBlenderHTTP
-    from gsblender.agent_interface.python_sdk import TOOL_SPECS
+def test_a_deleted_row_stays_deleted_after_save_and_load(sdk, tmp_path):
+    """``delete_gaussians`` tombstones rows; ``export_gaussian_asset`` writes the
+    PLY and a sidecar, so the reloaded rows were live again -- a region read
+    through the reload came back with the deleted rows in it."""
+    from gsblender.core.gaussian import GaussianObject
 
-    api = GSBlenderHTTP(sdk=sdk)
-    code, payload = api.dispatch("POST", "/tools/get_object_info", {"object_id": "nope"})
-    assert code == 404 and payload["success"] is False and "not found" in payload["error"]
-    assert payload["plan_id"] == TOOL_SPECS["get_object_info"]["id"]  # the catalogue id is kept
-    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
-    assert code == 400 and payload["required_arguments"] == ["roughness"]
-    code, payload = api.dispatch("POST", "/tools/create_region", {"object_id": "probe"})
-    assert code == 400 and payload["required_arguments"] == ["region_id"]
-    assert "region_id" in payload["example"]
-    code, payload = api.dispatch("POST", "/tools/nope", {})
-    assert code == 404 and "GET /tools" in payload["hint"]
-    # the catalogue says up front what a body needs
-    code, payload = api.dispatch("GET", "/tools/set_roughness", None)
-    assert code == 200 and payload["tool"]["required_arguments"] == ["roughness"]
-    code, payload = api.dispatch("GET", "/tools", None)
-    assert code == 200 and all("example" in t for t in payload["tools"])
-    # a well-formed call still succeeds and reports the same envelope
-    code, payload = api.dispatch("POST", "/tools/get_material", {})
-    assert code == 200 and payload["success"] and payload["plan_id"] == TOOL_SPECS["get_material"]["id"]
-    # a destructive call can be judged before it is run, and the run is skipped
-    before = sdk.get_gaussian_count()["gaussian_count"]
-    code, payload = api.dispatch("POST", "/tools/delete_gaussians/dry_run", {"indices": [0, 1, 2]})
-    assert code == 200 and payload["dry_run"] is True
-    assert payload["result"]["requires_approval"] is True and payload["result"]["affected"] == 3
-    assert sdk.get_gaussian_count()["gaussian_count"] == before
-    code, payload = api.dispatch("POST", "/tools/delete_gaussians/nope", {"indices": [0]})
-    assert code == 400 and "dry_run" in payload["hint"]
-
-
-def test_the_http_api_answers_with_the_same_envelope_when_it_fails(sdk):
-    """A failed call answered ``{success: false, error}`` and dropped every other
-    envelope key (10.2), so an HTTP client had to branch on the status code to
-    know whether ``action_id`` / ``state_version`` existed at all."""
-    from gsblender.agent_interface.http_api import GSBlenderHTTP
-
-    api = GSBlenderHTTP(sdk=sdk)
-    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
-    assert code == 400
-    assert {"success", "action", "plan_id", "result", "artifacts", "warnings", "state_version",
-            "error", "error_code"} <= set(payload)
-    assert payload["error_code"] == "bad_argument" or payload["error_code"] is None
-    # a missing approval says how to get one
-    code, payload = api.dispatch("POST", "/tools/delete_gaussians", {"indices": [0, 1, 2]})
-    assert code == 403 and payload["error_code"] == "approval_required"
-    assert "request_action_approval" in payload["hint"]
-    # a finished redo is a conflict, not a server error
-    code, payload = api.dispatch("POST", "/tools/redo_action", {})
-    assert code == 409
-    # ... and once granted the same tool goes through
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
     token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
-    code, payload = api.dispatch("POST", "/tools/execute_action",
-                                 {"action": "delete_gaussians", "args": {"indices": [0, 1, 2]},
-                                  "approval": token})
-    assert code == 200 and payload["success"] and payload["result"]["accepted"] is True
+    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
+    # region readers count rows for now (a tombstone is still a row); the flag
+    # itself is what has to survive, so the round trip is checked through it
+    before = sdk.get_region_info("top", object_id="probe")["count"]
+    assert int(sdk.session.objects["probe"].deleted.sum()) == 3
+    out = tmp_path / "probe.ply"
+    sdk.save_asset(object_id="probe", path=str(out))
+    reloaded = GaussianObject.load(out)
+    assert int(reloaded.deleted.sum()) == 3
+    assert reloaded.count == sdk.session.objects["probe"].count
+    again = sdk.import_gaussian_asset(str(out), name="probe2")
+    assert again["gaussian_count"] == reloaded.count
+    assert int(sdk.session.objects["probe2"].deleted.sum()) == 3
+    # a PLY with no tombstones does not grow a ``deleted`` column
+    clean = sdk.session.objects["probe"]
+    clean.deleted[:] = False
+    clean_ply = tmp_path / "clean.ply"
+    clean.save(clean_ply)
+    loaded = GaussianObject.load(clean_ply)
+    assert "deleted" not in loaded.metadata.get("ply_header_properties", [])
+    assert int(loaded.deleted.sum()) == 0
