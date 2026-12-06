@@ -275,16 +275,8 @@ class EnvironmentManager:
         if hdri:
             self.env = make_environment("hdri", hdri_path=hdri, intensity=intensity or 1.0)
         else:
-            if preset is None:
-                from gsblender.core.results import GSBlenderError
-
-                raise GSBlenderError(
-                    "set_environment needs a preset (get_environment() reports the current one) or hdri=; "
-                    f"presets: {PRESETS}", code="bad_argument")
             if preset not in PRESETS:
-                from gsblender.core.results import GSBlenderError
-
-                raise GSBlenderError(f"unknown preset {preset!r}; choose from {PRESETS}", code="bad_argument")
+                raise ValueError(f"unknown preset {preset!r}; choose from {PRESETS}")
             self.env = make_environment(preset, intensity=intensity or 1.0)
             self.env.rotation_deg = 0.0
         return self.env.to_dict()

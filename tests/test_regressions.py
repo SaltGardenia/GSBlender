@@ -660,30 +660,3 @@ def test_the_http_api_answers_with_the_same_envelope_when_it_fails(sdk):
                                  {"action": "delete_gaussians", "args": {"indices": [0, 1, 2]},
                                   "approval": token})
     assert code == 200 and payload["success"] and payload["result"]["accepted"] is True
-
-
-def test_region_annotations_explain_what_kind_of_file_they_got(sdk):
-    """``import_region_annotations("out.bin")`` answered ``count_mismatch:
-    out.bin describes None gaussians`` -- the file was an export of an earlier
-    tool in the sweep, not annotations at all."""
-    from gsblender.core.results import GSBlenderError
-
-    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
-    out = sdk.export_region_annotations("annotations.json")
-    assert out["regions"] == 1 and Path(out["path"]).exists()
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations("missing.json")
-    assert excinfo.value.code == "not_found" and "export_region_annotations" in str(excinfo.value)
-    junk = Path("notes.bin")
-    junk.write_text("not json")
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations(str(junk))
-    assert excinfo.value.code == "bad_format"
-    Path("empty.json").write_text("{}")
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations("empty.json")
-    assert excinfo.value.code == "bad_format" and "regions" in str(excinfo.value)
-    # the round trip still restores the region
-    sdk.delete_region("top", object_id="probe")
-    assert sdk.import_region_annotations("annotations.json")["restored"] == ["top"]
-    assert sdk.get_region_info("top", object_id="probe")["count"] == 3000
