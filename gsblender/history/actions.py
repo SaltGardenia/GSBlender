@@ -24,6 +24,11 @@ import numpy as np
 from gsblender.core.results import GSBlenderError, to_jsonable
 
 SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc", "sh_rest")
+#: not a gaussian attribute: the soft-delete mask.  Recorded only by edits that
+#: change it (``delete_gaussians``, ``filter_gaussians``), so an undo brings the
+#: rows back instead of leaving them deleted, without doubling every other
+#: record's memory.
+SNAPSHOT_DELETED = "_deleted"
 
 
 def IS_SESSION_KEY(key: str) -> bool:
@@ -50,11 +55,15 @@ def _field(obj, name: str):
         return np.array(obj.sh_dc)
     if name == "sh_rest":
         return np.array(obj.sh_rest)
+    if name == SNAPSHOT_DELETED:
+        return np.array(obj.deleted)
     return np.array(getattr(obj, name))
 
 
 def _set_field(obj, name: str, value):
-    if name == "albedo":
+    if name == SNAPSHOT_DELETED:
+        obj.deleted = np.asarray(value, dtype=bool)
+    elif name == "albedo":
         obj.albedo = value
     elif name == "roughness":
         obj.roughness = value
@@ -122,6 +131,8 @@ def _brief(v: Any) -> Any:
 
 
 def _field_length(g, field: str) -> int:
+    if field == SNAPSHOT_DELETED:
+        return len(g.deleted)
     if field == "albedo":
         return len(g.albedo)
     if field == "roughness":
@@ -188,6 +199,8 @@ class ActionLog:
                metrics_before: Optional[Dict[str, Any]] = None, metrics_after: Optional[Dict[str, Any]] = None,
                verified: Optional[bool] = None) -> OpRecord:
         # only keep the (possibly) changed fields / indices to bound memory
+        lengths_before: Dict[str, Dict[str, int]] = {}
+        lengths_after: Dict[str, Dict[str, int]] = {}
         before_brief: Dict[str, Any] = {}
         after_brief: Dict[str, Any] = {}
         for oid, snap in before.items():
@@ -204,6 +217,14 @@ class ActionLog:
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
+                elif v is not None and cur is not None and len(v) != len(cur):
+                    # the edit changed how many rows there are (an append or a
+                    # delete): keep the whole field, before and after, plus the
+                    # two lengths -- undo must restore the row count itself
+                    bidx[f] = v
+                    aidx[f] = cur
+                    lengths_before.setdefault(oid, {})[f] = len(v)
+                    lengths_after.setdefault(oid, {})[f] = len(cur)
                 else:
                     bidx[f] = v
                     aidx[f] = cur
@@ -238,6 +259,9 @@ class ActionLog:
         if "_regions_after" in before:
             rec.details["_regions_redo"] = before["_regions_after"]
         rec.details["_indices_by_object"] = {k: (None if v is None else v) for k, v in rec_idx.items()}
+        if lengths_before:
+            rec.details["_lengths_before"] = lengths_before
+            rec.details["_lengths_after"] = lengths_after
         # records and undo_stack must hold the *same* object: undoing an action
         # marks it rejected (``accepted = False``) and every reader
         # (get_operation_history, rollback_iteration) looks at ``records``
@@ -299,6 +323,7 @@ class ActionLog:
 
     def _apply_fields(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
         src = rec.before if use_before else rec.after
+        want_len = rec.details.get("_lengths_before" if use_before else "_lengths_after", {})
         changed = 0
         for oid, fields in src.items():
             if IS_SESSION_KEY(oid):
@@ -307,8 +332,19 @@ class ActionLog:
             if g is None:
                 continue
             idx_by_obj = rec.details.get("_indices_by_object", {}).get(oid)
+            lengths = want_len.get(oid) or {}
+            # a field whose row count changed is restored whole: that is how
+            # undoing an append removes the appended rows, and undoing a
+            # delete brings them back
+            for f, n in lengths.items():
+                v = fields.get(f)
+                if v is not None and _field_length(g, f) != n:
+                    _set_field(g, f, np.array(v))
+                    changed += 1
             cur_len = len(_field(g, "opacity"))
             for f, v in fields.items():
+                if f in lengths or (IS_SESSION_KEY(f) and f != SNAPSHOT_DELETED):
+                    continue
                 v = np.asarray(v)
                 if _field_length(g, f) != cur_len:
                     # gaussians were added / removed after this action: the stored

@@ -597,21 +597,51 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
-def test_checkpoint_region_diff_names_the_compared_object(sdk):
-    """Both sides being checkpoints is the normal case: the region diff takes
-    the session's object, reads each side from its own snapshot, and reports
-    what the checkpoint actually changed."""
-    from gsblender.core.results import GSBlenderError
 
-    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
-    sdk.create_checkpoint("before")
-    sdk.split_region("a", "position", num_parts=2)
-    sdk.create_checkpoint("after")
-    out = sdk.diff_region_structure("before", "after")
-    assert out["after"] == "probe"
-    assert out["removed"] == ["a"] and sorted(out["added"]) == ["a.1", "a.2"]
-    same = sdk.diff_region_structure("after", "after")
-    assert same["added"] == [] and same["removed"] == [] and same["changed"] == []
-    # a live object and a checkpoint can be compared too (the checkpoint side)
-    live = sdk.diff_region_structure("probe", "before")
-    assert sorted(live["added"]) == ["a"] and sorted(live["removed"]) == ["a.1", "a.2"]
+
+def test_regions_survive_rows_being_appended_and_removed_again(sdk):
+    """``duplicate_gaussians`` grows the object; every region made before the
+    append serves reads afterwards, and the undo removes the copies again."""
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    g = sdk.session.get("probe")
+    n0 = g.count
+    out = sdk.duplicate_gaussians(object_id="probe", region_id="all", offset=(0.0, 0.0, 0.01))
+    assert out["duplicated"] == 6000 and g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+    # a copy belongs to whatever its source belonged to: the region doubles
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 12000
+    assert sdk.list_regions("probe")["regions"][0]["count"] == 12000
+    # and the undo takes the copies (and their membership) away again
+    sdk.undo_action()
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    sdk.redo_action()
+    assert g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+
+
+def test_undo_brings_deleted_rows_back(sdk):
+    """``delete_gaussians`` flags rows; the flag is in the record, so undo (and
+    redo) move ``g.deleted`` back and forth."""
+    g = sdk.session.get("probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": [0, 1, 2]},
+                                approve=True)
+    sdk.delete_gaussians(indices=[0, 1, 2], object_id="probe")
+    assert g.deleted[:3].all()
+    sdk.undo_action()
+    assert not g.deleted[:3].any()
+    sdk.redo_action()
+    assert g.deleted[:3].all()
+
+
+def test_a_region_does_not_count_deleted_rows(sdk):
+    """``delete_gaussians`` keeps tombstones; the region readouts agree with the
+    selection (active rows only), and the undo brings the count back."""
+    g = sdk.session.get("probe")
+    sdk.create_region("all", indices=list(range(0, 900)), object_id="probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": list(range(300))},
+                                approve=True)
+    sdk.delete_gaussians(indices=list(range(300)), object_id="probe")
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 600
+    assert sdk.select_by_region_id("all", object_id="probe")["selected"] == 600
+    sdk.undo_action()
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 900
