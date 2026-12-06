@@ -254,6 +254,32 @@ class RegionSet:
 
 
 class RegionManager:
+    # ------------------------------------------------------- region lookup
+    def _name_holders(self, name: str) -> List[str]:
+        """Objects whose region set holds ``name``."""
+        return [oid for oid, rset in self.session.regions.items()
+                if isinstance(rset, RegionSet) and rset.exists(name)]
+
+    def resolve_region(self, name: str, object_id: Optional[str] = None) -> str:
+        """Which object's region set a bare ``name`` belongs to.
+
+        Region names are per object, and a bare name used to resolve in the
+        *active* object's set: renaming "rim" while another asset was active
+        edited that other asset's "rim" and then reported the intended name
+        as not found.  One holder is the answer; two or more is bad_argument
+        naming them; none keeps the object the caller would have used before.
+        """
+        if object_id is not None:
+            return self.session.get(object_id).name
+        holders = self._name_holders(name)
+        if len(holders) == 1:
+            return holders[0]
+        if len(holders) > 1:
+            raise GSBlenderError(
+                f"region {name!r} exists on several objects {sorted(holders)!r}; "
+                "name one with object_id=", code="bad_argument")
+        return self.session.get().name
+
     def __init__(self, session):
         self.session = session
 
@@ -361,6 +387,7 @@ class RegionManager:
     def merge_regions(self, names: Sequence[str], new_name: Optional[str] = None,
                       delete_sources: bool = True, object_id: Optional[str] = None) -> Dict[str, Any]:
         """GS-17: union of several regions."""
+        object_id = self.resolve_region(names[0], object_id) if names else object_id
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         regs = [rs.get(n) for n in names]
@@ -390,6 +417,7 @@ class RegionManager:
         ``num_parts`` and ``k`` are the same knob; ``2`` is the count a caller
         that names only the region expects.
         """
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
@@ -422,6 +450,7 @@ class RegionManager:
 
     # ------------------------------------------------------------ GS-19
     def delete_region(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
@@ -432,6 +461,7 @@ class RegionManager:
 
     # ------------------------------------------------------------ GS-20
     def rename_region(self, name: str, new_name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
@@ -451,6 +481,7 @@ class RegionManager:
 
     # ------------------------------------------------------------ GS-21
     def get_region_info(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
@@ -463,6 +494,7 @@ class RegionManager:
 
     # ------------------------------------------------------------ GS-22
     def get_region_statistics(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         m = rs.mask(name)
@@ -489,6 +521,7 @@ class RegionManager:
     def get_region_neighbors(self, name: str, object_id: Optional[str] = None, radius_scale: float = 2.0,
                              limit: int = 5) -> Dict[str, Any]:
         """GS-23: regions that touch this region in space."""
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         m = rs.mask(name)
@@ -522,6 +555,7 @@ class RegionManager:
     # ------------------------------------------------------------ GS-24
     def get_region_boundary(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:
         """GS-24: boundary gaussians (members that have at least one non-member neighbour)."""
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         idx = np.nonzero(rs.mask(name))[0]
@@ -549,6 +583,7 @@ class RegionManager:
         receive a label with a confidence equal to their splat weight.  A short
         surface-aware diffusion then smooths the label over connected geometry.
         """
+        object_id = self.resolve_region(name, object_id)
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
