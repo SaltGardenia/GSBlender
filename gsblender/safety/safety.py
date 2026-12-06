@@ -83,6 +83,11 @@ class SafetyEngine:
     def _spec(self, action: str) -> Dict[str, Any]:
         from gsblender.agent_interface.python_sdk import TOOL_SPECS
 
+        surface = getattr(self.session, "surface", None)
+        if action not in TOOL_SPECS and surface is not None:
+            spec = getattr(surface, "component_action", lambda a: None)(action)
+            if spec is not None:
+                return spec
         if action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         return TOOL_SPECS[action]

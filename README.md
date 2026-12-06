@@ -5,10 +5,10 @@
 **3D Gaussian Splatting that agents can read, edit and check — headless, or inside Blender.**
 
 [![CI](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml/badge.svg?branch=dev)](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml)
-[![Tests](https://img.shields.io/badge/tests-228%20passed-brightgreen)](tests/test_regressions.py)
+[![Tests](https://img.shields.io/badge/tests-249%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
-[![Tools](https://img.shields.io/badge/tools-262-6f42c1)](doc/tools.json)
+[![Tools](https://img.shields.io/badge/tools-278-6f42c1)](doc/tools.json)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?logo=github&logoColor=white)](https://saltgardenia.github.io/GSBlender/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -242,7 +242,7 @@ A failed call keeps the same envelope and says what kind of failure it was: `404
 
 ## Tool reference
 
-**262 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+**278 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
 
 | Layer | Prefix | Tools | Scope |
 |---|---|--:|---|

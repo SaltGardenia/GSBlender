@@ -115,6 +115,9 @@ class Session:
         from gsblender.interop.asset_io import InteropEngine
 
         self.interop = InteropEngine(self)
+        from gsblender.deliverables.engine import DeliverableEngine
+
+        self.deliverables = DeliverableEngine(self)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):
