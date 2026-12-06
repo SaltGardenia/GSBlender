@@ -27,6 +27,27 @@ MATERIAL = "material"
 COMPONENT = "component"
 
 
+def _fit_mask(mask: np.ndarray, n: int, include_deleted: bool = False, g=None) -> np.ndarray:
+    """``mask`` laid over an object's ``n`` rows.
+
+    A mask written for an older layout (a compaction renumbers, a duplication
+    appends, a save crops) is laid over the current rows before anything is
+    indexed with it; rows that did not exist when the region was defined are
+    not in it.  Tombstones are dropped unless ``include_deleted``.
+    """
+    m = np.asarray(mask)
+    if len(m) != n:
+        grown = np.zeros(n, dtype=bool)
+        grown[:min(n, len(m))] = m[:n]
+        m = grown
+    if include_deleted or g is None:
+        return m
+    deleted = getattr(g, "deleted", None)
+    if deleted is not None and len(deleted) == n and bool(np.any(deleted)):
+        return m & ~np.asarray(deleted)
+    return m
+
+
 @dataclass
 class Region:
     name: str
@@ -40,22 +61,10 @@ class Region:
     material_target: Dict[str, Any] = field(default_factory=dict)
 
     def stats(self, g) -> Dict[str, Any]:
-        m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
-        if len(m) != g.count:
-            # a mask from before rows were appended / renumbered: lay it over
-            # the object's rows before indexing anything with it
-            grown = np.zeros(g.count, dtype=bool)
-            grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
-            m = grown
-        if len(m) != g.count:
-            # rows were appended after this region was made (see RegionSet.mask)
-            grown = np.zeros(g.count, dtype=bool)
-            grown[:min(g.count, len(m))] = np.asarray(m)[:g.count]
-            m = grown
-        # a deleted row is a tombstone, not part of the region (the mask is
-        # as long as the object now, the flag as long as it is now)
-        deleted = np.asarray(g.deleted)
-        m = m & ~deleted[:len(m)] if len(deleted) != len(m) else m & ~deleted
+        # one path for every reader: a region cannot be 3000 in one report and
+        # 2997 in the next (tombstones are not part of it, rows added after it
+        # was defined are not in it)
+        m = np.zeros(g.count, dtype=bool) if self.mask is None else _fit_mask(self.mask, g.count, False, g)
         mat = g.material
         out = {
             "name": self.name,
@@ -155,28 +164,23 @@ class RegionSet:
 
     def mask(self, name: str, include_deleted: bool = False) -> np.ndarray:
         """The region's rows; ``delete_gaussians`` rows are not in it (they are
-        tombstones kept for ids until a compaction)."""
+        tombstones kept for ids until a compaction).
+
+        ``include_deleted`` asks for the definition as stored.  Either way the
+        stored mask is not rewritten: a read does not change what the region
+        is, and a caller that changes rows (a compaction, a save) does not
+        change it behind the caller's back.
+        """
         r = self.get(name)
-        n = self.g.count
-        out = self._mask_of(r, n)
-        if include_deleted:
-            return out
-        deleted = np.asarray(self.g.deleted)
-        if not bool(np.any(deleted[:n])):
-            return out
-        return out & ~deleted[:n]
+        if r.mask is None:
+            return np.zeros(self.g.count, dtype=bool)
+        return _fit_mask(r.mask, self.g.count, include_deleted, self.g)
 
     def _mask_of(self, r, n: int) -> np.ndarray:
+        """``mask`` for a reader that already holds ``r`` and the row count."""
         if r.mask is None:
             return np.zeros(n, dtype=bool)
-        if len(r.mask) != n:
-            # the object gained (or lost) rows after this region was made:
-            # back its mask with an array of the object's size.  Rows that did
-            # not exist when the region was defined are not in it.
-            grown = np.zeros(n, dtype=bool)
-            grown[:min(n, len(r.mask))] = np.asarray(r.mask)[:n]
-            r.mask = grown
-        return r.mask
+        return _fit_mask(r.mask, n)
 
     def unobserved(self, name: str) -> np.ndarray:
         r = self.get(name)

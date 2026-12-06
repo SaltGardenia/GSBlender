@@ -1007,3 +1007,28 @@ def test_region_tools_accept_the_names_the_catalogue_prints(sdk):
         sdk.rename_region(old_id="final")
     assert excinfo.value.code == "bad_argument"
     assert sdk.validate_action("merge_regions", {"region_ids": ["final"]})["valid"] is True
+
+
+def test_a_region_read_answers_over_the_rows_it_finds(sdk):
+    """``RegionSet.mask`` wrote the mask it had grown back onto the region:
+    the first read of a region made before an edit decided the definition the
+    later reads saw.  A read now answers over the object's current rows and
+    leaves the stored definition alone, so every reader agrees whatever order
+    they are called in."""
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    store = sdk.session.regions.get("probe")
+    r = store.get("a")
+    stored = r.mask
+    before = stored.copy()
+    assert sdk.get_region_info("a", object_id="probe")["count"] == 3000
+    assert sdk.select_by_region_id("a", object_id="probe")["selected"] == 3000
+    assert sdk.set_roughness(0.4, region_id="a")["updated"] == 3000
+    # the reads did not touch what the region is
+    assert r.mask is stored and (stored == before).all()
+    # and a stored mask shorter than the object is still laid over its rows
+    sdk.create_region("b", indices=list(range(0, 10)), object_id="probe")
+    rb = store.get("b")
+    rb.mask = rb.mask[:5]
+    assert sdk.get_region_info("b", object_id="probe")["count"] == 5
+    assert sdk.get_region_info("b", object_id="probe")["count"] == 5
+    assert len(rb.mask) == 5
