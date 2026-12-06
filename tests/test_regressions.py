@@ -1427,6 +1427,76 @@ def test_a_text_query_grounds_through_its_filler_words(sdk):
 
 # ------------------------------------------------------ round 14 (E2E pass)
 
+def test_render_quality_and_samples_change_the_physical_image(sdk):
+    """PR-07 / PR-08 stored the values and the raster path never read them;
+    PR-09 summed a counter that only captured views ever moved."""
+    from tests.conftest import _front_camera
+    from gsblender.renderer.pipeline import render_physical
+
+    g = sdk.session.get("probe")
+    cam = _front_camera(g)
+    sdk.set_render_quality("draft")
+    draft = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    sdk.set_render_quality("high")
+    high = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    assert not np.allclose(draft, high)
+    sdk.set_sampling(4)
+    a = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    sdk.set_sampling(16)
+    b = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    assert not np.allclose(a, b)
+    sdk.session.pipeline.render(cam, "probe", save=False)
+    assert sdk.get_render_statistics()["views_rendered"] >= 1
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_render_quality("ultra")
+    assert excinfo.value.code == "bad_argument"
+
+def test_a_deliverable_render_takes_a_named_camera_and_restores_the_environment(sdk):
+    """CO-26 passed ``object_id=`` to ``set_camera_pose`` and treated the camera
+    manager as a dict (TypeError / a silently ignored string), and left the
+    lighting it was given in the session."""
+    from tests.conftest import _front_camera
+
+    g = sdk.session.get("probe")
+    sdk.session.cameras["cam"] = _front_camera(g)
+    sdk.publish_deliverable("hero", {"a": 1}, kind="render")
+    assert sdk.render_deliverable("hero", camera="cam")["registered"]
+    pos, tgt = g.bounds()[0].tolist(), g.center().tolist()
+    assert sdk.render_deliverable("hero", camera={"position": pos, "target": tgt})["registered"]
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.render_deliverable("hero", camera="nope")
+    assert excinfo.value.code == "not_found"
+    before = sdk.get_environment()
+    sdk.render_deliverable("hero", lighting="outdoor")
+    after = sdk.get_environment()
+    assert (before["preset"], before["intensity"]) == (after["preset"], after["intensity"])
+    assert before["hdri_resolution"] == after["hdri_resolution"]
+
+def test_a_zero_intensity_and_a_zero_strength_light_are_kept(sdk):
+    """PR-11 / PR-14 used ``x or default``: ``intensity=0.0`` (a blackout) and
+    ``strength=0.0`` (a switched-off light) silently became 1.0."""
+    assert sdk.set_environment("studio", intensity=0.0)["intensity"] == 0.0
+    out = sdk.set_direct_light(add="point", strength=0.0)
+    assert out["direct_lights"][-1]["strength"] == 0.0
+    out = sdk.set_direct_light(index=0, temperature=0.0)
+    assert out["direct_lights"][0]["temperature"] == 0.0
+
+def test_view_coverage_takes_camera_names(sdk):
+    """CO-14 iterated a camera name character by character ("AttributeError:
+    'str' object has no attribute 'viewmatrix'") although every other tool
+    takes ``camera_id``."""
+    from tests.conftest import _front_camera
+
+    g = sdk.session.get("probe")
+    sdk.session.cameras["front"] = _front_camera(g)
+    by_name = sdk.get_view_coverage(cameras=["front"], resolution=32)
+    assert by_name["views"] == 1 and by_name["coverage_ratio"] > 0
+    single = sdk.get_view_coverage(cameras="front", resolution=32)
+    assert single["views"] == 1
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_view_coverage(cameras=["nope"], resolution=32)
+    assert excinfo.value.code == "not_found"
+
 def test_an_iteration_can_be_started_so_rollback_and_the_limit_act(sdk):
     """Nothing but the production pipeline advanced ``control.iteration``, so
     ``rollback_iteration`` undid nothing and ``set_iteration_limit`` never

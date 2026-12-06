@@ -122,7 +122,14 @@ class MetallicGGX(BRDFAdapter):
 class DisneyBRDF(MetallicGGX):
     """Alias kept for adapters that plug a Disney-style lobe set later."""
 
-    name = "disney_like"
+    # ``MetallicGGX`` is a dataclass whose generated ``__init__`` always
+    # assigns ``self.name = "metallic_ggx"`` and whose generated
+    # ``__post_init__`` hook is baked into the base's ``__init__``; a plain
+    # class attribute or a subclass ``__post_init__`` was shadowed by both,
+    # so every adapter reported itself as metallic_ggx
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.name = "disney_like"
 
 
 class AOVMode:
