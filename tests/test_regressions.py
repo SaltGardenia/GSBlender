@@ -1528,3 +1528,37 @@ def test_versions_report_moved_gaussians(sdk):
     assert out["data"]["moved"] == 1000, out["data"]
     assert abs(out["data"]["max_displacement"] - 0.1) < 1e-5
     assert [c["change"] for c in out["changes"]] == ["data"]
+
+def test_an_npz_export_imports_with_its_scales_and_sh(sdk):
+    """IO-01 read every ``.npz`` as a bare point table: scales, rotations and
+    SH rest were dropped and the SH degree fell from 3 to 0, so a round trip
+    changed the colours the rasterizer sees."""
+    import tempfile
+
+    from gsblender.agent_interface.python_sdk import GSBlender
+
+    g = sdk.session.get("probe")
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{d}/probe.npz"
+        sdk.export_gaussian_asset(path, format="npz")
+        back = sdk.import_gaussian_asset(path, name="back")
+        b = sdk.session.get(back["object"])
+    assert np.allclose(b.position, g.position) and np.allclose(b.rotation, g.rotation)
+    assert np.allclose(b.scale, g.scale)
+    assert b.sh_degree == g.sh_degree and np.allclose(b.sh_dc, g.sh_dc)
+
+def test_an_exported_asset_carries_its_regions_back_in(sdk):
+    """The spec listed region names and member counts but not the members,
+    so a re-imported file lost every region the session had defined."""
+    import tempfile
+
+    sdk.create_region("body", indices=list(range(0, 1200)), object_id="probe")
+    sdk.create_region("handle", indices=list(range(6000, 7000)), object_id="probe", kind="component")
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{d}/probe.ply"
+        sdk.export_gaussian_asset(path)
+        back = sdk.import_gaussian_asset(path, name="again")
+    assert sorted(back["regions_restored"]) == ["body", "handle"]
+    info = sdk.get_region_info("body", object_id="again")
+    assert info["count"] == 1200
+    assert sdk.get_region_info("handle", object_id="again")["kind"] == "component"
