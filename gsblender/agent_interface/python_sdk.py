@@ -689,6 +689,20 @@ class GSBlender:
 
     # ------------------------------------------------- deliverables (DL)
     # ------------------------------------------------- scenes, packages, versions, animation
+    # ------------------------------------------------- audit and repair planning
+    def audit_quality(self, object_id=None, families=None, render=True):
+        """QA-01: geometry / structure / material / completeness / lighting findings in one list."""
+        return self.session.audit.audit_quality(object_id, families=families, render=render)
+    def plan_repairs(self, audit=None, object_id=None, protect=None, max_steps=12):
+        """QA-02: a prioritised repair plan that excludes what must not be touched."""
+        return self.session.audit.plan_repairs(audit, object_id, protect=protect, max_steps=max_steps)
+    def execute_repair_plan(self, plan=None, dry_run=False, max_steps=12):
+        """QA-03: run the plan step by step, re-audit, keep ``remaining``."""
+        return self.session.audit.execute_repair_plan(plan, dry_run=dry_run, max_steps=max_steps)
+    def render_studio_set(self, object_id=None, width=512, height=512, preset="studio_white"):
+        """OR-01: front / back / side / detail under the rig plus one relit hero."""
+        return self.session.audit.render_studio_set(object_id, width=width, height=height, preset=preset)
+
     def compose_product_scene(self, object_id=None, preset="studio_white", shots=None, width=512, height=512,
                               fov_x_deg=35.0, name="hero"):
         """SC-01: hero / front / back / detail under a named rig, registered as deliverables."""

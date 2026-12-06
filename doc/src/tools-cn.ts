@@ -28,6 +28,11 @@ export const TOOLS_CN: Record<string, string> = {
   apply_material_spec: "把命名材质规范（如 black_plastic）按类别或最近值写到区域上，可保护指定区域。",
   build_material_library: "汇总多个资产的材质为一个可复用材质库交付物，并报告同族参数的离散度。",
 
+  // 质量审查与修复计划（QA-01..03、OR-01）
+  audit_quality: "一次给出几何 / 结构 / 材质 / 完整性 / 光照五类问题，含严重度、影响面与可修复性。",
+  plan_repairs: "按影响面 × 严重度 × 可修复性排优先级，排除保护区域与只能报告的项。",
+  execute_repair_plan: "逐步执行修复并重检，修不掉的写入 remaining。",
+  render_studio_set: "标准展示组：前 / 后 / 侧 + 细节特写 + 换光照复查一张。",
   // 场景、交付、版本与动画（SC-01/02、EX-01/02、VR-01..03、AN-01..04）
   compose_product_scene: "在命名光照下自动构图渲染 hero / front / back / detail 并登记交付物。",
   render_scene_variants: "同一材质在多种场景光照下各渲染一张，保证材质不漂移。",
