@@ -26,10 +26,8 @@
 </div>
 
 <p align="center">
-  <img src="doc/src/figures/p2-grounding.png" width="100%" alt="Selecting the same surface from text, a 3D point, a pixel and a 2D box">
+  <img src="doc/src/figures/hero-gsblender.png" width="100%" alt="GSBlender — the editable gaussian world, from perception to action">
 </p>
-
-<p align="center"><i>One selection contract, four ways in: a text description, a 3D point, a pixel under the cursor, a 2D box on the camera — all resolve to the same region. Figures produced by the toolkit on a real reconstruction in <code>data/</code>.</i></p>
 
 ---
 
@@ -207,10 +205,6 @@ blender -b --python tools/blender/batch_verify.py -- --out runs/batch --size 256
 blender -b data/blender/kettle.blend --python tools/blender/verify_gsblender.py -- \
     --ply data/3DGS/kettle_iter30000.ply --out runs/verify
 ```
-
-<p align="center">
-  <img src="doc/src/figures/kettle-turntable.png" width="90%" alt="Turntable of the kettle asset rendered by the toolkit rasterizer">
-</p>
 
 Baked textures cannot represent per-gaussian edits without a re-bake, so GSBlender does not pretend they can: edited values are stored on the mesh as override attributes (`mat_override_albedo`, `_roughness`, `_metallic`) — lossless and undoable — and the physical renderer and point-cloud preview read them.
 
