@@ -80,12 +80,22 @@ class GeometryEngine:
         # ``execute_action``; nested edits inherit it (``running_approved``),
         # which is only true while *another* edit is on the stack
         token = self._pending_token(action)
+        # no outer call handed one down: if this tool itself was granted one it
+        # stands on it; only a token that exists is spent
+        name = object_id or self.session.active_object
+        claimed = token is None and not self.session.safety.running_approved
+        if claimed:
+            token = self.session.safety.claim_approval(action, name)
         guard_args = {"indices": np.asarray(idx)}
-        if object_id is not None:
+        if name is not None:
             # the guard must look at the object the edit was resolved on, not
             # at whatever happens to be active
-            guard_args["object_id"] = object_id
-        self.session.safety.guard(action, guard_args, token)
+            guard_args["object_id"] = name
+        safety = self.session.safety
+        if safety.is_destructive(action) and token is None and not safety.running_approved:
+            # nothing was granted for this direct call
+            safety.refuse_without_approval(action, guard_args, name)
+        safety.guard(action, guard_args, token, inherited=bool(safety.running_approved), target=name)
         before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:

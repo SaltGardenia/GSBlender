@@ -207,8 +207,8 @@ class GSBlender:
     def select_all_gaussians(self, object_id=None): return self.session.selection.select_all_gaussians(object_id)
     def select_gaussian_by_id(self, ids, object_id=None, add=False): return self.session.selection.select_gaussian_by_id(ids, object_id, add)
     def select_gaussians_by_bounds(self, min_corner=None, max_corner=None, center=None, radius=None, object_id=None, add=False):
-        return self.session.selection.select_gaussians_by_bounds(min_corner=min_corner, max_corner=max_corner,
-                                                                 object_id=object_id, add=add, center=center, radius=radius)
+        return self.session.selection.select_gaussians_by_bounds(
+            min_corner, max_corner, object_id=object_id, add=add, center=center, radius=radius)
     def select_gaussians_by_position(self, axis="z", low=None, high=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_position(axis, low, high, object_id, add)
     def select_gaussians_by_normal(self, direction=(0, 0, 1), max_angle_deg=30.0, object_id=None, add=False):
@@ -217,12 +217,8 @@ class GSBlender:
         return self.session.selection.select_gaussians_by_opacity(low, high, object_id, add)
     def select_gaussians_by_scale(self, min_scale=None, max_scale=None, axis=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_scale(min_scale, max_scale, axis, object_id, add)
-    def select_visible_gaussians(self, object_id=None, camera_id=None, threshold=2.0 / 255.0,
-                                 occluded=False, add=False):
-        """GS-08: splats the frame shows (front-most owner by default); ``occluded=True``
-        keeps any splat whose ellipse reaches a visible pixel."""
-        return self.session.selection.select_visible_gaussians(
-            object_id, camera_id, threshold=threshold, occluded=occluded, add=add)
+    def select_visible_gaussians(self, object_id=None, camera_id=None, add=False):
+        return self.session.selection.select_visible_gaussians(object_id, camera_id, add=add)
     def select_by_screen_mask(self, mask, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
         return self.session.selection.select_by_screen_mask(mask, object_id, camera_id, cameras, threshold, add=add)
     def select_by_polygon(self, points, object_id=None, camera_id=None, threshold=0.5, add=False, point_mode="pixel"):
@@ -300,8 +296,10 @@ class GSBlender:
     def normalize_material(self, indices=None, object_id=None, region_id=None): return self.session.materials.normalize_material(indices, object_id, region_id)
     def set_material_prior(self, region_id=None, albedo=None, roughness=None, metallic=None, object_id=None, strength=1.0):
         return self.session.materials.set_material_prior(albedo, roughness, metallic, region_id, object_id, strength)
-    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None):
-        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id)
+    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None,
+                                 apply=True):
+        """ME-20: a standing range for ``field``; ``apply`` also clips the rows now."""
+        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id, apply)
     def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8,
                         fields=("albedo", "roughness", "metallic"), max_angle_deg=60.0,
                         include_unobserved_only=False):

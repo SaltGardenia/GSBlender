@@ -77,3 +77,48 @@ def test_protected_regions_still_apply_to_an_approved_tool(tmp_path):
     with pytest.raises(ValidationError) as excinfo:
         sdk.execute_action("repair_gaussians", {"object_id": "asset"}, approval=_approve(sdk))
     assert excinfo.value.code == "protected"
+
+
+def test_an_approval_for_a_region_judges_the_edits_rows(tmp_path):
+    """A grant made with a region-wide argument is judged on what the call
+    resolves, not on the selection: a region edit must not be refused for a
+    scope the caller never asked for."""
+    sdk, _ = _sdk(tmp_path)
+    sdk.create_region("half", indices=np.arange(N // 2))
+    sdk.session.selection.masks["asset"] = np.ones(N, dtype=bool)
+    sdk.request_action_approval("normalize_material", {"object_id": "asset", "region_id": "half"},
+                                approve=True)
+    preview = sdk.preview_action("normalize_material", {"region_id": "half"})
+    assert preview["affected"] == N // 2
+    out = sdk.normalize_material(region_id="half", object_id="asset")
+    assert out.get("gaussians", N // 2) == N // 2
+
+
+def test_normalize_judges_the_rows_its_arguments_name(tmp_path):
+    """A whole-object pass right after a region edit must not inherit the
+    region: the caller's arguments scope what is written, so a 1% cap refuses
+    it for its own rows, not for the last edit's."""
+    sdk, _ = _sdk(tmp_path)
+    sdk.create_region("half", indices=np.arange(N // 2))
+    sdk.normalize_material(region_id="half", object_id="asset")
+    sdk.set_operation_constraints(max_affected_ratio=0.01)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.normalize_material(object_id="asset")
+    assert excinfo.value.code == "scope_violation"
+    assert sdk.preview_action("normalize_material", {"object_id": "asset"})["affected"] == N
+
+
+def test_a_grant_names_its_object(tmp_path):
+    """An approval for one object is not an approval to edit another one, and
+    the object it names still runs on it."""
+    other = GaussianObject("other", position=np.zeros((N, 3), np.float32),
+                           rotation=np.tile([1, 0, 0, 0], (N, 1)).astype(np.float32),
+                           scale=np.full((N, 3), 0.01, np.float32), opacity=np.full(N, 0.9, np.float32),
+                           sh_dc=np.zeros((N, 3), np.float32), sh_rest=np.zeros((N, 45), np.float32))
+    sdk, _ = _sdk(tmp_path)
+    sdk.session.objects[other.name] = other
+    _approve(sdk)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.repair_gaussians(object_id="other")
+    assert excinfo.value.code == "approval_required"
+    sdk.repair_gaussians(object_id="asset")

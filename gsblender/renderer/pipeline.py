@@ -193,7 +193,9 @@ def shade_gbuffer(
 # ------------------------------------------------------------- G-buffer build
 def build_gbuffer(session, camera: Camera, object_id: Optional[str] = None,
                   radius_sigma: float = 2.5, background_alpha: bool = False) -> Dict[str, np.ndarray]:
-    g = session.get(object_id)
+    from gsblender.core.gaussian import GaussianObject
+
+    g = object_id if isinstance(object_id, GaussianObject) else session.get(object_id)
     w, h = int(camera.width), int(camera.height)
     vm, pm = camera.viewmatrix, camera.projection
     rgb = rasterize(g, vm, pm, w, h, radius_sigma=radius_sigma)
