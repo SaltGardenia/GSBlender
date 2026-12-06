@@ -19,6 +19,15 @@ export const TOOLS_CN: Record<string, string> = {
   calculate_ssim: "两张图像之间的 SSIM。",
   check_surface_coverage: "表面占用检查。",
   classify_material: "判断区域的材质类别。",
+
+  // 材质工作流（MW-01..06）
+  segment_material_regions: "按 albedo / roughness / metallic 把每个组件拆成材质区域（同材质可跨组件）。",
+  reconstruct_materials: "逐区域估计、物理化并写回材质，登记为 materials 交付物。",
+  verify_material_fit: "写回后的自检：区域一致性、越界值、哪些行被改动（可对比写前快照）。",
+  capture_material_state: "写入前的材质三元组快照，供 verify_material_fit 对比。",
+  apply_material_spec: "把命名材质规范（如 black_plastic）按类别或最近值写到区域上，可保护指定区域。",
+  build_material_library: "汇总多个资产的材质为一个可复用材质库交付物，并报告同族参数的离散度。",
+  diagnose_reflection_anomaly: "从渲染异常反推原因：参数错、法线错还是光照歧义，附证据。",
   compare_checkpoints: "对比两个快照。",
   compare_environments: "同一视角在多种环境下对比渲染。",
   compare_material_versions: "比较材质版本或检查点。",

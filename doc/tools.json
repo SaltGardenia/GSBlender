@@ -6105,6 +6105,233 @@
   "mutates": true
  },
  {
+  "name": "segment_material_regions",
+  "id": "MW-01",
+  "layer": "material",
+  "group": "reconstruct",
+  "dispatch": "sdk",
+  "description": "Split each component into material regions from albedo / roughness / metallic.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "components",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.22,
+    "required": false
+   },
+   {
+    "name": "min_size",
+    "default": 48,
+    "required": false
+   },
+   {
+    "name": "write_regions",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "reconstruct_materials",
+  "id": "MW-02",
+  "layer": "material",
+  "group": "reconstruct",
+  "dispatch": "sdk",
+  "description": "Estimate, physicalise and write one material per region.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "components",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "views",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "smooth",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "clip",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "verify_material_fit",
+  "id": "MW-03",
+  "layer": "material",
+  "group": "diagnose",
+  "dispatch": "sdk",
+  "description": "Coherence, physical range and unchanged rows of a written material set.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "components",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "before",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "threshold",
+    "default": 0.06,
+    "required": false
+   },
+   {
+    "name": "target",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "capture_material_state",
+  "id": "MW-03b",
+  "layer": "material",
+  "group": "diagnose",
+  "dispatch": "sdk",
+  "description": "The material fields before a write, for a later verify.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "apply_material_spec",
+  "id": "MW-04",
+  "layer": "material",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Write a named material spec onto the regions by class or nearest value.",
+  "params": [
+   {
+    "name": "spec",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "components",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "protect",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "match",
+    "default": "class",
+    "required": false
+   },
+   {
+    "name": "spatial",
+    "default": 0.4,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "build_material_library",
+  "id": "MW-05",
+  "layer": "material",
+  "group": "deliver",
+  "dispatch": "sdk",
+  "description": "Collect the materials of several assets into one library deliverable.",
+  "params": [
+   {
+    "name": "objects",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": "material_library",
+    "required": false
+   },
+   {
+    "name": "components",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "min_points",
+    "default": 48,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diagnose_reflection_anomaly",
+  "id": "MW-06",
+  "layer": "material",
+  "group": "diagnose",
+  "dispatch": "sdk",
+  "description": "Attribute a reflection anomaly to parameters, normals or lighting.",
+  "params": [
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "views",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 384,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
   "name": "get_material_node_tree",
   "id": "NT-01",
   "layer": "material_graph",

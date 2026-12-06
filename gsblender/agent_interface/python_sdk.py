@@ -364,6 +364,35 @@ class GSBlender:
         return self.session.materials.compare_material_versions(checkpoint_a, checkpoint_b, object_id, region_id)
 
     def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
+    # ------------------------------------------------- material workflow (MW)
+    def segment_material_regions(self, object_id=None, components=None, threshold=0.22, min_size=48,
+                                 write_regions=True):
+        """MW-01: split each component into material regions from albedo / roughness / metallic."""
+        return self.session.workflow.segment_material_regions(object_id, components=components, threshold=threshold,
+                                                              min_size=min_size, write_regions=write_regions)
+    def reconstruct_materials(self, object_id=None, components=None, views=None, smooth=True, clip=True):
+        """MW-02: estimate, make physical and write one material per region (registered as ``materials``)."""
+        return self.session.workflow.reconstruct_materials(object_id, components=components, views=views,
+                                                           smooth=smooth, clip=clip)
+    def verify_material_fit(self, object_id=None, components=None, before=None, threshold=0.06, target=None):
+        """MW-03: coherence, physical range and what moved since ``capture_material_state``."""
+        return self.session.workflow.verify_material_fit(object_id, components=components, before=before,
+                                                         threshold=threshold, target=target)
+    def capture_material_state(self, object_id=None):
+        """MW-03 helper: the material fields before a write, to pass to ``verify_material_fit``."""
+        return self.session.workflow.capture_material_state(object_id)
+    def apply_material_spec(self, spec, object_id=None, components=None, protect=None, match="class", spatial=0.4):
+        """MW-04: write a brand spec (``{black_plastic: {roughness, metallic}}``) onto the regions."""
+        return self.session.workflow.apply_material_spec(spec, object_id, components=components, protect=protect,
+                                                         match=match, spatial=spatial)
+    def build_material_library(self, objects=None, name="material_library", components=None, min_points=48):
+        """MW-05: collect the material regions of several assets into one library deliverable."""
+        return self.session.workflow.build_material_library(objects, name=name, components=components,
+                                                            min_points=min_points)
+    def diagnose_reflection_anomaly(self, region_id=None, object_id=None, views=None, resolution=384):
+        """MW-06: attribute a reflection anomaly to parameters, normals or the lighting."""
+        return self.session.workflow.diagnose_reflection_anomaly(region_id, object_id, views=views,
+                                                                 resolution=resolution)
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
     def estimate_sh_base_colour(self, object_id=None, region_id=None, num_views=12, resolution=256,
                                 elevations=None, remove_specular=True, min_confidence=0.0):
@@ -1158,6 +1187,21 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "restore_material_region": _spec("ME-25", "material", "advanced", "sdk", "Restore a region to its pre-edit material.", mutates=True),
     "compare_material_versions": _spec("ME-26", "material", "advanced", "sdk", "Compare material versions / checkpoints."),
     "classify_material": _spec("ME-27", "material", "reconstruct", "sdk", "Classify the material type of a region."),
+    "segment_material_regions": _spec("MW-01", "material", "reconstruct", "sdk",
+                                      "Split each component into material regions from albedo / roughness / metallic.",
+                                      mutates=True),
+    "reconstruct_materials": _spec("MW-02", "material", "reconstruct", "sdk",
+                                   "Estimate, physicalise and write one material per region.", mutates=True),
+    "verify_material_fit": _spec("MW-03", "material", "diagnose", "sdk",
+                                 "Coherence, physical range and unchanged rows of a written material set."),
+    "capture_material_state": _spec("MW-03b", "material", "diagnose", "sdk",
+                                    "The material fields before a write, for a later verify."),
+    "apply_material_spec": _spec("MW-04", "material", "edit", "sdk",
+                                 "Write a named material spec onto the regions by class or nearest value.", mutates=True),
+    "build_material_library": _spec("MW-05", "material", "deliver", "sdk",
+                                    "Collect the materials of several assets into one library deliverable."),
+    "diagnose_reflection_anomaly": _spec("MW-06", "material", "diagnose", "sdk",
+                                         "Attribute a reflection anomaly to parameters, normals or lighting."),
     "estimate_albedo": _spec("ME-28", "material", "reconstruct", "sdk", "Estimate albedo (remove specular SH).", mutates=True),
     "estimate_sh_base_colour": _spec("ME-35", "material", "reconstruct", "sdk",
                                      "SH -> base colour from the views that show each splat.", mutates=True),

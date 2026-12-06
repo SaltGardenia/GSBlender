@@ -121,6 +121,9 @@ class Session:
         from gsblender.quality.engine import ScanQualityEngine
 
         self.quality = ScanQualityEngine(self)
+        from gsblender.material.workflow import MaterialWorkflowEngine
+
+        self.workflow = MaterialWorkflowEngine(self)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):

@@ -63,12 +63,19 @@ class MaterialEngine:
         # the raw argument, which may be a relative ``scale``
         guard = {"indices": details.get("indices")}
         last = getattr(self, "_last_target", None) or {}
-        rid = last.get("region_id")
+        # callers that name the rows themselves (a workflow edit pins its
+        # region in ``details``) are judged on that region
+        rid = details.get("region_id") or last.get("region_id")
         if rid:
             guard["region_id"] = rid
         # the engine resolved the object; the guard judges rows of the same one
-        # even when the caller left it to the active object
+        # even when the caller left it to the active object, and an edit that
+        # names its own object (a workflow edit) keeps it
         target = last.get("object_id") or target
+        if last.get("object_id"):
+            guard["object_id"] = last["object_id"]
+        elif details.get("object_id"):
+            guard["object_id"] = details["object_id"]
         for key in ("albedo", "roughness", "metallic"):
             if key in details and details.get("scale", 1.0) == 1.0:
                 value = details[key]
@@ -709,7 +716,14 @@ class MaterialEngine:
 
         n_views = int(num_views or g.metadata.get("observation_views", 12))
         res = int(resolution or g.metadata.get("observation_resolution", 384))
-        key = ("material_observations", g.name, int(g.count), int(self.session.version), n_views, res)
+        # keyed on the geometry an estimate depends on, not on the state
+        # version: a material write does not move a point, so the pass a tool
+        # rendered before its edits stays the pass every later edit reads
+        geom = (int(g.count), id(g.position), int(np.asarray(g.deleted, dtype=bool).sum()) if g.deleted is not None else 0,
+                float(np.asarray(g.position[:1]).sum()) if g.count else 0.0,
+                tuple(np.round(np.asarray(g.position[-1], dtype=np.float64), 6).tolist()) if g.count else ())
+        # ``_prepared_observations`` looks up the geometry tuple at index 2
+        key = ("material_observations", g.name, geom, int(g.count), n_views, res)
         cache = getattr(self.session, "_material_obs", None)
         if cache is None:
             cache = {}
@@ -719,6 +733,16 @@ class MaterialEngine:
             cache[key] = material_observations(self.session, g.name, views=views, num_views=n_views,
                                                resolution=res)
         return cache[key]
+
+    def _prepared_observations(self, g) -> Dict[str, Any]:
+        """The most recent observation pass, whatever the state version.
+
+        A material edit moves no point, so the pass a workflow tool renders
+        before its first edit stays valid for every later edit of the same run.
+        """
+        cache = getattr(self.session, "_material_obs", None) or {}
+        hits = [v for k, v in cache.items() if k[1] == g.name and k[2] == int(g.count)]
+        return hits[-1] if hits else self._observations(g)
 
     def _estimate(self, g, idx, field, values, ok, source, method):
         return {"indices": idx, "values": values, "ok": ok, "source": source, "method": method}
