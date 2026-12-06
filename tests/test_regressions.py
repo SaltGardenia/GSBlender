@@ -1053,3 +1053,16 @@ def test_a_view_resolution_is_a_size_however_it_is_written(sdk):
         assert (cams[name].width, cams[name].height) == (40, 40)
     out = sdk.set_camera_pose(position=[1.0, 1.0, 1.0], target=[0, 0, 0], resolution=20)
     assert out["resolution"] == [20, 20]
+
+def test_a_closeup_resolution_is_a_size_however_it_is_written(sdk):
+    """``render_region_closeup(resolution=...)`` is documented as a size; only
+    a ``(w, h)`` tuple worked (``int(resolution[0])`` on ``64`` raised
+    ``TypeError: 'int' object is not subscriptable``).  Same rule as the view
+    generators: one number is a square, a string is parsed."""
+    sdk.create_region("top", indices=list(range(0, 400)), object_id="probe")
+    out = sdk.render_region_closeup("top", object_id="probe", resolution=64)
+    assert out["resolution"] == [64, 64]
+    out = sdk.render_region_closeup("top", object_id="probe", resolution="96x48")
+    assert out["resolution"] == [96, 48]
+    out = sdk.render_region_closeup("top", object_id="probe")
+    assert out["resolution"] == [1024, 1024]
