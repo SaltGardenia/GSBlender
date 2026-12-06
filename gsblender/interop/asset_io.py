@@ -283,10 +283,25 @@ class InteropEngine:
         from gsblender.selection.regions import Region
 
         g = self.session.get(object_id)
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        p = Path(path)
+        if not p.exists():
+            raise GSBlenderError(
+                f"region annotations not found: {p}; write them with export_region_annotations(...) "
+                "or check the path", code="not_found")
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GSBlenderError(
+                f"{p} is not a region-annotation JSON ({exc}); write one with export_region_annotations(...)",
+                code="bad_format") from exc
+        if not isinstance(payload, dict) or "regions" not in payload:
+            raise GSBlenderError(
+                f"{p} has no 'regions' table; it is not one written by export_region_annotations()",
+                code="bad_format")
         if payload.get("gaussian_count") != int(g.count):
             raise GSBlenderError(
-                f"{path} describes {payload.get('gaussian_count')} gaussians, the object has {int(g.count)}",
+                f"{p} was written for {payload.get('gaussian_count')} gaussians, object {g.name!r} has "
+                f"{int(g.count)}: the rows no longer line up (re-save the annotations from the current object)",
                 code="count_mismatch")
         rs = self.session.region_manager.set_for(g.name)
         ids = g.stable_id
