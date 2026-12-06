@@ -364,6 +364,35 @@ class GSBlender:
         return self.session.materials.compare_material_versions(checkpoint_a, checkpoint_b, object_id, region_id)
 
     def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
+    # ------------------------------------------------- material workflow (MW)
+    def segment_material_regions(self, object_id=None, components=None, threshold=0.22, min_size=48,
+                                 write_regions=True):
+        """MW-01: split each component into material regions from albedo / roughness / metallic."""
+        return self.session.workflow.segment_material_regions(object_id, components=components, threshold=threshold,
+                                                              min_size=min_size, write_regions=write_regions)
+    def reconstruct_materials(self, object_id=None, components=None, views=None, smooth=True, clip=True):
+        """MW-02: estimate, make physical and write one material per region (registered as ``materials``)."""
+        return self.session.workflow.reconstruct_materials(object_id, components=components, views=views,
+                                                           smooth=smooth, clip=clip)
+    def verify_material_fit(self, object_id=None, components=None, before=None, threshold=0.06, target=None):
+        """MW-03: coherence, physical range and what moved since ``capture_material_state``."""
+        return self.session.workflow.verify_material_fit(object_id, components=components, before=before,
+                                                         threshold=threshold, target=target)
+    def capture_material_state(self, object_id=None):
+        """MW-03 helper: the material fields before a write, to pass to ``verify_material_fit``."""
+        return self.session.workflow.capture_material_state(object_id)
+    def apply_material_spec(self, spec, object_id=None, components=None, protect=None, match="class", spatial=0.4):
+        """MW-04: write a brand spec (``{black_plastic: {roughness, metallic}}``) onto the regions."""
+        return self.session.workflow.apply_material_spec(spec, object_id, components=components, protect=protect,
+                                                         match=match, spatial=spatial)
+    def build_material_library(self, objects=None, name="material_library", components=None, min_points=48):
+        """MW-05: collect the material regions of several assets into one library deliverable."""
+        return self.session.workflow.build_material_library(objects, name=name, components=components,
+                                                            min_points=min_points)
+    def diagnose_reflection_anomaly(self, region_id=None, object_id=None, views=None, resolution=384):
+        """MW-06: attribute a reflection anomaly to parameters, normals or the lighting."""
+        return self.session.workflow.diagnose_reflection_anomaly(region_id, object_id, views=views,
+                                                                 resolution=resolution)
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
     def estimate_sh_base_colour(self, object_id=None, region_id=None, num_views=12, resolution=256,
                                 elevations=None, remove_specular=True, min_confidence=0.0):
@@ -420,6 +449,9 @@ class GSBlender:
         return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
     def repair_gaussians(self, object_id=None, max_scale_ratio=600.0, min_opacity=0.005, clamp_scales=True):
         return self.session.geometry.repair_gaussians(object_id, max_scale_ratio, min_opacity, clamp_scales)
+    def delete_gaussians_scored(self, indices=None, object_id=None, region_id=None, keep_fraction=None, score=None):
+        """GE-22: delete rows a score selected (reported, undoable; not the token-guarded GE-07)."""
+        return self.session.geometry.delete_gaussians_scored(indices, object_id, region_id, keep_fraction, score)
     def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
     def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
         return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
@@ -654,6 +686,119 @@ class GSBlender:
 
     def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
+
+    # ------------------------------------------------- deliverables (DL)
+    # ------------------------------------------------- scenes, packages, versions, animation
+    # ------------------------------------------------- audit and repair planning
+    def audit_quality(self, object_id=None, families=None, render=True):
+        """QA-01: geometry / structure / material / completeness / lighting findings in one list."""
+        return self.session.audit.audit_quality(object_id, families=families, render=render)
+    def plan_repairs(self, audit=None, object_id=None, protect=None, max_steps=12):
+        """QA-02: a prioritised repair plan that excludes what must not be touched."""
+        return self.session.audit.plan_repairs(audit, object_id, protect=protect, max_steps=max_steps)
+    def execute_repair_plan(self, plan=None, dry_run=False, max_steps=12):
+        """QA-03: run the plan step by step, re-audit, keep ``remaining``."""
+        return self.session.audit.execute_repair_plan(plan, dry_run=dry_run, max_steps=max_steps)
+    def render_studio_set(self, object_id=None, width=512, height=512, preset="studio_white"):
+        """OR-01: front / back / side / detail under the rig plus one relit hero."""
+        return self.session.audit.render_studio_set(object_id, width=width, height=height, preset=preset)
+
+    def compose_product_scene(self, object_id=None, preset="studio_white", shots=None, width=512, height=512,
+                              fov_x_deg=35.0, name="hero"):
+        """SC-01: hero / front / back / detail under a named rig, registered as deliverables."""
+        return self.session.delivery.compose_product_scene(object_id, preset=preset, shots=shots, width=width,
+                                                            height=height, fov_x_deg=fov_x_deg, name=name)
+    def render_scene_variants(self, object_id=None, presets=None, shot="hero", width=512, height=512):
+        """SC-02: the same shot under several rigs; the material must not drift."""
+        return self.session.delivery.render_scene_variants(object_id, presets=presets, shot=shot,
+                                                            width=width, height=height)
+    def export_platform_package(self, object_id=None, platforms=None, out_dir=None, name=None):
+        """EX-01: web / blender / offline files plus one metadata.json and a manifest."""
+        return self.session.delivery.export_platform_package(object_id, platforms=platforms, out_dir=out_dir,
+                                                              name=name)
+    def validate_export(self, path=None, object_id=None, package=None, tolerance=1e-5):
+        """EX-02: read an export back and diff it field by field against the session."""
+        return self.session.delivery.validate_export(path, object_id, package=package, tolerance=tolerance)
+    def snapshot_version(self, name, object_id=None):
+        """VR-01: a named version (fields, regions, materials, hierarchy, cameras)."""
+        return self.session.delivery.snapshot_version(name, object_id)
+    def diff_versions(self, a=None, b=None, verify_render=False):
+        """VR-02: structure and material differences between named versions."""
+        return self.session.delivery.diff_versions(a, b, verify_render=verify_render)
+    def restore_version(self, name, verify_render=True):
+        """VR-03: roll back to a named version and verify; registers ``rollback``."""
+        return self.session.delivery.restore_version(name, verify_render=verify_render)
+    def build_animation(self, tracks, object_id=None, frames=24, loop=True):
+        """AN-01: per-component keyframes about their pivots (``resets`` when looping)."""
+        return self.session.delivery.build_animation(tracks, object_id, frames=frames, loop=loop)
+    def check_collision(self, animation, object_id=None, samples=8, spacing_factor=0.5):
+        """AN-02: sweep the animation and report component intersections."""
+        return self.session.delivery.check_collision(animation, object_id, samples=samples,
+                                                     spacing_factor=spacing_factor)
+    def render_animation_frames(self, animation, object_id=None, frames=None, width=384, height=384, preset=None):
+        """AN-03: render sampled frames and register them as ``frames/<i>``."""
+        return self.session.delivery.render_animation_frames(animation, object_id, frames=frames, width=width,
+                                                              height=height, preset=preset)
+    def build_exploded_view(self, object_id=None, explode=0.6, offsets=None, name="exploded"):
+        """AN-04: pull components apart, render the exploded and reset views, return the reset animation."""
+        return self.session.delivery.build_exploded_view(object_id, explode=explode, offsets=offsets, name=name)
+
+    def publish_deliverable(self, name, payload=None, kind="data", path=None, object_id=None, required=None):
+        """DL-01: register a named result (or a file) of this run."""
+        return self.session.deliverables.publish_deliverable(name, payload, kind=kind, path=path,
+                                                             object_id=object_id, required=required)
+
+    def render_deliverable(self, name, camera=None, lighting=None, object_id=None, save_png=True):
+        """DL-02: render the view and register the image under ``name``."""
+        return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
+                                                            object_id=object_id, save_png=save_png)
+
+    def build_report(self, object_id=None, diagnosis=None, repairs=None, remaining=None, extra=None, name="report"):
+        """DL-03: assemble diagnosis / repairs / remaining from the session and register it."""
+        return self.session.deliverables.build_report(object_id, diagnosis=diagnosis, repairs=repairs,
+                                                      remaining=remaining, extra=extra, name=name)
+
+    def deliverable_checklist(self, required=None, object_id=None):
+        """DL-04: which required names are registered and what they still miss."""
+        return self.session.deliverables.deliverable_checklist(list(required or []), object_id)
+
+    def finish_task(self, deliverables=None, required=None, report=None, object_id=None):
+        """DL-05: write every deliverable of the run and report what is missing."""
+        return self.session.deliverables.finish_task(deliverables, required=required, report=report,
+                                                     object_id=object_id)
+
+    def list_deliverables(self, object_id=None):
+        """DL-06: the deliverables registered so far."""
+        return self.session.deliverables.list_deliverables(object_id)
+
+    def render_rgb_deliverable(self, name, camera=None, lighting=None, object_id=None):
+        """CO-26: ``render_rgb`` with a name — the image is a deliverable."""
+        return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
+                                                            object_id=object_id)
+
+    # ------------------------------------------------- scan quality (SC)
+    def classify_scan_artifacts(self, object_id=None, outlier_scale=6.0, isolated_spacings=3.0, limit=40):
+        """SC-01: outliers, ghosts and normal flips with their evidence."""
+        return self.session.quality.classify_scan_artifacts(
+            object_id, outlier_scale=outlier_scale, isolated_spacings=isolated_spacings, limit=limit)
+
+    def repair_scan_artifacts(self, object_id=None, classes=None, protect_preserve=True):
+        """SC-02: repair the named artefact classes, keep legitimate structure."""
+        return self.session.quality.repair_scan_artifacts(object_id, classes=classes,
+                                                          protect_preserve=protect_preserve)
+
+    def assess_completeness(self, object_id=None, views=8, resolution=320, symmetry=True):
+        """SC-03: observed / repairable / unrecoverable per component."""
+        return self.session.quality.assess_completeness(object_id, views=views, resolution=resolution,
+                                                        symmetry=symmetry)
+
+    def fill_missing_regions(self, object_id=None, regions=None, copies=1):
+        """SC-04: fill repairable components by mirroring observed surface onto the gap."""
+        return self.session.quality.fill_missing_regions(object_id, regions=regions, copies=copies)
+
+    def reduce_gaussian_count(self, object_id=None, keep=0.5):
+        """SC-05: keep the splats that matter most, down to ``keep`` of the count."""
+        return self.session.quality.reduce_gaussian_count(object_id, keep=keep)
 
     def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
@@ -899,6 +1044,51 @@ class GSBlender:
     def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
         return self.session.surface.detect_surface_gaps(object_id, radius_factor, limit)
 
+    # ------------------------------------------ components (GB-09 .. GB-17)
+    def decompose_components(self, object_id=None, names=None, min_size=96, crease_deg=53.0, texture=True,
+                             write_regions=True, extra_seeds=None, scale_mode="auto"):
+        """GB-09: split an object into named components from geometry alone."""
+        return self.session.surface.decompose_components(
+            object_id, names=names, min_size=min_size, crease_deg=crease_deg, texture=texture,
+            write_regions=write_regions, extra_seeds=extra_seeds, scale_mode=scale_mode)
+
+    def create_component(self, name, indices=None, object_id=None, pivot=None, axis=None, quarter=None,
+                         description=""):
+        """GB-10: define a component from a selection or indices."""
+        return self.session.surface.create_component(name, indices, object_id, pivot, axis, quarter, description)
+
+    def set_component_hierarchy(self, edges=None, object_id=None, parent=None, children=None):
+        """GB-11: parent/child edges, e.g. ``[["seat", "back"], ...]`` (or ``parent=`` + ``children=``)."""
+        if edges is None:
+            edges = [[parent, c] for c in (children or [])]
+        return self.session.surface.set_component_hierarchy(edges, object_id)
+
+    def estimate_component_pivots(self, object_id=None, mode="auto", overrides=None):
+        """GB-12: a pivot and a main axis per component."""
+        return self.session.surface.estimate_component_pivots(object_id, mode, overrides)
+
+    def detect_assembly_connections(self, object_id=None, max_gap=None, samples=3000):
+        """GB-13: how touching components are attached."""
+        return self.session.surface.detect_assembly_connections(object_id, max_gap, samples)
+
+    def plan_disassembly(self, object_id=None, base_hint=None):
+        """GB-14: removal order and explode offsets."""
+        return self.session.surface.plan_disassembly(object_id, base_hint)
+
+    def transform_component(self, name, translation=None, rotation_deg=None, pivot=None, object_id=None,
+                            with_children=True, reset=False):
+        """GB-15: rigid transform about a component pivot (children follow)."""
+        return self.session.surface.transform_component(name, translation, rotation_deg, pivot, object_id,
+                                                        with_children, reset)
+
+    def export_hierarchy(self, object_id=None):
+        """GB-16: components, hierarchy, pivots, axes and connections as one dict."""
+        return self.session.surface.export_hierarchy(object_id)
+
+    def list_components(self, object_id=None):
+        """GB-17: every component with size, bounds, pivot and parent."""
+        return self.session.surface.list_components(object_id)
+
     # ------------------------------------------------------- identity (#1)
     def get_gaussian_identity(self, indices=None, object_id=None):
         return self.session.identity.get_gaussian_identity(indices, object_id)
@@ -1052,6 +1242,21 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "restore_material_region": _spec("ME-25", "material", "advanced", "sdk", "Restore a region to its pre-edit material.", mutates=True),
     "compare_material_versions": _spec("ME-26", "material", "advanced", "sdk", "Compare material versions / checkpoints."),
     "classify_material": _spec("ME-27", "material", "reconstruct", "sdk", "Classify the material type of a region."),
+    "segment_material_regions": _spec("MW-01", "material", "reconstruct", "sdk",
+                                      "Split each component into material regions from albedo / roughness / metallic.",
+                                      mutates=True),
+    "reconstruct_materials": _spec("MW-02", "material", "reconstruct", "sdk",
+                                   "Estimate, physicalise and write one material per region.", mutates=True),
+    "verify_material_fit": _spec("MW-03", "material", "diagnose", "sdk",
+                                 "Coherence, physical range and unchanged rows of a written material set."),
+    "capture_material_state": _spec("MW-03b", "material", "diagnose", "sdk",
+                                    "The material fields before a write, for a later verify."),
+    "apply_material_spec": _spec("MW-04", "material", "edit", "sdk",
+                                 "Write a named material spec onto the regions by class or nearest value.", mutates=True),
+    "build_material_library": _spec("MW-05", "material", "deliver", "sdk",
+                                    "Collect the materials of several assets into one library deliverable."),
+    "diagnose_reflection_anomaly": _spec("MW-06", "material", "diagnose", "sdk",
+                                         "Attribute a reflection anomaly to parameters, normals or lighting."),
     "estimate_albedo": _spec("ME-28", "material", "reconstruct", "sdk", "Estimate albedo (remove specular SH).", mutates=True),
     "estimate_sh_base_colour": _spec("ME-35", "material", "reconstruct", "sdk",
                                      "SH -> base colour from the views that show each splat.", mutates=True),
@@ -1212,6 +1417,75 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "trace_surface_path": _spec("GB-06", "surface", "graph", "sdk", "Shortest path between two gaussians along the surface."),
     "get_surface_geodesic_distance": _spec("GB-07", "surface", "graph", "sdk", "Geodesic distance from one gaussian across the surface."),
     "detect_surface_gaps": _spec("GB-08", "surface", "graph", "sdk", "Holes and cracks: isolated or sparse surface neighbourhoods."),
+    # Components (decompose, hierarchy, pivots, assembly)
+    "decompose_components": _spec("GB-09", "surface", "component", "sdk",
+                                  "Split an object into named components from geometry (surface, creases, flat faces)."),
+    "create_component": _spec("GB-10", "surface", "component", "sdk", "Define a component from a selection or indices."),
+    "set_component_hierarchy": _spec("GB-11", "surface", "component", "sdk", "Parent/child edges between components."),
+    "estimate_component_pivots": _spec("GB-12", "surface", "component", "sdk", "A pivot and a main axis per component."),
+    "detect_assembly_connections": _spec("GB-13", "surface", "component", "sdk",
+                                         "How touching components are attached (thread, screw, slide, press fit, snap)."),
+    "plan_disassembly": _spec("GB-14", "surface", "component", "sdk", "Removal order and explode offsets."),
+    "transform_component": _spec("GB-15", "surface", "component", "sdk", "Rigid transform about a component pivot; children follow.",
+                                 mutates=True),
+    "export_hierarchy": _spec("GB-16", "surface", "component", "sdk", "Components, hierarchy, pivots, axes and connections."),
+    "list_components": _spec("GB-17", "surface", "component", "sdk", "Every component with size, bounds, pivot and parent."),
+    # Deliverables
+    "publish_deliverable": _spec("DL-01", "deliverables", "deliver", "sdk", "Register a named result (or file) of this run."),
+    "render_deliverable": _spec("DL-02", "deliverables", "deliver", "sdk", "Render the view and register the image under a name."),
+    "build_report": _spec("DL-03", "deliverables", "deliver", "sdk",
+                          "Assemble diagnosis / repairs / remaining and register the report."),
+    "deliverable_checklist": _spec("DL-04", "deliverables", "deliver", "sdk",
+                                   "Which required names are registered and what they still miss."),
+    "finish_task": _spec("DL-05", "deliverables", "deliver", "sdk", "Write every deliverable of the run; report what is missing.",
+                         default_required=None),
+    "list_deliverables": _spec("DL-06", "deliverables", "deliver", "sdk", "The deliverables registered so far."),
+    "render_rgb_deliverable": _spec("CO-26", "perception", "render", "sdk", "RGB of the current view, kept as a named deliverable."),
+    # Delivery (SCN / EX / VR / AN) and audit (QA / OR)
+    "compose_product_scene": _spec("SCN-01", "delivery", "scene", "sdk",
+                                   "Frame hero / front / back / detail under a named rig; register them.", mutates=False),
+    "render_scene_variants": _spec("SCN-02", "delivery", "scene", "sdk",
+                                   "The same shot under several rigs; the material must not drift."),
+    "export_platform_package": _spec("EX-01", "delivery", "export", "sdk",
+                                     "Web / blender / offline files, metadata.json and a manifest."),
+    "validate_export": _spec("EX-02", "delivery", "export", "sdk",
+                             "Read an export back and diff it field by field against the session."),
+    "snapshot_version": _spec("VR-01", "delivery", "version", "sdk",
+                              "A named version: fields, regions, materials, hierarchy, cameras."),
+    "diff_versions": _spec("VR-02", "delivery", "version", "sdk",
+                           "Structure and material differences between named versions."),
+    "restore_version": _spec("VR-03", "delivery", "version", "sdk",
+                             "Roll back to a named version, verify it and register ``rollback``.", mutates=True),
+    "build_animation": _spec("AN-01", "delivery", "animation", "sdk",
+                             "Per-component keyframes about their pivots; ``resets`` when looping."),
+    "check_collision": _spec("AN-02", "delivery", "animation", "sdk",
+                             "Sweep the animation and report component intersections."),
+    "render_animation_frames": _spec("AN-03", "delivery", "animation", "sdk",
+                                     "Render sampled frames and register them as ``frames/<i>``.", mutates=True),
+    "build_exploded_view": _spec("AN-04", "delivery", "animation", "sdk",
+                                 "Pull components apart; exploded and reset views plus a reset animation.", mutates=True),
+    "audit_quality": _spec("QA-01", "audit", "audit", "sdk",
+                           "Geometry / structure / material / completeness / lighting findings in one list."),
+    "plan_repairs": _spec("QA-02", "audit", "plan", "sdk",
+                          "A prioritised repair plan that excludes protected regions."),
+    "execute_repair_plan": _spec("QA-03", "audit", "repair", "sdk",
+                                 "Run the plan step by step, re-audit, report ``remaining``.", mutates=True),
+    "render_studio_set": _spec("OR-01", "audit", "render", "sdk",
+                               "Front / back / side / detail under the rig plus one relit hero."),
+    "delete_gaussians_scored": _spec("GE-22", "geometry", "edit", "sdk",
+                                     "Delete rows a score selected (reported and undoable, no approval token).",
+                                     mutates=True),
+    # Scan quality
+    "classify_scan_artifacts": _spec("SC-01", "quality", "scan", "sdk",
+                                     "Outliers, ghosts and normal flips of a capture, with their evidence."),
+    "repair_scan_artifacts": _spec("SC-02", "quality", "scan", "sdk",
+                                   "Repair the named artefact classes; legitimate structure is kept."),
+    "assess_completeness": _spec("SC-03", "quality", "scan", "sdk",
+                                 "Per component: observed, repairable or unrecoverable."),
+    "fill_missing_regions": _spec("SC-04", "quality", "scan", "sdk",
+                                  "Fill repairable components from what was observed."),
+    "reduce_gaussian_count": _spec("SC-05", "quality", "scan", "sdk",
+                                   "Lighten an asset to a keep fraction, keeping what matters most."),
     # Identity tracking (plan 2, #1)
     "get_gaussian_identity": _spec("ID-01", "identity", "identity", "sdk", "Stable id, lineage links and state of a few gaussians."),
     "track_gaussian_lineage": _spec("ID-02", "identity", "identity", "sdk", "Walk origin / merge / split links around a gaussian."),

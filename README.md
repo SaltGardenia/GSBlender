@@ -5,10 +5,10 @@
 **3D Gaussian Splatting that agents can read, edit and check — headless, or inside Blender.**
 
 [![CI](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml/badge.svg?branch=dev)](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml)
-[![Tests](https://img.shields.io/badge/tests-228%20passed-brightgreen)](tests/test_regressions.py)
+[![Tests](https://img.shields.io/badge/tests-274%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
-[![Tools](https://img.shields.io/badge/tools-262-6f42c1)](doc/tools.json)
+[![Tools](https://img.shields.io/badge/tools-306-6f42c1)](doc/tools.json)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?logo=github&logoColor=white)](https://saltgardenia.github.io/GSBlender/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -26,10 +26,8 @@
 </div>
 
 <p align="center">
-  <img src="doc/src/figures/p2-grounding.png" width="100%" alt="Selecting the same surface from text, a 3D point, a pixel and a 2D box">
+  <img src="doc/src/figures/hero-gsblender.png" width="100%" alt="GSBlender — the editable gaussian world, from perception to action">
 </p>
-
-<p align="center"><i>One selection contract, four ways in: a text description, a 3D point, a pixel under the cursor, a 2D box on the camera — all resolve to the same region. Figures produced by the toolkit on a real reconstruction in <code>data/</code>.</i></p>
 
 ---
 
@@ -208,10 +206,6 @@ blender -b data/blender/kettle.blend --python tools/blender/verify_gsblender.py 
     --ply data/3DGS/kettle_iter30000.ply --out runs/verify
 ```
 
-<p align="center">
-  <img src="doc/src/figures/kettle-turntable.png" width="90%" alt="Turntable of the kettle asset rendered by the toolkit rasterizer">
-</p>
-
 Baked textures cannot represent per-gaussian edits without a re-bake, so GSBlender does not pretend they can: edited values are stored on the mesh as override attributes (`mat_override_albedo`, `_roughness`, `_metallic`) — lossless and undoable — and the physical renderer and point-cloud preview read them.
 
 ---
@@ -242,7 +236,9 @@ A failed call keeps the same envelope and says what kind of failure it was: `404
 
 ## Tool reference
 
-**262 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+**306 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+
+The benchmark-facing layer adds component decomposition with hierarchy, pivots and assembly connections (GB-09..17), named deliverables with a `finish`-style checklist (DL-01..06), scan-artefact classification, repair, completeness assessment, mirror fill and lightening (SC-01..05, GE-22). Light and materials follow: segmenting material regions, reconstructing, verifying and applying a brand spec (MW-01..06). Delivery closes the loop: framed product scenes and rig variants (SC-01/02), platform packages with a validation pass (EX-01/02), named versions with rollback (VR-01..03), and turntable / exploded animations (AN-01..04). A quality audit lists every finding in one vocabulary, and a repair plan executes it and reports what remains (QA-01..03).
 
 | Layer | Prefix | Tools | Scope |
 |---|---|--:|---|

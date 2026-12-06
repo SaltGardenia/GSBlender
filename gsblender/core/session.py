@@ -115,6 +115,21 @@ class Session:
         from gsblender.interop.asset_io import InteropEngine
 
         self.interop = InteropEngine(self)
+        from gsblender.deliverables.engine import DeliverableEngine
+
+        self.deliverables = DeliverableEngine(self)
+        from gsblender.quality.engine import ScanQualityEngine
+
+        self.quality = ScanQualityEngine(self)
+        from gsblender.material.workflow import MaterialWorkflowEngine
+
+        self.workflow = MaterialWorkflowEngine(self)
+        from gsblender.delivery.engine import DeliveryEngine
+
+        self.delivery = DeliveryEngine(self)
+        from gsblender.audit.engine import QualityAuditEngine
+
+        self.audit = QualityAuditEngine(self)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):
