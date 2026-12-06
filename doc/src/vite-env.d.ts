@@ -6,4 +6,5 @@ declare module 'virtual:app-version' {
 
 declare module 'virtual:tool-text' {
   export const TOOL_TEXT_EN: Record<string, string>
+  export const TOOL_TEXT_ZH: Record<string, string>
 }

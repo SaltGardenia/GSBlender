@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { zh } from './i18n-zh'
 import { TOOLS_CN } from './tools-cn'
-import { TOOL_TEXT_EN } from 'virtual:tool-text'
+import { TOOL_TEXT_EN, TOOL_TEXT_ZH } from 'virtual:tool-text'
 
 export type Lang = 'en' | 'zh'
 
@@ -57,7 +57,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const value = useMemo<I18nValue>(() => {
     const t = ((key: string, vars?: Record<string, string | number>) => {
       let text: string =
-        lang === 'zh' ? (zh[key] ?? TOOLS_CN[key] ?? key) : TOOL_TEXT_EN[key] ?? key
+        lang === 'zh' ? (zh[key] ?? TOOLS_CN[key] ?? TOOL_TEXT_ZH[key] ?? key) : TOOL_TEXT_EN[key] ?? key
       if (vars) for (const [k, v] of Object.entries(vars)) text = text.split(`{${k}}`).join(String(v))
       return text
     }) as Translate
