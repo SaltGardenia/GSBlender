@@ -1423,3 +1423,38 @@ def test_a_text_query_grounds_through_its_filler_words(sdk):
     out = sdk.ground_text_to_region("the red part of the surface")
     assert out["method"] == "property" and out["gaussians"] >= 600, out
     assert isinstance(out["region"], str) and out["region"] == "the red part of the surface"
+
+
+# ------------------------------------------------------ round 14 (E2E pass)
+
+def test_an_iteration_can_be_started_so_rollback_and_the_limit_act(sdk):
+    """Nothing but the production pipeline advanced ``control.iteration``, so
+    ``rollback_iteration`` undid nothing and ``set_iteration_limit`` never
+    fired.  HC-21 starts one."""
+    sdk.create_region("body", indices=list(range(0, 100)), object_id="probe")
+    # (focus_object is a camera read, not an undoable edit)
+    sdk.focus_object()
+    pos = sdk.session.get("probe").position[[0, 50]].copy()
+    sdk.begin_iteration("pass 1")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")    # iteration 1
+    sdk.begin_iteration("pass 2")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")    # iteration 2
+    out = sdk.rollback_iteration(1)
+    assert out["undone"] == 1
+    assert abs(float(np.abs(sdk.session.get("probe").position[[0, 50]] - pos).max()) - 0.1) < 1e-5
+    sdk.set_iteration_limit(2)      # already at iteration 2: the next one is over
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.begin_iteration()
+    assert getattr(excinfo.value, "code", None) == "iteration_limit"
+
+def test_versions_report_moved_gaussians(sdk):
+    """VR-02 compared component counts and material means only: a version that
+    moved 5000 gaussians differed from its predecessor by ``changes: []``."""
+    sdk.create_region("body", indices=list(range(0, 1000)), object_id="probe")
+    sdk.snapshot_version("v1")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")
+    sdk.snapshot_version("v2")
+    out = sdk.diff_versions("v1", "v2")
+    assert out["data"]["moved"] == 1000, out["data"]
+    assert abs(out["data"]["max_displacement"] - 0.1) < 1e-5
+    assert [c["change"] for c in out["changes"]] == ["data"]
