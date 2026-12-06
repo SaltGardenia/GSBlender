@@ -678,4 +678,9 @@ class SurfaceEngine:
             "candidates": [{"row": int(rows[i]), "degree": int(deg[i]),
                             "position": g.position[rows[i]].round(5).tolist()} for i in holes[:32]],
             "radius_factor": float(radius_factor),
+            # "isolated" is degree 0 of a graph whose edges use relative
+            # thresholds, so adding splats shortens edges and raises the
+            # count: it localises odd nodes, it does not track closure
+            "definition": "relative_graph_degree",
+            "comparable_across_density": False,
         }

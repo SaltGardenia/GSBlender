@@ -1,12 +1,10 @@
-"""Shared, bounded render service.
+"""Shared render service: observation cache and per-frame escape hatches.
 
-Rendering an observation is the most frequent operation an agent performs, so
-it is cached instead of recomputed: the splat geometry (projection, screen
-covariance, screen extents) only depends on (gaussians, camera, resolution)
-and is reused by every pass / view of the same frame and across AOV requests.
-
-The cache is keyed by `Session.state_version`, which every mutating action
-bumps, so edits are never masked by a stale projection.
+Only finished observations (the composed image of a frame) are cached.  The
+screen-space geometry is recomputed per pass: it looks like a pure function of
+(gaussians, camera, resolution), but the renderer's tile loop mutates state
+while it uses it (the per-pixel owner of each splat), so reusing it across
+passes is not safe.
 """
 
 from __future__ import annotations
@@ -23,30 +21,25 @@ class RenderService:
         self.session = session
         self.version = session.version
         self.max_frames = int(max_frames or 0)
-        self._frames: "OrderedDict[Tuple, Dict[str, Any]]" = OrderedDict()
-        self._observation_cache: "OrderedDict[Tuple, Any]" = OrderedDict()
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------- helpers
     def geometry(self, g, viewmatrix, projmatrix, width: int, height: int,
                  radius_sigma: float) -> Dict[str, Any]:
-        """Return the cached screen-space geometry for one frame."""
-        key = (g.name, g.count, self.version, tuple(np.round(np.asarray(viewmatrix), 5).ravel().tolist()),
-               tuple(np.round(np.asarray(projmatrix), 5).ravel().tolist()), width, height, radius_sigma)
-        with self._lock:
-            hit = self._frames.get(key)
-            if hit is not None:
-                self._frames.move_to_end(key)
-                return hit
+        """Screen-space geometry of one frame.
+
+        Always computed.  It is not a pure function of the scene: the renderer's
+        tile loop also writes which splat owns each pixel, and a splat spanning
+        a tile border is written by every tile it touches.  Only a pass that
+        visits every tile can leave the correct owner behind, so a cached
+        geometry handed to a later, differently tiled pass produced depth and
+        id maps whose pixels belonged to whichever frame ran last.
+        """
         from gsblender.perception.gaussian_raster import compute_screen_geometry
 
-        geo = compute_screen_geometry(g, viewmatrix, projmatrix, width, height,
-                                      radius_sigma=radius_sigma)
-        with self._lock:
-            self._frames[key] = geo
-            while len(self._frames) > self.max_frames:
-                self._frames.popitem(last=False)
-        return geo
+        return compute_screen_geometry(g, viewmatrix, projmatrix, width, height,
+                                       radius_sigma=radius_sigma)
+
 
     def camera_key(self, cam) -> Tuple:
         return tuple(round(float(v), 6) for v in cam.position) + tuple(round(float(v), 6) for v in cam.target) \
@@ -66,14 +59,11 @@ class RenderService:
                 self._observation_cache.popitem(last=False)
 
     def set_budget(self, max_frames: int) -> None:
-        """Cap the number of cached frames (0 disables the cache)."""
+        """Kept for ``SessionConfig.frame_cache``: frames are no longer cached."""
         self.max_frames = int(max_frames)
-        while len(self._frames) > self.max_frames:
-            self._frames.popitem(last=False)
 
     def invalidate(self) -> None:
         with self._lock:
-            self._frames.clear()
             self._observation_cache.clear()
         from gsblender.perception import gaussian_raster
 

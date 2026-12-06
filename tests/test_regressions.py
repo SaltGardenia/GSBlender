@@ -223,8 +223,13 @@ def test_transform_region_accepts_euler_and_axis_angle(sdk):
 def test_estimate_albedo_runs(sdk):
     g = sdk.session.get()
     sdk.create_region("all", indices=list(range(g.count)))
+    sdk.focus_object()
     out = sdk.estimate_albedo(region_id="all")
-    assert out["updated"] == g.count
+    # ME-28 writes only the points its multi-view pass saw; the rest keep their
+    # albedo instead of being filled with an unobserved guess
+    assert out["updated"] + out["unobserved"] == g.count
+    assert out["updated"] > 0
+    assert out["method"] == "delit_multiview"
 
 
 # --------------------------------------------------------------- regions / HC

@@ -232,6 +232,8 @@ def _position_from_depth(camera: Camera, depth: np.ndarray) -> np.ndarray:
     yn = 1 - (ys + 0.5) / h * 2
     pm = camera.projection
     vm = camera.viewmatrix
+    # ``depth`` is the camera-space distance ahead of the camera (positive);
+    # position gets the camera-space z it corresponds to
     z = -depth
     cx = xn * (-z) / pm[0, 0]
     cy = yn * (-z) / pm[1, 1]
@@ -242,7 +244,27 @@ def _position_from_depth(camera: Camera, depth: np.ndarray) -> np.ndarray:
     return world.astype(np.float32)
 
 
+def depth_space(camera: Camera) -> str:
+    """Which frame a depth map is delivered in.
+
+    ``"image"`` (the default) is the same grid as the colour: row 0 is the top
+    of the image (``y`` up in camera coordinates), the value is the distance
+    ahead, and a covered pixel's back-projection lands on the splat that owns
+    it.  ``"camera"`` is the raw buffer ``rasterize`` keeps: bottom-up rows,
+    the same columns (the frame the projection is solved in).  The conversion
+    lives here so every consumer agrees with the delivery.
+    """
+    return getattr(camera, "depth_space", "image")
+
+
 # ------------------------------------------------------------------ public API
+def _rounded(a: np.ndarray) -> Any:
+    """In-process arrays for tool results, in float32 (they are never saved)."""
+    if a.dtype.kind in "fc":
+        return a.astype(np.float32)
+    return a
+
+
 def render_physical(session, camera: Camera, object_id: Optional[str] = None, *,
                     channels: Optional[Sequence[str]] = None,
                     mode: str = AOVMode.FULL,
@@ -511,7 +533,11 @@ class RenderPipeline:
             obs = self.session.perception.render(cam, object_id, channels=list(channels), save=False)
         if save:
             self.session.perception.save_observation(obs, prefix=f"aov_{cam.name}")
-        return obs.describe()
+        out = obs.describe()
+        # the maps outlive the request: describe() lists their files, but an
+        # agent that wants the numbers had to re-render or decode the EXR
+        out["maps"] = {k: _rounded(np.asarray(v)) for k, v in obs.maps.items()}
+        return out
 
     def set_render_quality(self, level: str) -> Dict[str, Any]:
         """PR-07."""

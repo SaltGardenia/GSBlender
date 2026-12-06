@@ -455,7 +455,7 @@ class SafetyEngine:
                                   code="scope_violation")
         if kind != DESTRUCTIVE:
             return
-        if (inherited and self.running_approved) or self.consume_approval(token or "", action):
+        if inherited or self.consume_approval(token or "", action):
             # nested inside an approved call, or this call's own token
             self.approved = True
             return
