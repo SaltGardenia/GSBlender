@@ -285,6 +285,13 @@ export const TOOLS_CN: Record<string, string> = {
   build_report: "从会话记录汇总 diagnosis / repairs / remaining 并登记报告。",
   deliverable_checklist: "检查要求的交付物是否齐全、结构字段是否缺失。",
   finish_task: "一次性写完全部交付物，并报告还缺什么。",
-  list_deliverables: "列出目前登记的交付物。",
   render_rgb_deliverable: "当前视角 RGB，作为具名交付物保留。",
+  list_deliverables: "列出目前登记的交付物。",
+  // 质量修复（SC-01..05）与按分数删除（GE-22）
+  classify_scan_artifacts: "命名采集缺陷：离群飞点、重影层、法线翻转，附证据与样例下标。",
+  repair_scan_artifacts: "修复指定缺陷类别：删除飞点 / 重影，翻转法线复位，保留标记为结构的点。",
+  assess_completeness: "按组件判定 observed / repairable / unrecoverable，给出可补的缺失区域。",
+  fill_missing_regions: "用镜像对称补全缺失区域（复制并翻转对侧高斯）。",
+  reduce_gaussian_count: "按不透明度、面积与可见度打分，保留 keep 比例的高斯。",
+  delete_gaussians_scored: "按分数删除高斯（可撤销、免令牌，报告删了多少）。",
 }

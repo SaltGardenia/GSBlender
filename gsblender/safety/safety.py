@@ -47,6 +47,14 @@ EXTERNAL_TOOLS = {
 }
 
 
+#: actions whose spec the catalogue carries but the safety layer builds itself
+EXTRA_ACTIONS: Dict[str, Dict[str, Any]] = {
+    "delete_gaussians_scored": {"mutates": True, "layer": "geometry", "group": "edit"},
+    "restore_named_version": {"mutates": True, "layer": "engineering", "group": "version"},
+    "restore_mirror_fill": {"mutates": True, "layer": "surface", "group": "component"},
+}
+
+
 class SafetyEngine:
     """SF-01 .. SF-07: preview, scope, protection, constraints, approval, postconditions."""
 
@@ -83,11 +91,14 @@ class SafetyEngine:
     def _spec(self, action: str) -> Dict[str, Any]:
         from gsblender.agent_interface.python_sdk import TOOL_SPECS
 
+        spec = EXTRA_ACTIONS.get(action)
+        if spec is not None:
+            return spec
         surface = getattr(self.session, "surface", None)
-        if action not in TOOL_SPECS and surface is not None:
-            spec = getattr(surface, "component_action", lambda a: None)(action)
-            if spec is not None:
-                return spec
+        if surface is not None:
+            extra = getattr(surface, "component_action", lambda a: None)(action)
+            if extra is not None:
+                return extra
         if action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         return TOOL_SPECS[action]
@@ -619,7 +630,16 @@ class SafetyEngine:
                               code="approval_required")
 
     def is_destructive(self, action: str) -> bool:
-        """Whether the destructive refusal (and its approval) applies."""
+        """Whether the destructive refusal (and its approval) applies.
+
+        A plain ``delete_gaussians`` removes rows an agent named one by one and
+        needs a token.  ``delete_gaussians_scored`` (GE-22) deletes rows a
+        score assigned from an explicit keep fraction — it reports what it
+        removed and is one undo away, so it is a reversible edit, not a
+        destructive one.
+        """
+        if action == "delete_gaussians_scored":
+            return False
         return self.classify(action) == DESTRUCTIVE
 
     def begin_call(self, action: str, token: Optional[str]) -> Optional[str]:
