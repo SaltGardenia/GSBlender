@@ -549,7 +549,9 @@ class SafetyEngine:
         """
         if action in self.constraints.get("forbidden_tools", set()):
             raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
-        prev = self.preview_action(action, {"object_id": target, **args})
+        # an edit that names its object keeps it; ``target`` is only the label
+        named = args.get("object_id") if isinstance(args.get("object_id"), str) else target
+        prev = self.preview_action(action, {"object_id": named, **args})
         if prev.get("protected_violations"):
             raise ValidationError("touches protected region(s): " + ", ".join(prev["protected_violations"]),
                                   code="protected")

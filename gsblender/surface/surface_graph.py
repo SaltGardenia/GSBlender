@@ -1449,7 +1449,12 @@ def build_components(session, object_id: Optional[str], *, names: Optional[Dict[
     st = engine._structure(g.name) if engine is not None else {}
     for old in [k for k, v in st.get("components", {}).items() if v.get("auto")]:
         st["components"].pop(old, None)
+        # a component that is still a child keeps its edge: a later
+        # ``set_component_hierarchy`` must not find an edge to a deleted parent
         st["hierarchy"].pop(old, None)
+        for child, parent in list(st["hierarchy"].items()):
+            if parent == old:
+                st["hierarchy"].pop(child, None)
     if "connections" in st:
         st["connections"] = []
     parts = []

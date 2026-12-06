@@ -4,7 +4,7 @@ import { H2, ToolRow } from '../components/doc'
 import { useI18n } from '../i18n'
 
 /**
- * The whole catalogue in one place, grouped by layer. 284 rows cannot all show
+ * The whole catalogue in one place, grouped by layer. 291 rows cannot all show
  * their signature at once, so rows fold to a single line: the filter and the
  * module chips get someone to the tool, and the row opens on demand.
  */
