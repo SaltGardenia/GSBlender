@@ -1,5 +1,139 @@
 [
  {
+  "name": "build_animation",
+  "id": "AN-01",
+  "layer": "delivery",
+  "group": "animation",
+  "dispatch": "sdk",
+  "description": "Per-component keyframes about their pivots; ``resets`` when looping.",
+  "params": [
+   {
+    "name": "tracks",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "frames",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "loop",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "check_collision",
+  "id": "AN-02",
+  "layer": "delivery",
+  "group": "animation",
+  "dispatch": "sdk",
+  "description": "Sweep the animation and report component intersections.",
+  "params": [
+   {
+    "name": "animation",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "samples",
+    "default": 8,
+    "required": false
+   },
+   {
+    "name": "spacing_factor",
+    "default": 0.5,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "render_animation_frames",
+  "id": "AN-03",
+  "layer": "delivery",
+  "group": "animation",
+  "dispatch": "sdk",
+  "description": "Render sampled frames and register them as ``frames/<i>``.",
+  "params": [
+   {
+    "name": "animation",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "frames",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "width",
+    "default": 384,
+    "required": false
+   },
+   {
+    "name": "height",
+    "default": 384,
+    "required": false
+   },
+   {
+    "name": "preset",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "build_exploded_view",
+  "id": "AN-04",
+  "layer": "delivery",
+  "group": "animation",
+  "dispatch": "sdk",
+  "description": "Pull components apart; exploded and reset views plus a reset animation.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "explode",
+    "default": 0.6,
+    "required": false
+   },
+   {
+    "name": "offsets",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": "exploded",
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
   "name": "get_observation_uncertainty",
   "id": "AP-01",
   "layer": "active",
@@ -1791,6 +1925,68 @@
    {
     "name": "checks",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "export_platform_package",
+  "id": "EX-01",
+  "layer": "delivery",
+  "group": "export",
+  "dispatch": "sdk",
+  "description": "Web / blender / offline files, metadata.json and a manifest.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "platforms",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "out_dir",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "validate_export",
+  "id": "EX-02",
+  "layer": "delivery",
+  "group": "export",
+  "dispatch": "sdk",
+  "description": "Read an export back and diff it field by field against the session.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "package",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "tolerance",
+    "default": 1e-05,
     "required": false
    }
   ],
@@ -6555,6 +6751,37 @@
   "mutates": false
  },
  {
+  "name": "render_studio_set",
+  "id": "OR-01",
+  "layer": "audit",
+  "group": "render",
+  "dispatch": "sdk",
+  "description": "Front / back / side / detail under the rig plus one relit hero.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "width",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "height",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "preset",
+    "default": "studio_white",
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
   "name": "render_current_scene",
   "id": "PR-01",
   "layer": "rendering",
@@ -7247,6 +7474,89 @@
   "mutates": false
  },
  {
+  "name": "audit_quality",
+  "id": "QA-01",
+  "layer": "audit",
+  "group": "audit",
+  "dispatch": "sdk",
+  "description": "Geometry / structure / material / completeness / lighting findings in one list.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "families",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "render",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "plan_repairs",
+  "id": "QA-02",
+  "layer": "audit",
+  "group": "plan",
+  "dispatch": "sdk",
+  "description": "A prioritised repair plan that excludes protected regions.",
+  "params": [
+   {
+    "name": "audit",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "protect",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_steps",
+    "default": 12,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "execute_repair_plan",
+  "id": "QA-03",
+  "layer": "audit",
+  "group": "repair",
+  "dispatch": "sdk",
+  "description": "Run the plan step by step, re-audit, report ``remaining``.",
+  "params": [
+   {
+    "name": "plan",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "dry_run",
+    "default": false,
+    "required": false
+   },
+   {
+    "name": "max_steps",
+    "default": 12,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
   "name": "classify_scan_artifacts",
   "id": "SC-01",
   "layer": "quality",
@@ -7376,6 +7686,88 @@
    {
     "name": "keep",
     "default": 0.5,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "compose_product_scene",
+  "id": "SCN-01",
+  "layer": "delivery",
+  "group": "scene",
+  "dispatch": "sdk",
+  "description": "Frame hero / front / back / detail under a named rig; register them.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "preset",
+    "default": "studio_white",
+    "required": false
+   },
+   {
+    "name": "shots",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "width",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "height",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "fov_x_deg",
+    "default": 35.0,
+    "required": false
+   },
+   {
+    "name": "name",
+    "default": "hero",
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "render_scene_variants",
+  "id": "SCN-02",
+  "layer": "delivery",
+  "group": "scene",
+  "dispatch": "sdk",
+  "description": "The same shot under several rigs; the material must not drift.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "presets",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "shot",
+    "default": "hero",
+    "required": false
+   },
+   {
+    "name": "width",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "height",
+    "default": 512,
     "required": false
    }
   ],
@@ -7843,5 +8235,73 @@
    }
   ],
   "mutates": false
+ },
+ {
+  "name": "snapshot_version",
+  "id": "VR-01",
+  "layer": "delivery",
+  "group": "version",
+  "dispatch": "sdk",
+  "description": "A named version: fields, regions, materials, hierarchy, cameras.",
+  "params": [
+   {
+    "name": "name",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "diff_versions",
+  "id": "VR-02",
+  "layer": "delivery",
+  "group": "version",
+  "dispatch": "sdk",
+  "description": "Structure and material differences between named versions.",
+  "params": [
+   {
+    "name": "a",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "b",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "verify_render",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "restore_version",
+  "id": "VR-03",
+  "layer": "delivery",
+  "group": "version",
+  "dispatch": "sdk",
+  "description": "Roll back to a named version, verify it and register ``rollback``.",
+  "params": [
+   {
+    "name": "name",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "verify_render",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
  }
 ]
