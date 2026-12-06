@@ -269,11 +269,33 @@ class GSBlender:
             out["object"], out["regions"] = object_id, out["objects"].get(object_id, [])
         return out
 
-    def merge_regions(self, names, new_name=None, object_id=None): return self.session.region_manager.merge_regions(names, new_name, True, object_id)
+    def merge_regions(self, names=None, new_name=None, object_id=None, *, region_ids=None, region_id=None):
+        """GS-17: merge regions; ``delete_sources`` is implied.
+
+        ``names`` is the positional list; a planner that reads the catalogue
+        tends to write ``region_ids=[...]`` (and, for two regions,
+        ``region_id="a"``) -- both are read as the list to merge.
+        """
+        if names is None:
+            names = region_ids if region_ids is not None else region_id
+        if names is None:
+            raise GSBlenderError("merge_regions needs the regions to merge (names=[...] or region_ids=[...])",
+                                 code="bad_argument")
+        if isinstance(names, str):
+            names = [names]
+        names = list(names)
+        return self.session.region_manager.merge_regions(names, new_name, True, object_id)
     def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
-    def rename_region(self, region_id, new_name, object_id=None): return self.session.region_manager.rename_region(region_id, new_name, object_id)
+    def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
+        """GS-20: rename a region.  ``old_id`` / ``new_id`` are the catalogue-style
+        spelling of ``region_id`` / ``new_name``."""
+        region_id = region_id if region_id is not None else old_id
+        new_name = new_name if new_name is not None else new_id
+        if region_id is None or new_name is None:
+            raise GSBlenderError("rename_region needs region_id/old_id and new_name/new_id", code="bad_argument")
+        return self.session.region_manager.rename_region(region_id, new_name, object_id)
     def get_region_info(self, region_id, object_id=None): return self.session.region_manager.get_region_info(region_id, object_id)
     def get_region_statistics(self, region_id, object_id=None): return self.session.region_manager.get_region_statistics(region_id, object_id)
     def get_region_neighbors(self, region_id, object_id=None): return self.session.region_manager.get_region_neighbors(region_id, object_id)

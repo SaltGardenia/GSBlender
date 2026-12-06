@@ -597,3 +597,32 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_region_tools_accept_the_names_the_catalogue_prints(sdk):
+    """The catalogue entry for GS-17 is ``merge_regions(names, new_name=None,
+    object_id=None)`` and for GS-20 ``rename_region(region_id, new_name, ...)``;
+    a planner wrote ``merge_regions(region_ids=[...])`` (and ``region_id=[...]``
+    for two) and ``rename_region(old_id=..., new_id=...)`` and got a bare
+    ``TypeError: got an unexpected keyword argument``."""
+    sdk.create_region("a", indices=list(range(0, 2000)), object_id="probe")
+    sdk.create_region("b", indices=list(range(2000, 4000)), object_id="probe")
+    sdk.create_region("c", indices=list(range(4000, 5000)), object_id="probe")
+    assert sdk.merge_regions(region_ids=["a", "b"])["name"] == "a+b"
+    assert sdk.merge_regions(region_id=["a+b", "c"], new_name="all")["count"] == 5000
+    assert sdk.rename_region(old_id="all", new_id="whole")["renamed"] == {"from": "all", "to": "whole"}
+    assert sdk.rename_region("whole", new_id="body")["renamed"] == {"from": "whole", "to": "body"}
+    # the old spelling still works, and the mistakes name what is missing
+    assert sdk.rename_region("body", "final")["renamed"] == {"from": "body", "to": "final"}
+    from gsblender.core.results import GSBlenderError
+
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.merge_regions()
+    assert excinfo.value.code == "bad_argument" and "region_ids" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:  # one more than the region manager allows too
+        sdk.merge_regions(names=["final", "nope"])
+    assert excinfo.value.code == "not_found"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.rename_region(old_id="final")
+    assert excinfo.value.code == "bad_argument"
+    assert sdk.validate_action("merge_regions", {"region_ids": ["final"]})["valid"] is True
