@@ -199,7 +199,7 @@ def build_gbuffer(session, camera: Camera, object_id: Optional[str] = None,
     w, h = int(camera.width), int(camera.height)
     vm, pm = camera.viewmatrix, camera.projection
     rgb = rasterize(g, vm, pm, w, h, radius_sigma=radius_sigma)
-    nrm = rasterize(g, vm, pm, w, h, colors=g.ensure_normal().astype(np.float64), radius_sigma=radius_sigma)
+    nrm = rasterize(g, vm, pm, w, h, colors=np.asarray(g.ensure_normal(), dtype=np.float64), radius_sigma=radius_sigma)
     mat = g.material
     alb = rasterize(g, vm, pm, w, h, colors=mat.albedo.astype(np.float64), radius_sigma=radius_sigma)
     rough = rasterize(g, vm, pm, w, h, colors=np.repeat(mat.roughness[:, None].astype(np.float64), 3, 1), radius_sigma=radius_sigma)
@@ -520,8 +520,7 @@ class RenderPipeline:
         """PR-05: high resolution close-up of a region."""
         from gsblender.perception.camera_manager import _resolution
 
-        cam_info = self.session.views.cameras.focus_region(region_id, object_id)
-        cam = self.session.views.get_camera(cam_info["camera_id"])
+        cam = self.session.views.cameras.focus_region(region_id, object_id)
         cam.width, cam.height = _resolution(resolution, (cam.width, cam.height))
         cam.zoom(distance_scale, cam.target)
         obs = self.render(cam, object_id, channels=channels, save=save, prefix=f"closeup_{region_id}")

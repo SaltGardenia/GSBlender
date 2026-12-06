@@ -144,8 +144,12 @@ class CameraManager:
         return out
 
     def focus_region(self, region_id: str, object_id: Optional[str] = None,
-                     camera_id: Optional[str] = None, distance_scale: float = 0.6) -> Dict[str, Any]:
-        """CO-06: frame a material region (worth a close look)."""
+                     camera_id: Optional[str] = None, distance_scale: float = 0.6):
+        """CO-06: frame a material region (worth a close look); returns the camera.
+
+        The camera itself, not its description: callers frame a region and then
+        render with it (``to_dict`` is what a report wants).
+        """
         cam = self.get(camera_id)
         center, bounds, radius = self._object_center(object_id, region_id)
         # direction from the current camera to the region centre
@@ -155,7 +159,12 @@ class CameraManager:
         cam.frame_bounds(bounds, margin=1.6, direction=direction)
         cam.target = [float(v) for v in center]
         cam.metadata["focused_region"] = region_id
-        return cam.to_dict()
+        return cam
+
+    def focus_region_pose(self, region_id: str, object_id: Optional[str] = None,
+                          camera_id: Optional[str] = None, distance_scale: float = 0.6) -> Dict[str, Any]:
+        """CO-06: frame a material region and describe the camera (a report)."""
+        return self.focus_region(region_id, object_id, camera_id, distance_scale).to_dict()
 
     def set_camera_fov(self, fov_x_deg: float, camera_id: Optional[str] = None) -> Dict[str, Any]:
         """CO-07: change horizontal FOV."""

@@ -124,12 +124,19 @@ class Session:
         from gsblender.material.workflow import MaterialWorkflowEngine
 
         self.workflow = MaterialWorkflowEngine(self)
+        from gsblender.material.workflow import ReferenceMatcher
+
+        self.reference = ReferenceMatcher(self)
         from gsblender.delivery.engine import DeliveryEngine
 
         self.delivery = DeliveryEngine(self)
         from gsblender.audit.engine import QualityAuditEngine
 
         self.audit = QualityAuditEngine(self)
+        from gsblender.pipeline.orchestrator import Pipeline
+
+        # OR-02; not ``self.pipeline`` -- that is the renderer's pipeline
+        self.production = Pipeline(self, None)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):

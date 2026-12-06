@@ -498,3 +498,102 @@ class ScanQualityEngine:
         return {"object": g.name, "kept": int(after), "removed": int(out.get("deleted", drop.size)),
                 "ratio": round(after / max(n, 1), 5), "target_ratio": keep,
                 "state_version": out.get("state_version")}
+
+    # ------------------------------------------------------------ RP-06
+    def silhouette_iou(self, object_id: Optional[str] = None, camera=None) -> float:
+        """IoU of the object's silhouette against the full frame (composition).
+
+        A splat lights a pixel when its alpha clears a threshold; the union of
+        those pixels is the silhouette.  ``camera=None`` uses the current one.
+        """
+        g = self.session.get(object_id)
+        cam = camera or self.session.views.get_camera(None)
+        obs = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
+        rgb = np.asarray(obs.maps["rgb"])
+        lit = rgb.max(-1) > 0.02
+        return float(lit.mean())
+
+    def optimize_asset(self, object_id: Optional[str] = None, *, target_ratio: float = 0.5,
+                       min_iou: float = 0.85, min_psnr: float = 20.0, protect_all: bool = True,
+                       resolution: int = 256, max_trials: int = 4, apply: bool = False) -> Dict[str, Any]:
+        """RP-06: densest retention that keeps the look, as a Pareto search.
+
+        The reduction ladder runs from no removal to ``target_ratio``; each
+        level is scored on the reference camera — the silhouette IoU between
+        the reduced and the full asset (at the same camera) and the PSNR of
+        the two renders.  The plan is the densest level that holds both
+        thresholds; ``pareto`` lists every measured level, so a caller can see
+        how much compression the look allows.  The search itself is
+        non-destructive (each trial is undone); ``apply=True`` then deletes
+        down to the chosen ratio through ``reduce_gaussian_count`` (GE-22
+        scored deletion, one undo), and both renders are saved as the
+        ``optimize_asset`` deliverable.  Without ``apply`` the plan's ``keep``
+        ratio can be handed to ``reduce_gaussian_count`` as it is.
+        """
+        g = self.session.get(object_id)
+        cam = self.session.views.get_camera(None)
+        cam.width, cam.height = resolution, resolution
+        full = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
+        ref = np.asarray(full.maps["rgb"], dtype=np.float64)
+        ref_mask = ref.max(-1) > 0.02
+        live0 = int((~np.asarray(g.deleted, dtype=bool)).sum())
+        levels = sorted({1.0, min(1.0, max(float(target_ratio), 0.02))}, reverse=True)
+        steps = max(1, int(max_trials) - len(levels)) if len(levels) < int(max_trials) else 0
+        if steps:
+            lo, hi = min(levels), max(levels)
+            levels = sorted({hi, *[hi - (hi - lo) * i / (steps + 1) for i in range(1, steps + 1)], lo}, reverse=True)
+        pareto: List[Dict[str, Any]] = []
+        for keep in levels:
+            out = self.reduce_gaussian_count(g.name, keep=keep, protect_all=protect_all)
+            after = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
+            img = np.asarray(after.maps["rgb"], dtype=np.float64)
+            mask = img.max(-1) > 0.02
+            inter = float(np.sum(mask & ref_mask))
+            union = float(np.sum(mask | ref_mask))
+            iou = inter / union if union else 1.0
+            mse = float(np.mean((img - ref) ** 2))
+            psnr = 99.0 if mse <= 1e-12 else float(10 * np.log10(1.0 / mse))
+            # ``out`` is the reduce tool's own answer: the rows alive after it
+            pareto.append({"keep": round(float(keep), 4), "alive": int(out["kept"]), "removed": int(out["removed"]),
+                           "silhouette_iou": round(iou, 4), "psnr": round(psnr, 3),
+                           "ok": bool(iou >= min_iou and psnr >= min_psnr)})
+            # the trial is measured on a temporary state: undo it and delete
+            # the chosen level once, at the end.  Whether the undo really
+            # brought the rows back is checked, not assumed (a step that could
+            # not be undone would leave the asset thinned by the search itself)
+            self.session.actions.undo_action()
+            alive = int((~np.asarray(g.deleted, dtype=bool)).sum())
+            if alive != live0:
+                raise GSBlenderError(
+                    f"a trial reduction could not be undone ({alive} of {live0} splats left); "
+                    "the search stopped before changing the asset", code="undo_failed")
+        # the densest level that holds both thresholds, but never denser than
+        # the caller asked for (a search that "wins" at 1.0 compresses nothing)
+        limit = min(1.0, max(float(target_ratio), 0.02))
+        best = max([p for p in pareto if p["ok"] and p["keep"] <= limit + 1e-9],
+                   key=lambda p: p["keep"], default=None)
+        chosen = best or min(pareto, key=lambda p: abs(p["keep"] - limit))
+        if apply and chosen["keep"] < 1.0:
+            applied = self.reduce_gaussian_count(g.name, keep=chosen["keep"], protect_all=protect_all)
+            chosen = {**chosen, "kept": int(applied["kept"]), "removed": int(applied["removed"])}
+        else:
+            chosen = {**chosen, "kept": int(chosen["alive"]), "removed": live0 - int(chosen["alive"])}
+        before_img = self.session.perception.save_observation(full, prefix="optimize_before")
+        after_obs = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
+        after_img = self.session.perception.save_observation(after_obs, prefix="optimize_after")
+        plan = {"object": g.name, "before": live0, "keep": chosen["keep"], "kept": chosen["kept"],
+                "removed": chosen["removed"], "compression": round(1.0 - chosen["kept"] / max(live0, 1), 4),
+                "silhouette_iou": chosen["silhouette_iou"], "psnr": chosen["psnr"],
+                "meets_constraints": bool(chosen["ok"]), "applied": bool(apply), "pareto": pareto,
+                "images": {"before": _first_rgb(before_img), "after": _first_rgb(after_img)},
+                "settings": {"target_ratio": target_ratio, "min_iou": min_iou, "min_psnr": min_psnr,
+                             "trials": len(levels), "resolution": resolution}}
+        self.session.deliverables.publish_deliverable("optimize_asset", plan, kind="optimize")
+        return plan
+
+
+def _first_rgb(artifacts) -> Optional[str]:
+    for art in artifacts or []:
+        if getattr(art, "kind", None) == "rgb" and getattr(art, "path", None):
+            return str(art.path)
+    return None

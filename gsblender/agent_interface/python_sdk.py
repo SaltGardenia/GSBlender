@@ -155,7 +155,8 @@ class GSBlender:
     def focus_object(self, object_id=None, camera_id=None, direction=None):
         return self.session.views.cameras.focus_object(object_id, camera_id, direction)
     def focus_region(self, region_id, object_id=None, camera_id=None):
-        return self.session.views.cameras.focus_region(region_id, object_id, camera_id)
+        """CO-06: frame a material region; the report is the camera's description."""
+        return self.session.views.cameras.focus_region(region_id, object_id, camera_id).to_dict()
     def set_camera_fov(self, fov_x_deg, camera_id=None): return self.session.views.cameras.set_camera_fov(fov_x_deg, camera_id)
     def save_camera_pose(self, name=None, camera_id=None): return self.session.views.cameras.save_camera_pose(name, camera_id)
 
@@ -389,6 +390,12 @@ class GSBlender:
         """MW-05: collect the material regions of several assets into one library deliverable."""
         return self.session.workflow.build_material_library(objects, name=name, components=components,
                                                             min_points=min_points)
+    def match_reference_appearance(self, reference, object_id=None, camera=None, cameras=None, regions=None,
+                                   protect=None, solve=("albedo", "roughness"), steps=6):
+        """RF-01: fit the allowed regions' colour / roughness to a reference image (geometry untouched)."""
+        return self.session.reference.match_reference_appearance(
+            reference, object_id, camera=camera, cameras=cameras, regions=regions, protect=protect,
+            solve=solve, steps=steps)
     def diagnose_reflection_anomaly(self, region_id=None, object_id=None, views=None, resolution=384):
         """MW-06: attribute a reflection anomaly to parameters, normals or the lighting."""
         return self.session.workflow.diagnose_reflection_anomaly(region_id, object_id, views=views,
@@ -702,6 +709,13 @@ class GSBlender:
     def render_studio_set(self, object_id=None, width=512, height=512, preset="studio_white"):
         """OR-01: front / back / side / detail under the rig plus one relit hero."""
         return self.session.audit.render_studio_set(object_id, width=width, height=height, preset=preset)
+    def render_studio_presentation(self, object_id=None, width=512, height=512, preset="studio_white"):
+        """OR-01: the same set, as its own action (the pipeline calls it by name)."""
+        return self.session.audit.render_studio_presentation(object_id, width=width, height=height, preset=preset)
+    def run_production_pipeline(self, object_id=None, max_calls=24, stages=None, repair=True):
+        """OR-02: diagnose -> observe -> structure -> material -> verify -> deliver."""
+        return self.session.production.run_production_pipeline(object_id, max_calls=max_calls, stages=stages,
+                                                              repair=repair)
 
     def compose_product_scene(self, object_id=None, preset="studio_white", shots=None, width=512, height=512,
                               fov_x_deg=35.0, name="hero"):
@@ -796,9 +810,19 @@ class GSBlender:
         """SC-04: fill repairable components by mirroring observed surface onto the gap."""
         return self.session.quality.fill_missing_regions(object_id, regions=regions, copies=copies)
 
-    def reduce_gaussian_count(self, object_id=None, keep=0.5):
+    def reduce_gaussian_count(self, object_id=None, keep=0.5, protect_all=True):
         """SC-05: keep the splats that matter most, down to ``keep`` of the count."""
-        return self.session.quality.reduce_gaussian_count(object_id, keep=keep)
+        return self.session.quality.reduce_gaussian_count(object_id, keep=keep, protect_all=protect_all)
+    def silhouette_iou(self, object_id=None, camera_id=None):
+        """RP-06: how much of the frame the object's silhouette lights."""
+        cam = self.session.views.get_camera(camera_id)
+        return {"iou": self.session.quality.silhouette_iou(object_id, camera=cam)}
+    def optimize_asset(self, object_id=None, target_ratio=0.5, min_iou=0.85, min_psnr=20.0, protect_all=True,
+                       resolution=256, max_trials=4, apply=False):
+        """RP-06: the densest retention that keeps the look (silhouette IoU + PSNR), optionally applied."""
+        return self.session.quality.optimize_asset(object_id, target_ratio=target_ratio, min_iou=min_iou,
+                                                   min_psnr=min_psnr, protect_all=protect_all,
+                                                   resolution=resolution, max_trials=max_trials, apply=apply)
 
     def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
@@ -1472,6 +1496,19 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
                                  "Run the plan step by step, re-audit, report ``remaining``.", mutates=True),
     "render_studio_set": _spec("OR-01", "audit", "render", "sdk",
                                "Front / back / side / detail under the rig plus one relit hero."),
+    "render_studio_presentation": _spec("OR-01b", "audit", "render", "sdk",
+                                         "Front / back / side / detail plus one relit hero, registered as "
+                                         "the studio presentation set."),
+    "run_production_pipeline": _spec("OR-02", "pipeline", "pipeline", "sdk",
+                                     "Six gated stages (diagnose, observe, structure, material, verify, "
+                                     "deliver) under one call budget; a failing gate is retried, then stops "
+                                     "the run.", mutates=True),
+    "optimize_asset": _spec("RP-06", "quality", "optimize", "sdk",
+                            "Search the densest retention that keeps silhouette IoU and PSNR; Pareto points "
+                            "and before / after images, optionally applied.", mutates=True),
+    "match_reference_appearance": _spec("RF-01", "material", "reference", "sdk",
+                                        "Fit the allowed regions' colour / roughness to a reference image "
+                                        "from the view it was taken from; geometry untouched.", mutates=True),
     "delete_gaussians_scored": _spec("GE-22", "geometry", "edit", "sdk",
                                      "Delete rows a score selected (reported and undoable, no approval token).",
                                      mutates=True),

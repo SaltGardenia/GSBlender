@@ -7671,27 +7671,6 @@
   "mutates": false
  },
  {
-  "name": "reduce_gaussian_count",
-  "id": "SC-05",
-  "layer": "quality",
-  "group": "scan",
-  "dispatch": "sdk",
-  "description": "Lighten an asset to a keep fraction, keeping what matters most.",
-  "params": [
-   {
-    "name": "object_id",
-    "default": null,
-    "required": false
-   },
-   {
-    "name": "keep",
-    "default": 0.5,
-    "required": false
-   }
-  ],
-  "mutates": false
- },
- {
   "name": "compose_product_scene",
   "id": "SCN-01",
   "layer": "delivery",
@@ -8303,5 +8282,198 @@
    }
   ],
   "mutates": true
+ },
+ {
+  "name": "render_studio_presentation",
+  "id": "OR-01b",
+  "layer": "audit",
+  "group": "render",
+  "dispatch": "sdk",
+  "description": "Front / back / side / detail plus one relit hero, registered as the studio presentation set.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "width",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "height",
+    "default": 512,
+    "required": false
+   },
+   {
+    "name": "preset",
+    "default": "studio_white",
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "run_production_pipeline",
+  "id": "OR-02",
+  "layer": "pipeline",
+  "group": "pipeline",
+  "dispatch": "sdk",
+  "description": "Six gated stages (diagnose, observe, structure, material, verify, deliver) under one call budget; a failing gate is retried, then stops the run.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_calls",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "stages",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "repair",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "match_reference_appearance",
+  "id": "RF-01",
+  "layer": "material",
+  "group": "reference",
+  "dispatch": "sdk",
+  "description": "Fit the allowed regions' colour / roughness to a reference image from the view it was taken from; geometry untouched.",
+  "params": [
+   {
+    "name": "reference",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "camera",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cameras",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "regions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "protect",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "solve",
+    "default": [
+     "albedo",
+     "roughness"
+    ],
+    "required": false
+   },
+   {
+    "name": "steps",
+    "default": 6,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "optimize_asset",
+  "id": "RP-06",
+  "layer": "quality",
+  "group": "optimize",
+  "dispatch": "sdk",
+  "description": "Search the densest retention that keeps silhouette IoU and PSNR; Pareto points and before / after images, optionally applied.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "target_ratio",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "min_iou",
+    "default": 0.85,
+    "required": false
+   },
+   {
+    "name": "min_psnr",
+    "default": 20.0,
+    "required": false
+   },
+   {
+    "name": "protect_all",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 256,
+    "required": false
+   },
+   {
+    "name": "max_trials",
+    "default": 4,
+    "required": false
+   },
+   {
+    "name": "apply",
+    "default": false,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "reduce_gaussian_count",
+  "id": "SC-05",
+  "layer": "quality",
+  "group": "scan",
+  "dispatch": "sdk",
+  "description": "Lighten an asset to a keep fraction, keeping what matters most.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "keep",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "protect_all",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": false
  }
 ]

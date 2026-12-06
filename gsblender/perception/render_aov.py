@@ -94,7 +94,12 @@ class PerceptionRenderer:
         main = None
         if need_main:
             t = time.time()
-            main = rasterize(g, vm, pm, w, h, background=bg, radius_sigma=radius_sigma)
+            # a caller may set ``g.raster_dc`` for one call: the view-independent
+            # colour the frame is drawn with (the region matcher, RF-01, renders
+            # regions it recolours -- a 3DGS render otherwise uses the trained SH
+            # field, which ignores the per-gaussian albedo an edit writes)
+            override = getattr(g, "raster_dc", None)
+            main = rasterize(g, vm, pm, w, h, background=bg, radius_sigma=radius_sigma, colors=override)
             stats["timings_ms"]["main"] = round((time.time() - t) * 1000, 1)
         from gsblender.perception.raster_util import to_scalar, to_straight
 
@@ -147,7 +152,7 @@ class PerceptionRenderer:
         stats["mean_alpha"] = float(main.alpha[mask].mean()) if mask.any() else 0.0
         # normal: per-gaussian surface normal, splatted
         if "normal" in channels:
-            nrm = g.ensure_normal().astype(np.float64)
+            nrm = np.asarray(g.ensure_normal(), dtype=np.float64)
             nch = rasterize(g, vm, pm, w, h, colors=nrm, pass_gaussian_id=False, radius_sigma=radius_sigma)
             # normal is a direction, not a colour: average it in premultiplied
             # space and normalise, then display as encoded RGB
@@ -162,7 +167,10 @@ class PerceptionRenderer:
             t = time.time()
             mat = g.material
             if "albedo" in channels:
-                r = rasterize(g, vm, pm, w, h, colors=mat.albedo.astype(np.float64),
+                # ``np.asarray`` (not ``.astype``): a float64 copy of the field
+                # is not the field, and anything that writes albedo after this
+                # pass (the region matcher's solver) sees its arrays replaced
+                r = rasterize(g, vm, pm, w, h, colors=np.asarray(mat.albedo, dtype=np.float64),
                               pass_gaussian_id=False, radius_sigma=radius_sigma)
                 maps["albedo"] = to_straight(r).astype(np.float32)
             for name, values in (("roughness", mat.roughness), ("metallic", mat.metallic)):
@@ -316,3 +324,49 @@ class PerceptionRenderer:
         return art
 
 
+def _tile_mean(alpha, px, py, colours):
+    """Per-pixel mean of one raster tile's splats (straight colour, (h, w, 3))."""
+    if alpha is None or len(alpha) == 0:
+        return None
+    y0, y1 = int(py.min()), int(py.max()) + 1
+    x0, x1 = int(px.min()), int(px.max()) + 1
+    h, w = y1 - y0, x1 - x0
+    a = np.asarray(alpha, dtype=np.float64)
+    c = np.asarray(colours, dtype=np.float64)
+    lin = (py - y0).astype(np.int64) * w + (px - x0).astype(np.int64)
+    acc = np.zeros((h * w, 3), dtype=np.float64)
+    cnt = np.zeros(h * w, dtype=np.float64)
+    np.add.at(cnt, lin, a)
+    # a flat (h*w, 3) buffer indexed directly: ``np.add.at`` on a column view
+    # scatters into the parent's rows, not its entries
+    np.add.at(acc, lin, a[:, None] * c)
+    return np.where(cnt[:, None] > 1e-12, acc / np.maximum(cnt, 1e-12)[:, None], 0.0).reshape(h, w, 3)
+
+
+def render_albedo_frame(g, camera, colour: Optional[np.ndarray] = None) -> np.ndarray:
+    """The frame the asset's base colour draws under ``camera``, as (h*w, 3).
+
+    Composited here, not read from the delivered map: a finished frame is
+    reused for the same camera, so a map cannot be trusted to follow the
+    colours it is asked for.  ``colour`` replaces the albedo for this pass
+    (the region matcher of RF-01 measures its candidates with it).
+    """
+    from gsblender.perception.gaussian_raster import rasterize
+
+    cam_w, cam_h = int(camera.width), int(camera.height)
+    base = g.albedo if colour is None else colour
+    tiles = []
+
+    def reduce(a, px, py, cols):
+        tile = _tile_mean(a, px, py, cols)
+        if tile is not None:
+            tiles.append((tile, int(py.min()), int(px.min())))
+        return None
+
+    rasterize(g, camera.viewmatrix, camera.projection, cam_w, cam_h,
+              colors=np.array(base, dtype=np.float64, copy=True), reduce=reduce)
+    out = np.zeros((cam_h, cam_w, 3), dtype=np.float64)
+    for tile, row, col in tiles:
+        h, w = tile.shape[:2]
+        out[cam_h - row - h:cam_h - row, col:col + w] = tile  # tiles are bottom-up
+    return out[::-1].reshape(-1, 3)
