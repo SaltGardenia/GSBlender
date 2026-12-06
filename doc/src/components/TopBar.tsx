@@ -5,7 +5,7 @@ import type { LayerMeta } from '../types'
 import { to } from '../lib/router'
 import { FADE, SPRING, useReducedMotionQuery } from '../lib/motion'
 import { useI18n } from '../i18n'
-import { ThemeToggle, LangToggle } from './Preferences'
+import { NavActions } from './Preferences'
 
 /** The nav capsule: five entries over twelve pages, not a flat list of all. */
 const NAV: { path: string; label: string }[] = [
@@ -137,12 +137,7 @@ export function TopBar({
             <kbd>K</kbd>
           </span>
         </button>
-        <div className="caps">
-          <ThemeToggle />
-        </div>
-        <div className="caps">
-          <LangToggle />
-        </div>
+        <NavActions />
       </div>
 
       <span className="visually-hidden">{t('You are here: {page}', { page: crumb + (here ? ` · ${t(here.label)}` : '') })}</span>

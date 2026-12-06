@@ -295,22 +295,6 @@ body:has([role='dialog']) .skip {
   flex: none;
 }
 
-/* theme and language: one capsule each */
-.caps {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 40px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
-}
-.dockbar[data-scrolled='true'] .caps,
-.dockbar[data-scrolled='true'] .search-pill {
-  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
-}
-
 .icon-btn {
   width: 32px;
   height: 32px;
@@ -371,22 +355,107 @@ body:has([role='dialog']) .skip {
   pointer-events: none;
 }
 
-/* Language: a globe with the script in use sealed on its corner. */
-.lang-btn {
+/* theme and language: one pill, text for the script, a glyph for the mode */
+.nav-actions-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+  transition: box-shadow 220ms var(--ease);
+}
+.dockbar[data-scrolled='true'] .nav-actions-pill,
+.dockbar[data-scrolled='true'] .search-pill {
+  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+}
+.lang-toggle,
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 34px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  /* the mono stack caps at 500 and synthesis is off: 600 would snap back down */
+  font-synthesis: weight;
+  color: var(--text-2);
+  transition:
+    background 130ms var(--ease),
+    color 160ms var(--ease);
+}
+.theme-toggle {
+  padding: 0;
+  width: 34px;
+}
+.lang-toggle:hover,
+.theme-toggle:hover {
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+  color: var(--text);
+}
+.lang-toggle:active,
+.theme-toggle:active {
+  transform: scale(0.92);
+}
+.lang-toggle:focus-visible,
+.theme-toggle:focus-visible {
+  border-radius: 999px;
+  outline-offset: 0;
+}
+/* keyed on the state, so each press mounts a span and replays the pop */
+.toggle-pop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: togglePop 280ms var(--ease);
+}
+@keyframes togglePop {
+  from {
+    opacity: 0;
+    transform: scale(0.72) translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+/* a finger aims at 44px even where the glyph is 32px */
+.lang-toggle,
+.theme-toggle {
+  position: relative;
+}
+.lang-toggle::after,
+.theme-toggle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
   border-radius: 999px;
 }
-.lang-btn__globe {
-  opacity: 0.9;
+/* the page sizes a bare svg from its viewBox; here it is the button's glyph */
+.lang-toggle svg,
+.theme-toggle svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
-.lang-btn__badge {
-  fill: currentColor;
-  stroke: var(--bg-elevated);
-  stroke-width: 1.5;
-  paint-order: stroke;
-}
-.lang-btn__mark {
-  stroke: var(--bg-elevated);
+@media (prefers-reduced-motion: reduce) {
+  .toggle-pop {
+    animation: none;
+  }
 }
 
 .icon-btn {
