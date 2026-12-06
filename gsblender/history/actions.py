@@ -289,11 +289,33 @@ class ActionLog:
         }
 
     # HC-02
-    def get_operation_detail(self, action_id: str) -> Dict[str, Any]:
-        for r in self.records:
-            if r.action_id == action_id:
-                return r.describe(full=True)
-        raise GSBlenderError(f"action {action_id!r} not found", code="not_found")
+    def get_operation_detail(self, action_id: Optional[str] = None, *, action: Optional[str] = None,
+                             index: Optional[int] = None) -> Dict[str, Any]:
+        """One operation by id, by action name (the newest) or by position.
+
+        A planner that kept ``{"action": "set_roughness"}`` from
+        ``tool_catalogue()`` or a plan step's name rather than the id got
+        ``action None not found``; the name picks the newest record of that
+        action, ``index`` counts from the oldest (0-based).
+        """
+        if action_id is not None:
+            for r in self.records:
+                if r.action_id == action_id:
+                    return r.describe(full=True)
+            raise GSBlenderError(f"action {action_id!r} not found", code="not_found")
+        if action is not None:
+            for r in reversed(self.records):
+                if r.action == action:
+                    return r.describe(full=True)
+            raise GSBlenderError(f"no operation {action!r} in the history; the history holds "
+                                 f"{sorted({r.action for r in self.records})!r}", code="not_found")
+        if index is not None:
+            if not -len(self.records) <= int(index) < len(self.records):
+                raise GSBlenderError(f"no operation at index {index}; the history holds "
+                                     f"{len(self.records)}", code="not_found")
+            return self.records[int(index)].describe(full=True)
+        raise GSBlenderError("get_operation_detail needs an action_id, an action name or an index",
+                             code="bad_argument")
 
     # --------------------------------------------------------- application
     def _apply(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:

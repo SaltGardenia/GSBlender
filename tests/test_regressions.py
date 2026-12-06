@@ -1092,3 +1092,25 @@ def test_focus_object_makes_the_object_it_framed_the_active_one(sdk):
     # list_objects says which one that is
     listed = {o["id"]: o["active"] for o in sdk.list_objects()}
     assert listed == {"probe": False, "second": True}
+
+
+def test_an_operation_can_be_named_by_its_action(sdk):
+    """""Details of one operation" took only the id: a plan that kept the
+    action name (``{"action": "set_roughness"}``) got ``action None not
+    found``.  The name picks the newest record of that action; an index counts
+    from the oldest; nothing given names what is available."""
+    for v in (0.2, 0.3, 0.4):
+        sdk.set_roughness(v)
+    sdk.set_metallic(0.5)
+    out = sdk.get_operation_detail(action="set_roughness")
+    assert out["action"] == "set_roughness"
+    assert out["details"]["roughness"] == pytest.approx(0.4, abs=1e-6)
+    assert sdk.get_operation_detail(index=-1)["action"] == "set_metallic"
+    assert sdk.get_operation_detail(action_id=out["action_id"])["action"] == "set_roughness"
+    from gsblender.core.results import GSBlenderError
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_operation_detail(action="estimate_albedo")
+    assert excinfo.value.code == "not_found" and "set_roughness" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_operation_detail()
+    assert excinfo.value.code == "bad_argument"
