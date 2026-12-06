@@ -1141,3 +1141,20 @@ def test_a_geodesic_source_can_be_a_row_an_id_or_a_point(tmp_path):
     with pytest.raises(GSBlenderError) as excinfo:
         sdk.get_surface_geodesic_distance()
     assert excinfo.value.code == "bad_argument" and "point" in str(excinfo.value)
+
+
+def test_the_uncertainty_answer_names_the_tool_that_records_confidence(sdk):
+    """``get_material_uncertainty`` with no confidence yet told the plan to
+    "run estimate_material_confidence (or reconstruct_material / estimate_*)".
+    A plan followed that, ran ``estimate_roughness``, and got the same answer
+    again -- the estimate_* tools do not record confidence.  The answer names
+    the tools that do, in a field a plan can branch on."""
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is False
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
+    assert "estimate_material_confidence" in out["message"]
+    assert "estimate_roughness" not in out["message"]
+    sdk.estimate_sh_base_colour(object_id="probe", num_views=4, resolution=64)
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is True and out["mean_confidence"] is not None
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
