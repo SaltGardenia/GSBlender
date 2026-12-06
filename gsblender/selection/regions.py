@@ -482,9 +482,14 @@ class RegionManager:
         bb1 = np.stack([pts.min(0), pts.max(0)])
         neighbors = []
         for name2, reg2 in rs.material.items():
-            if name2 == name or reg2.mask is None or not reg2.mask.any():
+            if name2 == name or reg2.mask is None:
                 continue
-            p2 = g.position[reg2.mask]
+            # through the mask helper: a region drawn before the rows were
+            # renumbered (delete + compact) keeps its old length
+            m2 = rs.mask(name2)
+            if not m2.any():
+                continue
+            p2 = g.position[m2]
             bb2 = np.stack([p2.min(0), p2.max(0)])
             if np.any(bb1[0] - r > bb2[1]) or np.any(bb2[0] - r > bb1[1]):
                 continue
