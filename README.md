@@ -5,7 +5,7 @@
 **3D Gaussian Splatting that agents can read, edit and check — headless, or inside Blender.**
 
 [![CI](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml/badge.svg?branch=dev)](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml)
-[![Tests](https://img.shields.io/badge/tests-243%20passed-brightgreen)](tests/test_regressions.py)
+[![Tests](https://img.shields.io/badge/tests-255%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
 [![Tools](https://img.shields.io/badge/tools-284-6f42c1)](doc/tools.json)
