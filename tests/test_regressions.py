@@ -1202,3 +1202,30 @@ def test_an_edit_after_a_restore_is_undone_back_to_the_checkpoint(sdk):
     out = sdk.undo_action()
     assert out.get("checkpoint") == "cp1"
     assert abs(float(g.roughness.mean()) - 0.9) < 1e-4
+
+
+def test_a_region_estimator_records_the_baseline_it_overwrote(sdk):
+    """An estimator that writes a region (``estimate_roughness(region_id=...)``)
+    is a region edit, and what it replaced is the region's undo point.  It
+    recorded no baseline, so per-region undo (``restore_material_region``) had
+    nothing to go back to: the region's original value is now kept the way the
+    editing tools keep it."""
+    sdk.create_region("top", indices=list(range(0, 500)), object_id="probe")
+    g = sdk.session.get("probe")
+    before = np.array(g.roughness, dtype=np.float64)
+    sdk.estimate_roughness(region_id="top", object_id="probe")
+    rough = g.roughness[:500]
+    assert not np.allclose(rough, before[:500])           # something was written
+    out = sdk.restore_material_region("top", object_id="probe")
+    assert out["restored_fields"] == ["roughness"]
+    assert np.allclose(g.roughness[:500], before[:500])   # and it can go back
+    assert np.allclose(g.roughness[500:], before[500:])   # the rest untouched
+    # every estimator that writes a region leaves the same undo point
+    for call in (lambda: sdk.estimate_metallic(region_id="top", object_id="probe"),
+                 lambda: sdk.estimate_albedo(region_id="top", object_id="probe"),
+                 lambda: sdk.estimate_sh_base_colour(region_id="top", object_id="probe", num_views=4, resolution=64)):
+        before = np.array(g.metallic if call is None else g.albedo, dtype=np.float64)
+        g.metadata.pop("region_baseline", None)
+        call()
+        out = sdk.restore_material_region("top", object_id="probe")
+        assert out["restored_fields"], call

@@ -736,6 +736,11 @@ class MaterialEngine:
         prepared before the edit opens.
         """
         g, idx = self._resolve(object_id, region_id, None)
+        if region_id:
+            # a region edit's undo point is the region's baseline, as for the
+            # editing tools: an estimator that writes a region can be undone
+            # back to what it found there
+            self._baseline(g, "albedo")
         obs = self._observations(g, num_views=views)
 
         def fn():
@@ -771,6 +776,11 @@ class MaterialEngine:
         value.
         """
         g, idx = self._resolve(object_id, region_id, None)
+        if region_id:
+            # a region edit's undo point is the region's baseline, as for the
+            # editing tools: an estimator that writes a region can be undone
+            # back to what it found there
+            self._baseline(g, "roughness")
         obs = self._observations(g)
 
         def fn():
@@ -800,6 +810,11 @@ class MaterialEngine:
         coloured, high-chroma surface (cloth, paint) stays dielectric.
         """
         g, idx = self._resolve(object_id, region_id, None)
+        if region_id:
+            # a region edit's undo point is the region's baseline, as for the
+            # editing tools: an estimator that writes a region can be undone
+            # back to what it found there
+            self._baseline(g, "metallic")
         obs = self._observations(g)
 
         def fn():
@@ -827,6 +842,11 @@ class MaterialEngine:
         """ME-31: full per-gaussian material reconstruction (albedo, roughness, metallic, confidence)."""
         g = self.session.get(object_id)
         g, idx = self._resolve(g.name, region_id, None)
+        if region_id:
+            # a region edit's undo point is the region's baseline, as for the
+            # editing tools: an estimator that writes a region can be undone
+            # back to what it found there
+            self._baseline(g, "albedo")
         # the edit this call opens edits the object it resolved, even though
         # the estimators it runs resolve themselves again
         self._last_target = {"region_id": region_id, "object_id": g.name}
@@ -892,6 +912,11 @@ class MaterialEngine:
         ``region_id`` only that region's splats are written.
         """
         g, idx = self._resolve(object_id, region_id, None)
+        if region_id:
+            # a region edit's undo point is the region's baseline, as for the
+            # editing tools: an estimator that writes a region can be undone
+            # back to what it found there
+            self._baseline(g, "albedo")
         from gsblender.material import base_colour as bc
 
         # the multi-view pass renders: run it before ``_edit`` opens
