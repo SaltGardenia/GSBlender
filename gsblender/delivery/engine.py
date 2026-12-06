@@ -431,6 +431,10 @@ class DeliveryEngine:
                 changes.append({"component": k, "change": "removed", "gaussians": comp_a[k]})
             elif comp_a[k] != comp_b[k]:
                 changes.append({"component": k, "change": "resized", "from": comp_a[k], "to": comp_b[k]})
+        # components are only named structure: a moved body or a deleted row
+        # inside one leaves ``changes`` empty, so the gaussian data of the two
+        # checkpoints is compared too (the same fields DF-01/DF-02 report)
+        data = self._version_data_diff(books[a], books[b] if b is not None else None, g.name)
         mat_a = books[a].get("materials") or {}
         mat_moves = []
         keys = set(mat_a) | set(cur_mat)
@@ -444,8 +448,36 @@ class DeliveryEngine:
             if dx > 0.02:
                 mat_moves.append({"region": k, "change": "params", "distance": round(dx, 4)})
         shared = sorted(set(mat_a) & set(cur_mat))
-        return {"from": a, "to": b or "current", "changes": changes, "material_changes": mat_moves,
-                "shared_materials": shared}
+        out = {"from": a, "to": b or "current", "changes": changes, "material_changes": mat_moves,
+               "shared_materials": shared, "data": data}
+        # a caller that predates ``data`` still reads a non-empty ``changes``
+        # when the gaussians moved
+        if not changes and data.get("moved"):
+            out["changes"] = [{"change": "data", **{k: data[k] for k in ("moved", "max_displacement", "kind")
+                                                    if k in data}}]
+        return out
+
+    def _version_data_diff(self, va: Dict[str, Any], vb: Optional[Dict[str, Any]],
+                           object_name: str) -> Dict[str, Any]:
+        """Position / attribute movement between two versions' checkpoints."""
+        try:
+            return self._data_diff(va["checkpoint"], None if vb is None else vb["checkpoint"], object_name)
+        except Exception as exc:  # a version without its checkpoint still lists structure
+            return {"error": str(exc)[:200]}
+
+    def _data_diff(self, ca: str, cb: Optional[str], object_name: str) -> Dict[str, Any]:
+        # a checkpoint pair resolves against the *active* object, and this
+        # call may run with another asset focused: point the session at the
+        # versioned one for the duration
+        keep = self.session.active_object
+        try:
+            self.session.active_object = object_name
+            geo = self.session.diff.diff_geometry(ca, cb)
+        finally:
+            self.session.active_object = keep
+        return {"moved": int(geo.get("moved", 0)), "matched": int(geo.get("matched", 0)),
+                "max_displacement": float(geo.get("max_displacement", 0.0) or 0.0),
+                "kind": geo.get("kind"), "rigid_offset": geo.get("rigid_offset")}
 
     def _region_materials(self, g) -> Dict[str, List[float]]:
         rs = self.session.regions.get(g.name)
