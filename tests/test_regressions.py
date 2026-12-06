@@ -1379,7 +1379,9 @@ def test_a_bare_ply_validates_without_inventing_a_format_mismatch(sdk, tmp_path)
     assert out["representation"] in ("2DGS", "3DGS") and out["gaussian_count"] == sdk.session.get("probe").count
     other = "3DGS" if out["representation"] == "2DGS" else "2DGS"
     mismatch = sdk.validate_asset_compatibility(path, required={"representation": other})
-    assert mismatch["compatible"] and mismatch["warnings"], mismatch
+    # a consumer that needs the other representation cannot load this file:
+    # a warning alone (the old behaviour, fixed in round 14) said it could
+    assert mismatch["compatible"] is False and mismatch["problems"], mismatch
 
 
 def test_a_material_split_gives_the_parts_it_was_asked_for(sdk):
@@ -1680,3 +1682,51 @@ def test_the_brdf_switch_is_applied_and_reported(sdk):
     with pytest.raises(GSBlenderError) as excinfo:
         sdk.set_brdf_parameters("no_such_brdf")
     assert excinfo.value.code == "bad_argument"
+
+
+def test_a_bare_ply_with_the_wrong_representation_is_incompatible(sdk, tmp_path):
+    """IO-06: a 3DGS file checked with ``required={"representation": "2DGS"}``
+    answered ``compatible: true`` with only a warning, so a consumer loaded
+    an asset it could not use."""
+    path = tmp_path / "a.ply"
+    sdk.export_gaussian_asset(str(path))
+    out = sdk.validate_asset_compatibility(str(path), required={"representation": "2DGS"})
+    assert out["compatible"] is False and out["problems"]
+    assert sdk.validate_asset_compatibility(str(path), required={"representation": "3DGS"})["compatible"]
+
+
+def test_validating_the_package_directory_export_returns(sdk, tmp_path):
+    """EX-02 raised ``IsADirectoryError`` on the very path EX-01 hands back."""
+    pkg = sdk.export_platform_package(out_dir=str(tmp_path))
+    out = sdk.validate_export(pkg["directory"])
+    assert out["ok"], out["differences"]
+
+
+def test_optimize_asset_says_when_the_ratio_was_clipped(sdk):
+    """RP-06 clipped ``target_ratio=1.5`` to 1.0 silently, so a caller asking
+    for a denser asset believed it had got one."""
+    out = sdk.optimize_asset(target_ratio=1.5, resolution=32, max_trials=2)
+    assert out["settings"]["used_target_ratio"] == 1.0
+    assert any("target_ratio" in w for w in out.get("warnings", []))
+
+
+def test_a_named_version_records_the_cameras(sdk):
+    """VR-01 looked for ``.values()`` on the CameraManager: the camera list of
+    every version was empty, so a version could not bring its view back."""
+    from tests.conftest import _front_camera
+
+    sdk.session.cameras["front"] = _front_camera(sdk.session.get("probe"))
+    assert "front" in sdk.snapshot_version("v1")["cameras"]
+
+
+def test_the_operation_log_stays_reviewable_with_full_array_opt_in(sdk, tmp_path):
+    """HC-09 wrote every before/after array: a 270k-row edit made a 28 MB log.
+    The default digests them, ``full=True`` keeps the arrays."""
+    sdk.create_region("big", indices=list(range(0, 3000)), object_id="probe")
+    sdk.transform_region("big", translation=[0.01, 0, 0], object_id="probe")
+    import json
+
+    for full in (False, True):
+        p = sdk.export_operation_log(str(tmp_path / f"log_{full}.json"), full=full)
+        ops = json.loads(Path(p).read_text(encoding="utf-8"))["operations"]
+        assert any(op.get("indices", {}).get("count") for op in ops)

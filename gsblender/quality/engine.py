@@ -531,6 +531,15 @@ class ScanQualityEngine:
         ratio can be handed to ``reduce_gaussian_count`` as it is.
         """
         g = self.session.get(object_id)
+        wanted = float(target_ratio)
+        warnings: List[str] = []
+        # the ladder only makes sense inside (0, 1]: a ratio above 1 used to
+        # come back as keep 1.0 with nothing said, so a caller asking for a
+        # denser asset believed it had got one
+        ratio = min(1.0, max(wanted, 0.02))
+        if ratio != wanted:
+            warnings.append(f"target_ratio {wanted:g} is outside (0.02, 1]; using {ratio:g}")
+            target_ratio = ratio
         cam = self.session.views.get_camera(None)
         cam.width, cam.height = resolution, resolution
         full = self.session.perception.render(cam, g.name, channels=("rgb",), save=False)
@@ -586,8 +595,11 @@ class ScanQualityEngine:
                 "silhouette_iou": chosen["silhouette_iou"], "psnr": chosen["psnr"],
                 "meets_constraints": bool(chosen["ok"]), "applied": bool(apply), "pareto": pareto,
                 "images": {"before": _first_rgb(before_img), "after": _first_rgb(after_img)},
-                "settings": {"target_ratio": target_ratio, "min_iou": min_iou, "min_psnr": min_psnr,
+                "settings": {"target_ratio": wanted, "used_target_ratio": target_ratio,
+                             "min_iou": min_iou, "min_psnr": min_psnr,
                              "trials": len(levels), "resolution": resolution}}
+        if warnings:
+            plan["warnings"] = warnings
         self.session.deliverables.publish_deliverable("optimize_asset", plan, kind="optimize")
         return plan
 
