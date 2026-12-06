@@ -27,6 +27,15 @@ from gsblender.perception.camera import Camera
 from gsblender.perception.gaussian_raster import rasterize
 
 
+def _axis_index(axis) -> int:
+    """0 / 1 / 2 from ``"x"``, ``"y"``, ``"z"`` (the int itself works too)."""
+    if isinstance(axis, (int, np.integer)) and 0 <= int(axis) <= 2:
+        return int(axis)
+    if isinstance(axis, str) and axis.lower() in ("x", "y", "z"):
+        return "xyz".index(axis.lower())
+    raise GSBlenderError(f"axis must be 'x', 'y' or 'z' (or 0, 1, 2), got {axis!r}", code="bad_argument")
+
+
 class SelectionEngine:
     def __init__(self, session):
         self.session = session
@@ -114,7 +123,7 @@ class SelectionEngine:
     def select_gaussians_by_position(self, axis: str = "z", low: Optional[float] = None, high: Optional[float] = None,
                                      object_id: Optional[str] = None, add: bool = False) -> Dict[str, Any]:
         g = self.session.get(object_id)
-        i = "xyz".index(axis)
+        i = _axis_index(axis)
         v = g.position[:, i]
         m = np.ones(g.count, dtype=bool)
         if low is not None:
@@ -160,7 +169,8 @@ class SelectionEngine:
                                   axis: Optional[int] = None, object_id: Optional[str] = None,
                                   add: bool = False) -> Dict[str, Any]:
         g = self.session.get(object_id)
-        v = g.scale[:, axis] if axis is not None else g.scale.max(axis=1)
+        # ``axis`` is "x" / "y" / "z" like every other tool; 0 / 1 / 2 work too
+        v = g.scale[:, _axis_index(axis)] if axis is not None else g.scale.max(axis=1)
         m = np.ones(g.count, dtype=bool)
         if min_scale is not None:
             m &= v >= min_scale
