@@ -212,14 +212,20 @@ class MaterialEngine:
             return {
                 "object": g.name, "region": region_id, "count": int(len(idx)),
                 "available": False,
+                # the tools that actually write it: estimate_roughness and
+                # estimate_metallic do not (they only record what they wrote),
+                # so naming "estimate_*" sent a plan round a loop
                 "message": "no material confidence recorded yet; run estimate_material_confidence "
-                           "(or reconstruct_material / estimate_*) to write one",
+                           "or estimate_sh_base_colour (sh_to_base_colour also writes it) to record one",
+                "writers": ["estimate_material_confidence", "estimate_sh_base_colour"],
                 "mean_confidence": None, "low_confidence_ratio": None,
                 "uncertainty_roughness": None,
             }
         c = np.asarray(conf)[idx]
         return {
             "object": g.name, "region": region_id, "count": int(len(idx)),
+            "available": True,
+            "writers": ["estimate_material_confidence", "estimate_sh_base_colour"],
             "mean_confidence": float(c.mean()) if len(c) else None,
             "low_confidence_ratio": float((c < 0.5).mean()) if len(c) else None,
             "uncertainty_roughness": _hist(1.0 - c),

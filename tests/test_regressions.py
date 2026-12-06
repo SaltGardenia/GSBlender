@@ -1032,3 +1032,19 @@ def test_a_region_read_answers_over_the_rows_it_finds(sdk):
     assert sdk.get_region_info("b", object_id="probe")["count"] == 5
     assert sdk.get_region_info("b", object_id="probe")["count"] == 5
     assert len(rb.mask) == 5
+
+def test_the_uncertainty_answer_names_the_tool_that_records_confidence(sdk):
+    """``get_material_uncertainty`` with no confidence yet told the plan to
+    "run estimate_material_confidence (or reconstruct_material / estimate_*)".
+    A plan followed that, ran ``estimate_roughness``, and got the same answer
+    again -- the estimate_* tools do not record confidence.  The answer names
+    the tools that do, in a field a plan can branch on."""
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is False
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
+    assert "estimate_material_confidence" in out["message"]
+    assert "estimate_roughness" not in out["message"]
+    sdk.estimate_sh_base_colour(object_id="probe", num_views=4, resolution=64)
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is True and out["mean_confidence"] is not None
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
