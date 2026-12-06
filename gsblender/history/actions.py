@@ -41,14 +41,11 @@ def _field(obj, name: str):
     # material fields are *always* per gaussian: never fill them lazily while
     # snapshotting, otherwise a later edit could see a different array length
     if name in ("albedo", "roughness", "metallic"):
-        from gsblender.core.gaussian import sh_dc_to_rgb
-
-        attr = getattr(obj, "_" + name, None)
-        if attr is not None:
-            return np.array(attr)
-        if name == "albedo":
-            return sh_dc_to_rgb(obj.sh_dc)
-        return np.zeros(obj.count, dtype=np.float32)
+        # read through the property: when it is still unset it *is* filled on
+        # read (and flagged in ``metadata``), so the snapshot holds the values
+        # in force; branching past it snapshotted zeros, and restoring a
+        # checkpoint then wiped every material to zero
+        return np.array(getattr(obj, name))
     if name == "normal":
         return None if obj.normal is None else np.array(obj.normal)
     if name == "deleted":
@@ -427,6 +424,14 @@ class ActionLog:
     # HC-06
     def create_checkpoint(self, name: Optional[str] = None, include_renders: bool = False) -> Dict[str, Any]:
         name = name or f"ckpt_{len(self.checkpoints) + 1:03d}"
+        if name in self.checkpoints:
+            # a named version is snapshotted again when the work moves on (each
+            # revision saved under its own name): the suffix keeps the earlier
+            # backup instead of silently rewriting the version a rollback needs
+            i = 2
+            while f"{name}_{i}" in self.checkpoints:
+                i += 1
+            name = f"{name}_{i}"
         snap = {}
         for oid, g in self.session.objects.items():
             snap[oid] = {f: _field(g, f) for f in SNAPSHOT_FIELDS}

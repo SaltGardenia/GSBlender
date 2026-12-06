@@ -688,6 +688,47 @@ class GSBlender:
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
     # ------------------------------------------------- deliverables (DL)
+    # ------------------------------------------------- scenes, packages, versions, animation
+    def compose_product_scene(self, object_id=None, preset="studio_white", shots=None, width=512, height=512,
+                              fov_x_deg=35.0, name="hero"):
+        """SC-01: hero / front / back / detail under a named rig, registered as deliverables."""
+        return self.session.delivery.compose_product_scene(object_id, preset=preset, shots=shots, width=width,
+                                                            height=height, fov_x_deg=fov_x_deg, name=name)
+    def render_scene_variants(self, object_id=None, presets=None, shot="hero", width=512, height=512):
+        """SC-02: the same shot under several rigs; the material must not drift."""
+        return self.session.delivery.render_scene_variants(object_id, presets=presets, shot=shot,
+                                                            width=width, height=height)
+    def export_platform_package(self, object_id=None, platforms=None, out_dir=None, name=None):
+        """EX-01: web / blender / offline files plus one metadata.json and a manifest."""
+        return self.session.delivery.export_platform_package(object_id, platforms=platforms, out_dir=out_dir,
+                                                              name=name)
+    def validate_export(self, path=None, object_id=None, package=None, tolerance=1e-5):
+        """EX-02: read an export back and diff it field by field against the session."""
+        return self.session.delivery.validate_export(path, object_id, package=package, tolerance=tolerance)
+    def snapshot_version(self, name, object_id=None):
+        """VR-01: a named version (fields, regions, materials, hierarchy, cameras)."""
+        return self.session.delivery.snapshot_version(name, object_id)
+    def diff_versions(self, a=None, b=None, verify_render=False):
+        """VR-02: structure and material differences between named versions."""
+        return self.session.delivery.diff_versions(a, b, verify_render=verify_render)
+    def restore_version(self, name, verify_render=True):
+        """VR-03: roll back to a named version and verify; registers ``rollback``."""
+        return self.session.delivery.restore_version(name, verify_render=verify_render)
+    def build_animation(self, tracks, object_id=None, frames=24, loop=True):
+        """AN-01: per-component keyframes about their pivots (``resets`` when looping)."""
+        return self.session.delivery.build_animation(tracks, object_id, frames=frames, loop=loop)
+    def check_collision(self, animation, object_id=None, samples=8, spacing_factor=0.5):
+        """AN-02: sweep the animation and report component intersections."""
+        return self.session.delivery.check_collision(animation, object_id, samples=samples,
+                                                     spacing_factor=spacing_factor)
+    def render_animation_frames(self, animation, object_id=None, frames=None, width=384, height=384, preset=None):
+        """AN-03: render sampled frames and register them as ``frames/<i>``."""
+        return self.session.delivery.render_animation_frames(animation, object_id, frames=frames, width=width,
+                                                              height=height, preset=preset)
+    def build_exploded_view(self, object_id=None, explode=0.6, offsets=None, name="exploded"):
+        """AN-04: pull components apart, render the exploded and reset views, return the reset animation."""
+        return self.session.delivery.build_exploded_view(object_id, explode=explode, offsets=offsets, name=name)
+
     def publish_deliverable(self, name, payload=None, kind="data", path=None, object_id=None, required=None):
         """DL-01: register a named result (or a file) of this run."""
         return self.session.deliverables.publish_deliverable(name, payload, kind=kind, path=path,

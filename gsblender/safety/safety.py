@@ -52,6 +52,9 @@ EXTRA_ACTIONS: Dict[str, Dict[str, Any]] = {
     "delete_gaussians_scored": {"mutates": True, "layer": "geometry", "group": "edit"},
     "restore_named_version": {"mutates": True, "layer": "engineering", "group": "version"},
     "restore_mirror_fill": {"mutates": True, "layer": "surface", "group": "component"},
+    # a rendered / posed frame moves a component, one reversible edit per frame
+    "build_animation": {"mutates": True, "layer": "delivery", "group": "animation"},
+    "build_exploded_view": {"mutates": True, "layer": "delivery", "group": "animation"},
 }
 
 
