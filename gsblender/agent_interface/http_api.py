@@ -5,7 +5,9 @@ Endpoints
 
 ``GET  /health``              liveness + session summary
 ``GET  /tools``               tool catalogue (id, name, signature, group)
+``GET  /tools/{name}``        one tool: signature, required arguments, example body
 ``POST /tools/{name}``        call a tool with a JSON body of keyword arguments
+``POST /tools/{name}/dry_run``  classify + judge the call without running it
 ``POST /python``             run a short read-only expression (opt-in, disabled
                              unless ``allow_python=True``)
 
@@ -18,6 +20,7 @@ inside Blender's Python without extra packages.
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 import traceback
@@ -29,6 +32,76 @@ import numpy as np
 
 from gsblender.agent_interface.python_sdk import TOOL_SPECS, GSBlender, tool_specs
 from gsblender.core.results import to_jsonable
+
+#: Error code -> HTTP status.  Anything unlisted falls through to 422 (the
+#: request was understood but the call was refused) or 500 for a plain bug.
+_NOT_FOUND_CODES = {"not_found", "no_regions", "no_cameras", "empty_region"}
+_BAD_REQUEST_CODES = {"bad_argument", "bad_args", "bad_params", "bad_parameter", "bad_target", "bad_action",
+                      "bad_kind", "bad_format", "bad_shape", "bad_ply", "bad_field", "bad_channel",
+                      "bad_node_type", "bad_representation", "bad_preset", "bad_predicate", "bad_polygon",
+                      "bad_option", "bad_method", "bad_component", "bad_albedo", "bad_sh",
+                      "unknown_action", "param_out_of_range", "out_of_range", "too_small", "count_mismatch",
+                      "unresolvable"}
+# "nothing to undo / redo" is about the session's position, not about a missing resource
+_CONFLICT_CODES = {"budget", "iteration_limit", "paused", "stopped", "protected", "inconsistent_state",
+                   "empty_history", "empty_redo"}
+_FORBIDDEN_CODES = {"approval_required", "approval_mismatch", "forbidden", "scope_violation", "exists"}
+
+
+def _error_status(exc: BaseException) -> int:
+    """Map the SDK's error taxonomy onto HTTP status codes (10.3).
+
+    The body envelope is unchanged; the status only tells an HTTP client
+    *what kind* of failure it was, so a misspelled object (404) is not
+    reported the same way as a missing approval (403) or a refusal (422).
+    """
+    code = getattr(exc, "code", None)
+    if code in _NOT_FOUND_CODES:
+        return 404
+    if code in _BAD_REQUEST_CODES:
+        return 400
+    if code in _FORBIDDEN_CODES:
+        return 403
+    if code in _CONFLICT_CODES:
+        return 409
+    if isinstance(exc, (TypeError, ValueError)):
+        return 400
+    return 500
+
+
+def _required_arguments(fn) -> list:
+    """Names the tool needs but the JSON body did not provide."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return []
+    return [n for n, p in params.items()
+            if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+            and p.default is inspect.Parameter.empty]
+
+
+def _example_arguments(fn) -> dict:
+    """A best-effort skeleton of the tool's arguments, for ``GET /tools``."""
+    from gsblender.agent_interface.mcp_server import _schema_for
+
+    try:
+        schema = _schema_for(fn)
+    except (TypeError, ValueError):
+        return {}
+    out = {}
+    for n, prop in schema["properties"].items():
+        typ = prop.get("type")
+        if typ in ("integer", "number"):
+            out[n] = 1 if typ == "integer" else 0.0
+        elif typ == "boolean":
+            out[n] = False
+        elif typ == "array":
+            out[n] = []
+        elif typ == "object":
+            out[n] = {}
+        else:
+            out[n] = ""
+    return out
 
 
 def _compact(value: Any, max_array: int = 64) -> Any:
@@ -67,20 +140,61 @@ class GSBlenderHTTP:
             return 200, {"success": True, "session": self.sdk.get_task_status(),
                          "objects": self.sdk.session.list_objects()}
         if method == "GET" and parts == ["tools"]:
-            return 200, {"success": True, "tools": tool_specs(), "count": len(TOOL_SPECS)}
-        if method == "POST" and parts and parts[0] == "tools" and len(parts) == 2:
+            tools = tool_specs()
+            for t in tools:
+                fn = getattr(self.sdk, t["name"], None)
+                t["required_arguments"] = _required_arguments(fn) if fn is not None else []
+                t["example"] = _example_arguments(fn) if fn is not None else {}
+            return 200, {"success": True, "tools": tools, "count": len(TOOL_SPECS)}
+        if method == "GET" and len(parts) == 2 and parts[0] == "tools":
             name = parts[1]
             if name not in TOOL_SPECS:
-                return 404, {"success": False, "error": f"unknown tool {name!r}"}
+                return 404, {"success": False, "error": f"unknown tool {name!r}",
+                             "hint": "GET /tools lists every tool"}
+            fn = getattr(self.sdk, name, None)
+            return 200, {"success": True, "tool": {**TOOL_SPECS[name], "name": name,
+                                                   "required_arguments": _required_arguments(fn) if fn else [],
+                                                   "example": _example_arguments(fn) if fn else {}}}
+        if method == "POST" and parts and parts[0] == "tools" and len(parts) in (2, 3):
+            name = parts[1]
+            if len(parts) == 3 and parts[2] != "dry_run":
+                return 400, {"success": False,
+                             "error": f"unknown sub-route /tools/{name}/{parts[2]}",
+                             "hint": "POST /tools/<name> runs it; POST /tools/<name>/dry_run previews it"}
+            if name not in TOOL_SPECS:
+                return 404, {"success": False, "error": f"unknown tool {name!r}",
+                             "hint": "GET /tools lists every tool with its signature and its example body"}
             fn = getattr(self.sdk, name)
             with self.lock:
                 try:
+                    if len(parts) == 3:
+                        preview = self.sdk.preview_action(name, body)
+                        return 200, {"success": True, "action": name, "plan_id": TOOL_SPECS[name]["id"],
+                                     "result": _compact(preview), "dry_run": True,
+                                     "state_version": self.sdk.session.version}
                     result = fn(**body)
                 except Exception as exc:
-                    return 400, {"success": False, "action": name, "error": f"{type(exc).__name__}: {exc}",
-                                 "traceback": traceback.format_exc(limit=3)}
-            payload = {"success": True, "action": name, "plan_id": TOOL_SPECS[name]["id"],
-                       "result": _compact(result), "state_version": self.sdk.session.version}
+                    payload = {
+                        "success": False, "action": name, "plan_id": TOOL_SPECS[name]["id"],
+                        "result": None, "action_id": None, "target": None, "artifacts": [], "warnings": [],
+                        "verified": None, "accepted": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "error_code": getattr(exc, "code", None),
+                        "required_arguments": _required_arguments(fn),
+                        "example": _example_arguments(fn),
+                        "state_version": self.sdk.session.version,
+                        "traceback": traceback.format_exc(limit=3)}
+                    if payload["error_code"] == "approval_required":
+                        payload["hint"] = (
+                            "this tool does not take a token itself: call request_action_approval(approve=True), "
+                            "then POST /tools/execute_action with {action, args, approval: token}")
+                    return _error_status(exc), payload
+            action_id = getattr(result, "action_id", None)
+            if isinstance(result, dict):
+                action_id = result.get("action_id", action_id)
+            payload = {"success": True, "action": name, "plan_id": TOOL_SPECS[name]["id"], "action_id": action_id,
+                       "result": _compact(result), "artifacts": [], "warnings": [],
+                       "state_version": self.sdk.session.version}
             return 200, payload
         if method == "POST" and parts == ["python"]:
             if not self.allow_python:
