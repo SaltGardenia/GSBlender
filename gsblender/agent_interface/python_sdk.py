@@ -294,11 +294,14 @@ class GSBlender:
         """ME-14: confidence statistics; ``available=False`` before any pass wrote one."""
         return self.session.materials.get_material_uncertainty(object_id, region_id)
 
-    def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
+    def set_albedo(self, albedo: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
+                   region_id: Optional[str] = None, scale: float = 1.0):
         return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
-    def set_roughness(self, roughness, indices=None, object_id=None, region_id=None, scale=1.0):
+    def set_roughness(self, roughness: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
+                      region_id: Optional[str] = None, scale: float = 1.0):
         return self.session.materials.set_roughness(roughness, indices, object_id, region_id, scale)
-    def set_metallic(self, metallic, indices=None, object_id=None, region_id=None, scale=1.0):
+    def set_metallic(self, metallic: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
+                     region_id: Optional[str] = None, scale: float = 1.0):
         return self.session.materials.set_metallic(metallic, indices, object_id, region_id, scale)
     def set_material(self, target="region", region_id=None, albedo=None, roughness=None, metallic=None,
                      indices=None, object_id=None, albedo_scale=None, roughness_scale=None,

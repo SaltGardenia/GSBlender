@@ -597,3 +597,93 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_the_http_api_tells_a_client_which_kind_of_failure_it_hit(sdk):
+    """A misspelled object name came back as 400, the same status as a malformed
+    body, and a wrong argument name as 400 too: an HTTP client could not tell
+    "fix your object_id" from "fix your JSON" from "the server broke"."""
+    from gsblender.agent_interface.http_api import GSBlenderHTTP
+    from gsblender.agent_interface.python_sdk import TOOL_SPECS
+
+    api = GSBlenderHTTP(sdk=sdk)
+    code, payload = api.dispatch("POST", "/tools/get_object_info", {"object_id": "nope"})
+    assert code == 404 and payload["success"] is False and "not found" in payload["error"]
+    assert payload["plan_id"] == TOOL_SPECS["get_object_info"]["id"]  # the catalogue id is kept
+    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
+    assert code == 400 and payload["required_arguments"] == ["roughness"]
+    code, payload = api.dispatch("POST", "/tools/create_region", {"object_id": "probe"})
+    assert code == 400 and payload["required_arguments"] == ["region_id"]
+    assert "region_id" in payload["example"]
+    code, payload = api.dispatch("POST", "/tools/nope", {})
+    assert code == 404 and "GET /tools" in payload["hint"]
+    # the catalogue says up front what a body needs
+    code, payload = api.dispatch("GET", "/tools/set_roughness", None)
+    assert code == 200 and payload["tool"]["required_arguments"] == ["roughness"]
+    code, payload = api.dispatch("GET", "/tools", None)
+    assert code == 200 and all("example" in t for t in payload["tools"])
+    # a well-formed call still succeeds and reports the same envelope
+    code, payload = api.dispatch("POST", "/tools/get_material", {})
+    assert code == 200 and payload["success"] and payload["plan_id"] == TOOL_SPECS["get_material"]["id"]
+    # a destructive call can be judged before it is run, and the run is skipped
+    before = sdk.get_gaussian_count()["gaussian_count"]
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians/dry_run", {"indices": [0, 1, 2]})
+    assert code == 200 and payload["dry_run"] is True
+    assert payload["result"]["requires_approval"] is True and payload["result"]["affected"] == 3
+    assert sdk.get_gaussian_count()["gaussian_count"] == before
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians/nope", {"indices": [0]})
+    assert code == 400 and "dry_run" in payload["hint"]
+
+
+def test_the_http_api_answers_with_the_same_envelope_when_it_fails(sdk):
+    """A failed call answered ``{success: false, error}`` and dropped every other
+    envelope key (10.2), so an HTTP client had to branch on the status code to
+    know whether ``action_id`` / ``state_version`` existed at all."""
+    from gsblender.agent_interface.http_api import GSBlenderHTTP
+
+    api = GSBlenderHTTP(sdk=sdk)
+    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
+    assert code == 400
+    assert {"success", "action", "plan_id", "result", "artifacts", "warnings", "state_version",
+            "error", "error_code"} <= set(payload)
+    assert payload["error_code"] == "bad_argument" or payload["error_code"] is None
+    # a missing approval says how to get one
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians", {"indices": [0, 1, 2]})
+    assert code == 403 and payload["error_code"] == "approval_required"
+    assert "request_action_approval" in payload["hint"]
+    # a finished redo is a conflict, not a server error
+    code, payload = api.dispatch("POST", "/tools/redo_action", {})
+    assert code == 409
+    # ... and once granted the same tool goes through
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    code, payload = api.dispatch("POST", "/tools/execute_action",
+                                 {"action": "delete_gaussians", "args": {"indices": [0, 1, 2]},
+                                  "approval": token})
+    assert code == 200 and payload["success"] and payload["result"]["accepted"] is True
+
+
+def test_region_annotations_explain_what_kind_of_file_they_got(sdk):
+    """``import_region_annotations("out.bin")`` answered ``count_mismatch:
+    out.bin describes None gaussians`` -- the file was an export of an earlier
+    tool in the sweep, not annotations at all."""
+    from gsblender.core.results import GSBlenderError
+
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    out = sdk.export_region_annotations("annotations.json")
+    assert out["regions"] == 1 and Path(out["path"]).exists()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("missing.json")
+    assert excinfo.value.code == "not_found" and "export_region_annotations" in str(excinfo.value)
+    junk = Path("notes.bin")
+    junk.write_text("not json")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations(str(junk))
+    assert excinfo.value.code == "bad_format"
+    Path("empty.json").write_text("{}")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("empty.json")
+    assert excinfo.value.code == "bad_format" and "regions" in str(excinfo.value)
+    # the round trip still restores the region
+    sdk.delete_region("top", object_id="probe")
+    assert sdk.import_region_annotations("annotations.json")["restored"] == ["top"]
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 3000

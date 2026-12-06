@@ -5,7 +5,7 @@
     gsblender render kettle.ply --out runs/kettle --views 8
     gsblender turntable kettle.ply --frames 60 --out runs/tt
     gsblender mcp --asset kettle.ply          # stdio MCP server
-    gsblender serve kettle.ply --port 8765    # HTTP API
+    gsblender serve --asset kettle.ply --port 8765   # HTTP API
     gsblender tools                           # tool catalogue
 """
 
@@ -115,10 +115,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         sdk = GSBlender(workdir=args.workdir)
         if args.asset:
+            # HTTP clients address the object by name; print the name so a
+            # caller knows what to send as object_id (it defaults to the stem).
             sdk.load_asset(args.asset)
             sdk.focus_object()
         server = GSBlenderHTTP(sdk=sdk, allow_python=args.allow_python).serve(args.host, args.port)
         print(f"GSBlender HTTP API on http://{args.host}:{args.port}  (state version {sdk.session.version})")
+        for obj in sdk.session.list_objects():
+            print(f"  object {obj['id']!r}: POST /tools/<name> with "
+                  + json.dumps({"object_id": obj["id"]}), flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
