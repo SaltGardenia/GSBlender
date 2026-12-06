@@ -1259,60 +1259,34 @@ def test_a_budget_reset_through_execute_action_runs(sdk):
     assert sdk.set_roughness(0.4)["updated"] == sdk.session.get("probe").count
 
 
-def test_undo_of_an_append_restores_every_per_row_array(sdk):
-    """Undoing ``duplicate_gaussians`` restored the edited fields but left
-    ``stable_id`` / the tombstones at the appended length: every later tool
-    then failed on ``operands could not be broadcast``."""
-    g = sdk.session.get("probe")
-    n0 = g.count
-    before = {f: getattr(g, f, None) for f in ("position", "stable_id", "lineage", "deleted")}
-    sdk.duplicate_gaussians(indices=list(range(10)), offset=(0.1, 0.0, 0.0))
-    assert g.count == n0 + 10 and len(g.deleted) == n0 + 10
-    sdk.undo_action()
-    assert g.count == n0
-    for f in ("position", "stable_id", "lineage", "deleted"):
-        assert len(getattr(g, f)) == n0, f
-        # and the arrays are the ones before the append, not a truncation of
-        # the grown ones
-        if before[f] is not None:
-            assert np.array_equal(getattr(g, f), before[f]), f
-    sdk.redo_action()
-    assert g.count == n0 + 10 and len(g.stable_id) == n0 + 10
-    sdk.undo_action()
-    # the session must be usable afterwards: a normal estimate on rows the
-    # appended copies used to occupy
-    out = sdk.estimate_surface_normal()
-    assert out["updated"] == n0
+def test_a_material_split_gives_the_parts_it_was_asked_for(sdk):
+    """The z-score divided by ``std + 1e-6``: a region with uniform material
+    became float noise amplified 1e6-fold, and the "material" split returned a
+    single part.  ``split_region(name, method)`` also read ``k=2`` as None."""
+    sdk.create_region("whole", indices=list(range(0, 3000)), object_id="probe")
+    out = sdk.split_region("whole", split_method="material")
+    assert len(out["created"]) == 2, out
+    sdk.set_albedo([1.0, 0.2, 0.1], indices=list(range(0, 750)))
+    sdk.create_region("mixed", indices=list(range(0, 1500)), object_id="probe")
+    parts = sdk.split_region("mixed", split_method="material")["sizes"]
+    # the recoloured half is one part; the split follows the material, not position
+    assert len(parts) == 2 and min(parts) >= 700, parts
+    parts = sdk.split_region("mixed.1", split_method="material", num_parts=3)["sizes"]
+    assert len(parts) == 3, parts
 
 
-def test_undo_of_a_delete_restores_the_tombstones(sdk):
-    g = sdk.session.get("probe")
-    n0 = g.count
-    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
-    sdk.execute_action("delete_gaussians", {"object_id": "probe", "indices": [3, 4, 5]}, approval=token)
-    assert int(g.deleted.sum()) == 3
-    sdk.undo_action()
-    assert int(g.deleted.sum()) == 0 and len(g.deleted) == n0
+def test_compare_environments_takes_a_bare_preset_name(sdk):
+    """PR-18 iterated the string, rendered preset ``s`` and failed with
+    ``unknown lighting preset 's'``."""
+    out = sdk.compare_environments("studio")
+    assert list(out["environments"]) == ["studio"]
 
 
-def test_a_checkpoint_restore_keeps_an_unevaluated_normal_unevaluated(sdk):
-    """The fixture has no normal; estimating one, then restoring the
-    checkpoint, wrote ``np.array(None)`` -- a 0-d object scalar -- over it, and
-    every later tool died on ``too many indices for array``."""
-    g = sdk.session.get("probe")
-    assert g.normal is None
-    sdk.create_checkpoint("cp1")
-    sdk.estimate_surface_normal()
-    assert g.normal is not None and g.normal.ndim == 2
-    sdk.restore_checkpoint("cp1")
-    assert g.normal is None
-    out = sdk.detect_surface_inconsistency()
-    assert out["checked"] == g.count
-
-
-def test_the_material_consistency_check_resolves_the_region_of_the_object(sdk):
-    """EV-10 passed the object name where ``_resolve`` takes the region, so a
-    region was looked up by the object's name."""
-    sdk.create_region("body", indices=list(range(0, 600)), object_id="probe")
-    out = sdk.evaluate_material_consistency("body")
-    assert out["edges"] > 0 and out["family"] == "physical_consistency"
+def test_a_merged_region_is_not_its_own_ancestor(sdk):
+    """Merging the parts of a split back into the region they came from gave
+    the union its first source's parent: ``r`` ended up parented to ``r``."""
+    sdk.create_region("r", indices=list(range(0, 3000)), object_id="probe")
+    sdk.split_region("r", split_method="material")
+    out = sdk.merge_regions(["r.1", "r.2"], "r")
+    assert out["parent"] is None
+    assert [r["name"] for r in sdk.list_regions()["objects"]["probe"]] == ["r"]

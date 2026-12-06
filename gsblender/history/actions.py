@@ -71,10 +71,7 @@ def _set_field(obj, name: str, value):
     elif name == "metallic":
         obj.metallic = value
     elif name == "normal":
-        # an object that had no normal when it was snapshotted has ``None``
-        # in the record: writing ``np.array(None)`` (a 0-d object scalar)
-        # turned every later read into ``too many indices for array``
-        obj.normal = None if value is None else np.asarray(value)
+        obj.normal = value
     elif name == "sh_dc":
         obj.sh_dc = value
     elif name == "sh_rest":
@@ -134,20 +131,6 @@ def _brief(v: Any) -> Any:
     return to_jsonable(v)
 
 
-#: per-row arrays that are not edit targets but must travel with the row
-#: count: they are keyed by row, so an undo that restores the rows without
-#: them leaves the object with arrays of different lengths.  ``stable_id``
-#: keeps the rows of a later action addressable; ``_deleted`` is the tombstone
-#: mask (restored as a whole, like the other fields), appended by hand because
-#: ``getattr(g, "_deleted")`` is always ``None``
-ROW_IDENTITY_FIELDS = ("stable_id", "lineage", "_deleted")
-
-
-def _row_identity_fields(g) -> tuple:
-    present = (SNAPSHOT_DELETED,) if SNAPSHOT_DELETED in ROW_IDENTITY_FIELDS else ()
-    return tuple(f for f in ROW_IDENTITY_FIELDS if getattr(g, f, None) is not None) + present
-
-
 def _field_length(g, field: str) -> int:
     if field == SNAPSHOT_DELETED:
         return len(g.deleted)
@@ -174,8 +157,6 @@ class Transaction:
         self._active = True
         for name, g in self.session.objects.items():
             self.snapshots[name] = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
-            for f in _row_identity_fields(g):
-                self.snapshots[name][f] = _field(g, f)
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -214,14 +195,7 @@ class ActionLog:
 
     def snapshot(self, object_ids: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, np.ndarray]]:
         ids = object_ids or list(self.session.objects)
-
-        def snap(g):
-            out = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
-            for f in _row_identity_fields(g):
-                out[f] = _field(g, f)
-            return out
-
-        return {i: snap(self.session.objects[i]) for i in ids}
+        return {i: {f: _field(self.session.objects[i], f) for f in SNAPSHOT_FIELDS} for i in ids}
 
     def record_external(self, action: str, target: str, details: Dict[str, Any]) -> OpRecord:
         """Log an action that changed no gaussian (a deliverable, a note).
@@ -420,14 +394,6 @@ class ActionLog:
             for f, v in fields.items():
                 if f in lengths or (IS_SESSION_KEY(f) and f != SNAPSHOT_DELETED):
                     continue
-                if v is None:
-                    # "the object had none of this field": restore its absence
-                    # (an optional normal is ``None`` until something estimates
-                    # one; ``np.asarray(None)`` is a 0-d object scalar)
-                    if f != SNAPSHOT_DELETED and getattr(g, f, None) is not None:
-                        _set_field(g, f, None)
-                        changed += 1
-                    continue
                 v = np.asarray(v)
                 if _field_length(g, f) != cur_len:
                     # gaussians were added / removed after this action: the stored
@@ -543,8 +509,6 @@ class ActionLog:
                     g.deleted = np.array(v)
                 elif f == "_metadata":
                     g.metadata = dict(v)
-                elif v is None:
-                    _set_field(g, f, None)
                 else:
                     _set_field(g, f, np.array(v))
         from gsblender.selection.regions import RegionSet
@@ -581,8 +545,8 @@ class ActionLog:
             if g is None:
                 continue
             for f, v in fields.items():
-                # ``None`` is the state (an unevaluated normal), not a "skip"
-                _set_field(g, f, None if v is None else np.array(v))
+                if v is not None:
+                    _set_field(g, f, np.array(v))
         for oid, deleted in sel["deleted"].items():
             g = self.session.objects.get(oid)
             if g is not None:

@@ -367,6 +367,10 @@ class EnvironmentManager:
         """PR-18: render the same view under several environments and report differences."""
         from gsblender.renderer.pipeline import render_physical
 
+        # a one-off call passes one preset as a bare string: iterating it
+        # rendered preset "s" and failed on "unknown lighting preset 's'"
+        if isinstance(presets, str):
+            presets = [presets]
         cam = self.session.views.get_camera(camera_id)
         previous = self.env
         results: Dict[str, Any] = {}

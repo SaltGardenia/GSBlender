@@ -372,7 +372,9 @@ class RegionManager:
             m |= rs.mask(r.name)
         name = new_name or "+".join(names)
         regions_before = self._region_snapshot(g.name)
-        reg = Region(name=name, kind=regs[0].kind, parent=regs[0].parent, mask=m)
+        # the union is a top-level region: keeping the first source's parent
+        # made merging "r.1"+"r.2" back into "r" its own parent
+        reg = Region(name=name, kind=regs[0].kind, mask=m)
         if delete_sources:
             for r in regs:
                 rs._space(r.kind).pop(r.name, None)
@@ -383,7 +385,11 @@ class RegionManager:
     # ------------------------------------------------------------ GS-18
     def split_region(self, name: str, split_method: str = "connectivity", num_parts: Optional[int] = None,
                      k: int = 2, object_id: Optional[str] = None) -> Dict[str, Any]:
-        """GS-18: split a region by surface connectivity or k-means in material space."""
+        """GS-18: split a region by surface connectivity or k-means in material space.
+
+        ``num_parts`` and ``k`` are the same knob; ``2`` is the count a caller
+        that names only the region expects.
+        """
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
@@ -391,13 +397,14 @@ class RegionManager:
         idx = np.nonzero(m)[0]
         if idx.size < 2:
             raise GSBlenderError("region too small to split", code="too_small")
+        parts = int(num_parts if num_parts is not None else (2 if k is None else k))
         if split_method == "connectivity":
             parts = _connected_components(g, np.nonzero(m)[0])
             parts = [p for p in parts if len(p) > 0]
         elif split_method == "material":
-            parts = _kmeans_parts(g, idx, int(num_parts or k))
+            parts = _kmeans_parts(g, idx, max(2, parts))
         elif split_method == "position":
-            parts = _axis_split(g, idx, int(num_parts or k))
+            parts = _axis_split(g, idx, max(2, parts))
         else:
             raise GSBlenderError(f"unknown split method {split_method!r}", code="bad_method")
         parts = sorted(parts, key=len, reverse=True)
@@ -674,8 +681,16 @@ def _kmeans_parts(g, idx: np.ndarray, k: int, iters: int = 12) -> List[np.ndarra
     mat = g.material
     feat = np.concatenate([mat.albedo[idx], mat.roughness[idx][:, None], mat.metallic[idx][:, None]], axis=1)
     mu = feat.mean(0)
-    sd = feat.std(0) + 1e-6
-    f = (feat - mu) / sd
+    sd = feat.std(0)
+    # a feature that does not vary is z-scored to zero, not amplified: adding
+    # an epsilon to a zero spread turned float noise into every bit of signal
+    f = (feat - mu) / np.where(sd > 1e-12, sd, 1.0)
+    spread = float(np.sqrt((f ** 2).mean()))
+    if len(f) < 2 or not np.isfinite(f).all() or spread < 1e-3:
+        # no material signal to cluster on (a uniform region): fall back to
+        # position, so a split still yields the parts it was asked for
+        return _axis_split(g, idx, k)
+    f = f + np.random.default_rng(0).normal(scale=1e-6, size=f.shape)
     rng = np.random.default_rng(0)
     centers = f[rng.choice(len(f), size=min(k, len(f)), replace=False)]
     for _ in range(iters):
