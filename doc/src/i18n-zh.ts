@@ -139,6 +139,8 @@ export const zh: Record<string, string> = {
   Light: '浅色',
   Dark: '深色',
   'Match system': '跟随系统',
+  'Switch to dark mode': '切换到深色模式',
+  'Switch to light mode': '切换到浅色模式',
   Language: '语言',
   English: '英文',
   'Start': '开始',
