@@ -55,9 +55,27 @@ function pagesFallback(): Plugin {
   }
 }
 
+/**
+ * The version the pages show is the one release-please writes to
+ * `version.txt`, so the footer cannot drift from the package.
+ */
+function appVersion(): Plugin {
+  const id = 'virtual:app-version'
+  const resolved = String.fromCharCode(0) + id
+  return {
+    name: 'gsb-app-version',
+    resolveId: (source) => (source === id ? resolved : null),
+    load: (source) => {
+      if (source !== resolved) return null
+      const version = readFileSync(new URL('../version.txt', import.meta.url), 'utf8').trim()
+      return `export const APP_VERSION = ${JSON.stringify(version)}`
+    },
+  }
+}
+
 // GSBlender developer documentation (static site).
 export default defineConfig({
-  plugins: [react(), toolText(), pagesFallback()],
+  plugins: [react(), toolText(), appVersion(), pagesFallback()],
   server: { port: 5178, strictPort: true, host: '127.0.0.1' },
   preview: { port: 5178, strictPort: true, host: '127.0.0.1' },
   build: { outDir: 'dist', sourcemap: false },

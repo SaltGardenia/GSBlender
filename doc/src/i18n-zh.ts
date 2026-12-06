@@ -158,7 +158,51 @@ export const zh: Record<string, string> = {
   'v{version}': 'v{version}',
   'Tool reference': '工具参考',
   Architecture: '架构',
+  Reliability: '可靠性',
 
+
+  // ------------------------------------------------------------- reliability --
+  'Every round of end-to-end testing leaves a contract behind.': '每一轮端到端测试都会留下一条契约。',
+  'The suite is run against real reconstructions, not just fixtures. What it broke is listed here with the behaviour that now holds — each entry is pinned by a regression test, so the answer cannot quietly drift.':
+    '测试在真实重建资产上跑，而不只是夹具。这里列出每轮测坏的地方以及现在成立的行为——每一条都有回归测试固定，答案不会悄悄漂移。',
+  'The contracts': '这些契约',
+  'One region, one size': '一个区域只有一种大小',
+  'A region readout counts the rows that are alive. Deleting three gaussians out of a 3000-row region makes it 2997 everywhere — the info, the statistics, the list and the selection — while the stored mask keeps all 3000 rows, because a deletion does not change what the region is.':
+    '区域读数只数还活着的行。3000 行的区域删掉 3 个高斯后，信息、统计、列表和选择四处都变成 2997；存储的掩膜仍保留全部 3000 行，因为删除并不改变区域的定义。',
+  'Every row layout reads': '任何行布局都能读',
+  'Rows are renumbered by a compaction, appended by a duplication and cropped by a save. A region mask written for an older layout is laid over the object’s current rows before it is indexed, so no reader raises IndexError after a structural edit.':
+    '压缩会重排行，复制会追加行，保存会裁剪行。旧布局写下的区域掩膜在索引之前先铺到物体当前的行数上，所以结构编辑之后没有读数会抛 IndexError。',
+  'A region keeps its history': '区域保留它的来历',
+  'After a split or a rename the old name is gone but the gaussians are not. Lineage matches the snapshot by stable id and reports where they went instead of calling them dead.':
+    '拆分或改名之后旧名字没了，高斯并没有。血缘按稳定 id 匹配快照，报告它们去了哪里，而不是当作全部消失。',
+  'What you save is what you load': '存进去什么，读出来就是什么',
+  'A tombstoned row stays deleted through a PLY round trip, and region annotations say what kind of file they were given: a missing file, a file that is not JSON and a JSON without regions each get their own error code.':
+    '软删除的行经过 PLY 往返仍是删除状态；区域标注会说明拿到的是什么样的文件：文件不存在、不是 JSON、JSON 里没有 regions 表，各有自己的错误码。',
+  'The budget and the pause stop edits': '预算与暂停真正拦住编辑',
+  'A budget of N allows exactly N edits; the N+1-th is refused with code budget. A paused run refuses edits but still answers reads. reset_operation_budget gives a stopped run a new budget and puts it back to running.':
+    '预算为 N 就恰好允许 N 次编辑，第 N+1 次以 code budget 拒绝。暂停的任务拒绝编辑但仍回答读数；reset_operation_budget 给停止的任务新的预算并恢复运行。',
+  'Errors say what to do': '报错说清下一步',
+  'The first call of a fresh session names the way out, a missing active object names the objects that exist, and a misspelt name lists the ones that do.':
+    '新会话的第一次调用会说明怎么开始；缺少活动对象时会列出已有的对象；名字拼错时会列出存在的名字。',
+  'The HTTP API is part of the contract': 'HTTP API 也是契约的一部分',
+  'A remote agent gets the same envelope whether the call worked or not, and the status code says which kind of failure it hit:':
+    '远程 agent 无论调用成功与否都拿到同样的信封，状态码说明遇到了哪一类失败：',
+  'the tool ran': '工具执行成功',
+  'bad argument, wrong keyword, wrong type': '参数错误、关键字不对、类型不对',
+  'destructive tool without an approval': '破坏性工具没有审批',
+  'unknown object / region / checkpoint or unknown tool': '对象 / 区域 / 检查点或工具名不存在',
+  'paused, budget spent, nothing to undo or redo': '已暂停、预算用尽、没有可撤销或重做的步骤',
+  'The same tools, grouped by layer, are in the': '同样的工具按层分组在',
+
+  ', and the reasoning layers are described in': '，推理相关分层见',
+  'Body carries': '响应体包含',
+  'Conventions first.': '先看约定。',
+  'Quaternion order, image row order and camera basis are the three things that go wrong silently; they are published once in sdk.conventions() and every tool follows the same table.': '四元数顺序、图像行序和相机基是三个会静默出错的地方；它们在 sdk.conventions() 里公开一次，所有工具遵循同一张表。',
+  Reasoning: '推理',
+  'When': '情形',
+
+  'result, action_id and state_version': 'result、action_id 与 state_version',
+  'unknown object, region, checkpoint or tool name': '对象、区域、检查点或工具名不存在',
   // ------------------------------------------------------------- page shell --
   Overview: '概览',
   'Quick start': '快速开始',

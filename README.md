@@ -44,7 +44,7 @@ The design keeps two things apart:
 - **the decision** (“make the handle metallic”) — made by a model, a tool call or a script, and
 - **the correctness of the operation** — schema validation, scope and safety checks, the actual edit, a before/after metric, and a rollback if the metric got worse.
 
-> **Status:** pre-1.0 (`0.3.0`). The API is stable against the tool catalogue in [`doc/tools.json`](doc/tools.json); the test suite is the contract.
+> **Status:** pre-1.0 (`0.4.0`, released). The API is stable against the tool catalogue in [`doc/tools.json`](doc/tools.json); the test suite is the contract.
 
 ---
 
@@ -234,7 +234,9 @@ gsblender render data/3DGS/kettle_iter30000.ply --views 8 --physical
 gsblender turntable data/3DGS/kettle_iter30000.ply --frames 48   # MP4 + per-frame EXR
 ```
 
-HTTP routes are thin: `GET /health`, `GET /tools`, `POST /tools/{name}` with a JSON body of keyword arguments, and an opt-in `POST /python` that stays disabled unless the server was started with `--allow-python`.
+HTTP routes are thin: `GET /health`, `GET /tools` (every tool with its signature, required arguments and an example body), `GET /tools/{name}`, `POST /tools/{name}` with a JSON body of keyword arguments, `POST /tools/{name}/dry_run` (classify and judge a call without running it), and an opt-in `POST /python` that stays disabled unless the server was started with `--allow-python`.
+
+A failed call keeps the same envelope and says what kind of failure it was: `404` for an unknown object, region or tool; `400` for a bad argument (with `required_arguments` and an `example`); `403` for a destructive tool without an approval (with a `hint`); `409` for a paused run, a spent budget or nothing to undo.
 
 ---
 

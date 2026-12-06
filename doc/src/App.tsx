@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { APP_VERSION } from 'virtual:app-version'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
 import { routeOf, to, useLocation } from './lib/router'
@@ -19,6 +20,7 @@ import { Concepts } from './pages/Concepts'
 import { PluginsPage } from './pages/Plugins'
 import { BlenderPage } from './pages/Blender'
 import { PhaseTwoPage } from './pages/PhaseTwo'
+import { Reliability } from './pages/Reliability'
 import { useI18n } from './i18n'
 
 const START = PAGES.filter((p) => p.group === 'start')
@@ -220,6 +222,8 @@ function Page({ path }: { path: string }) {
       return <BlenderPage />
     case '/phase-2':
       return <PhaseTwoPage />
+    case '/reliability':
+      return <Reliability />
     default: {
       const dl = LAYERS.find((l) => l.href === path)
       return dl ? <ModulePage layer={dl} /> : <Overview />
@@ -277,7 +281,7 @@ function Sidebar({ path }: { path: string }) {
       </nav>
       <div className="sidebar__foot">
         <span>{t('{n} tools', { n: totalTools })}</span>
-        <span>{t('v{version}', { version: '0.1.0' })}</span>
+        <span>{t('v{version}', { version: APP_VERSION })}</span>
       </div>
     </aside>
   )
