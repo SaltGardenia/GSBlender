@@ -597,3 +597,34 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_lineage_says_where_a_split_or_renamed_region_went(sdk):
+    """``track_region_lineage("top")`` after ``split_region`` reported
+    ``count_after 0, died 20000, re-segment region`` although every gaussian was
+    in ``top.1`` / ``top.2``: the name had gone, not the rows."""
+    sdk.create_region("top", indices=list(range(0, 4000)), object_id="probe")
+    sdk.track_region_lineage("top", snapshot=True)
+    sdk.split_region("top", "position", k=2, object_id="probe")
+    out = sdk.track_region_lineage("top")
+    assert out["died"] == 0 and out["count_after"] == out["count_before"] == 4000
+    assert {d["name"] for d in out["successors"]} == {"top.1", "top.2"}
+    assert sum(d["shares"] for d in out["successors"]) == 4000
+    assert "top.1" in out["recommendation"]
+    # a rename keeps every gaussian under the new name
+    sdk.create_region("solo", indices=list(range(4000, 5000)), object_id="probe")
+    sdk.track_region_lineage("solo", snapshot=True)
+    sdk.rename_region("solo", "renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["died"] == 0
+    assert out["successors"] == [{"name": "renamed", "shares": 1000}]
+    # a deletion of the region (not of its gaussians) says so
+    sdk.delete_region("renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["successors"] == [] and "no other region" in out["recommendation"]
+    # a region that still exists keeps the ordinary verdicts
+    sdk.create_region("body", indices=list(range(5000, 6000)), object_id="probe")
+    sdk.track_region_lineage("body", snapshot=True)
+    sdk.set_roughness(0.8, region_id="body", object_id="probe")
+    out = sdk.track_region_lineage("body")
+    assert out["recommendation"] == "stable" and out["successors"] == []

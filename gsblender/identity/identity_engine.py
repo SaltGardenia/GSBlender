@@ -329,12 +329,22 @@ class IdentityEngine:
         if self._region_ids_mismatch(g):
             self._remap_regions(g)
         rs = self.session.region_manager.set_for(g.name)
-        current_rows = np.nonzero(rs.mask(region_id) & ~g.deleted)[0] if rs.exists(region_id) else np.array([], int)
-        cur_ids = set(ensure_ids(g)[current_rows].tolist())
+        ids_now = ensure_ids(g)
+        if rs.exists(region_id):
+            current_rows = np.nonzero(rs.mask(region_id))[0]
+            cur_ids = set(ids_now[current_rows].tolist())
+        else:
+            # split / rename / delete removed the name: the snapshot's
+            # gaussians (matched by stable id) are still in the object, spread
+            # over the regions that took them.  Counting them as "died" told an
+            # agent to re-segment when all it needed was the new names.
+            cur_ids = set(int(v) for v in snap.ids.tolist()) & set(ids_now.tolist())
+            current_rows = np.nonzero(np.isin(ids_now, list(cur_ids)))[0]
         old_ids = set(int(v) for v in snap.ids.tolist())
         survived = old_ids & cur_ids
         dead = old_ids - cur_ids
         born = cur_ids - old_ids
+        successors = self._successors(g, old_ids, region_id) if not rs.exists(region_id) else []
         moved = 0
         if survived:
             lookup = self._id_lookup(g)
@@ -344,6 +354,16 @@ class IdentityEngine:
             d = np.linalg.norm(g.position[rows_now].astype(np.float64) - snap.positions[rows_before], axis=1)
             moved = int((d > 1e-5).sum())
         drift = float(len(dead) / max(len(old_ids), 1))
+        if not rs.exists(region_id):
+            if successors:
+                recommendation = (f"region {region_id!r} no longer exists; its gaussians are in "
+                                  f"{[d['name'] for d in successors][:4]}")
+            else:
+                recommendation = (f"region {region_id!r} no longer exists; its gaussians are now in "
+                                  f"no other region")
+        else:
+            recommendation = ("stable" if drift < 0.05 else
+                              "refresh mask" if drift < 0.3 else "re-segment region")
         return {
             "region": region_id,
             "label": key,
@@ -358,11 +378,32 @@ class IdentityEngine:
             "moved": moved,
             "overlap": float(len(survived) / max(len(old_ids | cur_ids), 1)),
             "drift": drift,
-            "recommendation": ("stable" if drift < 0.05 else
-                               "refresh mask" if drift < 0.3 else "re-segment region"),
+            "recommendation": recommendation,
+            "successors": successors,
             "living_ids": sorted(survived)[:64],
             "dead_ids": sorted(dead)[:64],
         }
+
+    def _successors(self, g, old_ids, region_id: str, limit: int = 8) -> List[Dict[str, Any]]:
+        """Regions other than ``region_id`` that hold the snapshot's gaussians now.
+
+        A split turns ``top`` into ``top.1`` / ``top.2`` (``shares`` each); a
+        rename leaves every gaussian under the new name.
+        """
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            return []
+        ids_now = ensure_ids(g)
+        out = []
+        for space in (rs.material, rs.component):
+            for r in space.values():
+                if r.name == region_id or r.mask is None or len(r.mask) != g.count:
+                    continue
+                shares = int(len(old_ids & set(ids_now[np.nonzero(rs.mask(r.name))[0]].tolist())))
+                if shares:
+                    out.append({"name": r.name, "shares": shares})
+        out.sort(key=lambda d: -d["shares"])
+        return out[:limit]
 
     def _remembered(self, g, sid: int):
         pos = (getattr(g, "removed_positions", {}) or {}).get(sid)
