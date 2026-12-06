@@ -143,6 +143,9 @@ button {
   color: inherit;
   background: none;
   border: 0;
+  /* a button is never sized by the UA: its author padding decides.  Without
+     this, a rule that sets only padding-top keeps the UA's 1px bottom, and a
+     flex line centred in the content box sits ~0.5px low */
   padding: 0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -489,11 +492,13 @@ body:has([role='dialog']) .skip {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* the count is a box (10.5px type + 3px padding); centred, its middle sits a
+   pixel or two below the label's baseline and the row reads crooked */
 .nav-item__count {
   margin-left: auto;
   padding: 3px 7px;
   border-radius: 999px;
-  font: 500 10.5px/1 var(--mono);
+  font: 500 10.5px/13px var(--mono);
   color: var(--text-3);
   background: color-mix(in oklab, var(--text) 6%, transparent);
 }
@@ -650,7 +655,9 @@ hr {
 }
 .pill {
   display: inline-flex;
-  align-items: center;
+  /* baseline, not centre: the number (mono, 11px) and the label (12px) have
+     different line boxes, and centring them splits the shared baseline */
+  align-items: baseline;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
@@ -970,6 +977,8 @@ a.card:active {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* symmetric: the fold used to set padding-bottom: 0 here, which pulled the
+     row's texts off the middle while the card kept its full height */
   padding: 12px 14px;
   border-radius: var(--r-m);
   text-align: left;
@@ -989,9 +998,8 @@ a.card:active {
   font: 600 14px/1.25 var(--mono);
   letter-spacing: -0.01em;
 }
-.tool__head {
-  padding-bottom: 0;
-}
+/* the head keeps equal top and bottom padding: with the fold right below it,
+   the row's text sits in the middle of the row box the shadow and radius draw */
 .tool__body {
   padding: 0 14px 14px;
 }
