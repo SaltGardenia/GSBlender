@@ -76,6 +76,9 @@ class MaterialEngine:
                     guard[key] = float(value)
                 except (TypeError, ValueError):
                     guard[key] = value
+        # a paused / stopped task refuses every edit; a budget is spent here,
+        # so a run stops after the number of operations it was given
+        self.session.control.gate_edit(action, target)
         token = self._pending_token(action)
         if token is None and not self.session.safety.running_approved:
             # no outer call handed one down: this tool stands on its own

@@ -2333,6 +2333,11 @@
     "name": "object_id",
     "default": null,
     "required": false
+   },
+   {
+    "name": "apply",
+    "default": true,
+    "required": false
    }
   ],
   "mutates": true
@@ -5892,6 +5897,22 @@
    }
   ],
   "mutates": true
+ },
+ {
+  "name": "reset_operation_budget",
+  "id": "HC-19",
+  "layer": "safety",
+  "group": "control",
+  "dispatch": "sdk",
+  "description": "A fresh operation budget: forget the spend, un-stop the run.",
+  "params": [
+   {
+    "name": "budget",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
  },
  {
   "name": "set_operation_constraints",

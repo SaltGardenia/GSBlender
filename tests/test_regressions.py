@@ -597,3 +597,29 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
+
+
+def test_the_operation_budget_and_pause_stop_edits(sdk):
+    """``set_operation_budget`` / ``pause_task`` / ``stop_task`` did nothing:
+    edits kept committing and ``operations`` stayed 0.  An edit now spends the
+    budget, a refused edit does not, and a paused run can still read."""
+    from gsblender.core.results import GSBlenderError, OutOfBudget
+
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.set_operation_budget(2)
+    sdk.set_roughness(0.2, region_id="all")
+    sdk.set_roughness(0.3, region_id="all")
+    with pytest.raises(OutOfBudget) as excinfo:
+        sdk.set_roughness(0.4, region_id="all")
+    assert excinfo.value.code == "budget"
+    assert sdk.get_task_status()["operations"] == 2
+    # a stopped task runs again once it is given a budget
+    assert sdk.reset_operation_budget(5)["state"] == "running"
+    sdk.set_roughness(0.5, region_id="all")
+    sdk.pause_task()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_roughness(0.9, region_id="all")
+    assert excinfo.value.code == "paused"
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    sdk.resume_task()
+    sdk.set_roughness(0.6, region_id="all")

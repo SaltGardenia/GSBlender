@@ -26,6 +26,7 @@ class TaskControl:
     operations: int = 0
     started_at: float = field(default_factory=time.time)
     notes: list = field(default_factory=list)
+    last_target: Optional[str] = None
     history: list = field(default_factory=list)
 
     # ---------------------------------------------------------------- HC-10
@@ -46,7 +47,9 @@ class TaskControl:
         }
 
     def begin(self) -> None:
+        """A new run: the operation budget starts over."""
         self.state = "running"
+        self.operations = 0
         self.iteration += 1
         if self.max_iterations is not None and self.iteration > self.max_iterations:
             self.state = "stopped"
@@ -56,14 +59,34 @@ class TaskControl:
         self.notes.append({"kind": kind, "iteration": self.iteration, "data": to_jsonable(data)})
 
     def spend(self, n: int = 1) -> None:
-        self.operations += n
-        if self.max_operations is not None and self.operations > self.max_operations:
+        # a refused edit is not an operation: check first, then count
+        if self.max_operations is not None and self.operations + n > self.max_operations:
             self.state = "stopped"
-            raise OutOfBudget(f"operation budget {self.max_operations} exhausted", code="budget")
+            raise OutOfBudget(f"operation budget {self.max_operations} exhausted "
+                              f"({self.operations} done)", code="budget")
+        self.operations += n
+
+    def gate_edit(self, action: str, target: Optional[str] = None) -> None:
+        """Every *edit* passes here: a stopped / paused task refuses it, and a
+        budget is spent (and enforced).
+
+        ``set_operation_budget`` / ``pause_task`` / ``stop_task`` are only an
+        agent's promises until an edit is actually stopped by them; the guard
+        path (``guard``) checks what may be edited, this one checks whether the
+        run may continue at all.  Read-only tools stay available while paused,
+        so a paused run can still look at the asset.
+        """
+        self.check_paused()
+        self.spend(1)
+        if target is not None:
+            self.last_target = target
 
     def check_paused(self) -> None:
         if self.state == "stopped":
-            raise OutOfBudget("task stopped by the user", code="stopped")
+            # a stopped task stays stopped until the agent resumes its budget
+            # (set_operation_budget) or starts a new run (begin)
+            raise OutOfBudget("task stopped (pause_task / budget); raise the budget "
+                              "with set_operation_budget or start a new run", code="stopped")
         if self.state == "paused":
             raise GSBlenderError("task is paused", code="paused")
 
@@ -76,6 +99,15 @@ class TaskControl:
         if self.state == "stopped":
             raise GSBlenderError("cannot resume a stopped task", code="stopped")
         self.state = "running"
+        return self.get_task_status()
+
+    def reset_budget(self, budget: Optional[int]) -> Dict[str, Any]:
+        """A fresh allowance: the spend so far is forgotten, and a stopped task
+        runs again."""
+        self.max_operations = None if budget is None else int(budget)
+        self.operations = 0
+        if self.state == "stopped":
+            self.state = "running"
         return self.get_task_status()
 
     def stop_task(self) -> Dict[str, Any]:

@@ -142,6 +142,7 @@ export const TOOLS_CN: Record<string, string> = {
   repair_surface_orientation: "翻转朝向错误的法线。",
   restore_checkpoint: "恢复某个快照。",
   restore_material_region: "把区域恢复为编辑前的材质。",
+  reset_operation_budget: "重置操作预算：清零已用次数，让已停止的任务重新可编辑。",
   resume_task: "恢复任务。",
   rollback_iteration: "回滚到指定迭代。",
   rotate_environment: "旋转环境光照。",
