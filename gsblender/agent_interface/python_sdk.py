@@ -21,6 +21,8 @@ the Blender side.  ``sdk.conventions()`` returns the same text as a dict.
 
 from __future__ import annotations
 
+import numpy as np
+
 import inspect
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -871,7 +873,26 @@ class GSBlender:
     def trace_surface_path(self, start, end, object_id=None, max_steps=100000):
         return self.session.surface.trace_surface_path(start, end, object_id, max_steps)
 
-    def get_surface_geodesic_distance(self, source, object_id=None, max_nodes=200000):
+    def get_surface_geodesic_distance(self, source=None, object_id=None, max_nodes=200000, *,
+                                      point=None, index=None):
+        """GB-07: distance from one gaussian across the surface.
+
+        ``source`` is a row or a stable id.  A planner that has a position
+        writes ``point=`` (the nearest gaussian is the source) and one that
+        counted rows writes ``index=``; both name the same gaussian.
+        """
+        if source is None and point is not None:
+            g = self.session.get(object_id)
+            from gsblender.core.pointcloud import knn
+
+            _, nb = knn(np.asarray(g.position, np.float64), np.asarray([point], np.float64), 1)
+            source = int(np.asarray(nb).reshape(-1)[0])
+        if source is None and index is not None:
+            source = int(index)
+        if source is None:
+            raise GSBlenderError("get_surface_geodesic_distance needs the source gaussian "
+                                 "(source=<row or stable id>, index=<row> or point=[x, y, z])",
+                                 code="bad_argument")
         return self.session.surface.get_surface_geodesic_distance(source, object_id, max_nodes)
 
     def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
