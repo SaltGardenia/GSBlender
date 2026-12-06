@@ -453,17 +453,24 @@ class InteropEngine:
             # the side spec the export writes is the file's own statement
             stated = json.loads(side.read_text(encoding="utf-8")).get("representation")
             described["2dgs"] = stated == "2DGS"
+        problems: List[str] = []
         warnings: List[str] = []
         rep = required.get("representation")
         if rep and described.get("2dgs") != (str(rep).upper() == "2DGS"):
-            warnings.append(f"requested {rep}; the file "
-                            f"{'stores' if described.get('2dgs') else 'does not store'} disk normals")
+            # a 3DGS file cannot serve a 2DGS consumer (and the reverse): a
+            # warning that left ``compatible: true`` told the caller it could
+            problems.append(f"needs {rep}, the file is "
+                            f"{'2DGS' if described.get('2dgs') else '3DGS'} (its side spec / disk normals)")
         normal = required.get("normal")
         if normal and not described.get("2dgs"):
             warnings.append(f"normal convention {normal} requested; the file stores no normals")
         if required.get("regions"):
-            warnings.append("regions requested but a bare PLY carries none")
-        return {"compatible": True, "problems": [], "warnings": warnings,
+            has_regions = False
+            if side.exists():
+                has_regions = bool(json.loads(side.read_text(encoding="utf-8")).get("regions"))
+            if not has_regions:
+                warnings.append("regions requested but a bare PLY carries none")
+        return {"compatible": not problems, "problems": problems, "warnings": warnings,
                 "representation": "2DGS" if described.get("2dgs") else "3DGS",
                 "gaussian_count": described["gaussian_count"]}
 

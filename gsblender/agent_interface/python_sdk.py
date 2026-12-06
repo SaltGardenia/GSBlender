@@ -613,7 +613,10 @@ class GSBlender:
     def create_checkpoint(self, name=None): return self.session.actions.create_checkpoint(name)
     def restore_checkpoint(self, name): return self.session.actions.restore_checkpoint(name)
     def compare_checkpoints(self, a, b): return self.session.actions.compare_checkpoints(a, b)
-    def export_operation_log(self, path=None): return self.session.actions.export_operation_log(path)
+    def export_operation_log(self, path=None, full=False):
+        """HC-09: JSON of every operation.  The default omits per-row arrays beyond a sample
+        (a 100k-row edit made a 28 MB log); ``full=True`` keeps them."""
+        return self.session.actions.export_operation_log(path, full=full)
 
     def get_task_status(self): return self.session.control.get_task_status()
     def pause_task(self): return self.session.control.pause_task()

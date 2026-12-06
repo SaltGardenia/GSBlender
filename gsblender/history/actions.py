@@ -634,12 +634,18 @@ class ActionLog:
         return out
 
     # HC-09
-    def export_operation_log(self, path: Optional[str] = None) -> str:
+    def export_operation_log(self, path: Optional[str] = None, *, full: bool = False) -> str:
+        """HC-09: every recorded operation as JSON.
+
+        ``full=False`` (default) leaves out the before/after row arrays beyond
+        a short sample: a 100k-row mask used to make a 28 MB log, which is
+        neither reviewable nor diffable.  ``full=True`` keeps them.
+        """
         d = self.session.artifact_dir("logs")
         p = Path(path) if path else d / f"operation_log_{len(self.records):04d}.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({
             "session_id": self.session.session_id,
-            "operations": [r.describe(full=False) for r in self.records],
+            "operations": [r.describe(full=full) for r in self.records],
         }, default=str, indent=2), encoding="utf-8")
         return str(p)
