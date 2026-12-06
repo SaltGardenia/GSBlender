@@ -269,11 +269,33 @@ class GSBlender:
             out["object"], out["regions"] = object_id, out["objects"].get(object_id, [])
         return out
 
-    def merge_regions(self, names, new_name=None, object_id=None): return self.session.region_manager.merge_regions(names, new_name, True, object_id)
+    def merge_regions(self, names=None, new_name=None, object_id=None, *, region_ids=None, region_id=None):
+        """GS-17: merge regions; ``delete_sources`` is implied.
+
+        ``names`` is the positional list; a planner that reads the catalogue
+        tends to write ``region_ids=[...]`` (and, for two regions,
+        ``region_id="a"``) -- both are read as the list to merge.
+        """
+        if names is None:
+            names = region_ids if region_ids is not None else region_id
+        if names is None:
+            raise GSBlenderError("merge_regions needs the regions to merge (names=[...] or region_ids=[...])",
+                                 code="bad_argument")
+        if isinstance(names, str):
+            names = [names]
+        names = list(names)
+        return self.session.region_manager.merge_regions(names, new_name, True, object_id)
     def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
-    def rename_region(self, region_id, new_name, object_id=None): return self.session.region_manager.rename_region(region_id, new_name, object_id)
+    def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
+        """GS-20: rename a region.  ``old_id`` / ``new_id`` are the catalogue-style
+        spelling of ``region_id`` / ``new_name``."""
+        region_id = region_id if region_id is not None else old_id
+        new_name = new_name if new_name is not None else new_id
+        if region_id is None or new_name is None:
+            raise GSBlenderError("rename_region needs region_id/old_id and new_name/new_id", code="bad_argument")
+        return self.session.region_manager.rename_region(region_id, new_name, object_id)
     def get_region_info(self, region_id, object_id=None): return self.session.region_manager.get_region_info(region_id, object_id)
     def get_region_statistics(self, region_id, object_id=None): return self.session.region_manager.get_region_statistics(region_id, object_id)
     def get_region_neighbors(self, region_id, object_id=None): return self.session.region_manager.get_region_neighbors(region_id, object_id)
@@ -294,14 +316,11 @@ class GSBlender:
         """ME-14: confidence statistics; ``available=False`` before any pass wrote one."""
         return self.session.materials.get_material_uncertainty(object_id, region_id)
 
-    def set_albedo(self, albedo: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
-                   region_id: Optional[str] = None, scale: float = 1.0):
+    def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
-    def set_roughness(self, roughness: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
-                      region_id: Optional[str] = None, scale: float = 1.0):
+    def set_roughness(self, roughness, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_roughness(roughness, indices, object_id, region_id, scale)
-    def set_metallic(self, metallic: Any, indices: Optional[List[int]] = None, object_id: Optional[str] = None,
-                     region_id: Optional[str] = None, scale: float = 1.0):
+    def set_metallic(self, metallic, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_metallic(metallic, indices, object_id, region_id, scale)
     def set_material(self, target="region", region_id=None, albedo=None, roughness=None, metallic=None,
                      indices=None, object_id=None, albedo_scale=None, roughness_scale=None,
@@ -1150,7 +1169,6 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "estimate_action_impact": _spec("SF-02", "safety", "preview", "sdk", "Predicted reach and risk score of a call."),
     "validate_action_scope": _spec("SF-03", "safety", "scope", "sdk", "Is the action confined to the declared scope?"),
     "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk", "Make regions (or an object) immutable.", mutates=True),
-    "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
     "set_operation_constraints": _spec("SF-05", "safety", "scope", "sdk", "Limits enforced on every mutating call.", mutates=True),
     "request_action_approval": _spec("SF-06", "safety", "approval", "sdk", "Request / grant a one-shot approval token."),
     "verify_postconditions": _spec("SF-07", "safety", "verify", "sdk", "Re-check the committed state after an action."),
