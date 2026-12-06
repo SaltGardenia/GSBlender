@@ -560,7 +560,8 @@ class GSBlender:
 
     # ------------------------------------------------------------------ HC
     def get_operation_history(self, limit=50, action=None): return self.session.actions.get_operation_history(limit, action)
-    def get_operation_detail(self, action_id): return self.session.actions.get_operation_detail(action_id)
+    def get_operation_detail(self, action_id=None, action=None, index=None):
+        return self.session.actions.get_operation_detail(action_id, action=action, index=index)
     def undo_action(self): return self.session.actions.undo_action()
     def redo_action(self): return self.session.actions.redo_action()
     def rollback_iteration(self, iteration): return self.session.actions.rollback_iteration(iteration)
