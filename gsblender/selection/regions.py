@@ -40,7 +40,13 @@ class Region:
     material_target: Dict[str, Any] = field(default_factory=dict)
 
     def stats(self, g) -> Dict[str, Any]:
-        m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
+        m = _fit_mask(self.mask, g.count) if self.mask is not None else np.zeros(g.count, dtype=bool)
+        # tombstoned rows drop out of the region's geometry, its material means
+        # and its count alike -- whether the tombstone came from
+        # delete_gaussians or from undoing one
+        if getattr(g, "deleted", None) is not None and bool(np.any(g.deleted)):
+            keep = ~np.asarray(g.deleted)[:len(m)] if len(g.deleted) >= len(m) else ~np.asarray(g.deleted)
+            m = m & keep
         mat = g.material
         out = {
             "name": self.name,
@@ -65,6 +71,23 @@ class Region:
             out["mean_confidence"] = float(self.confidence[m].mean())
         return out
 
+
+
+def _fit_mask(mask, n: int) -> np.ndarray:
+    """``mask`` laid out over ``n`` rows.
+
+    A mask written for another row layout -- rows renumbered by
+    `delete_gaussians` + ``compact()``, appended by ``duplicate_gaussians`` or
+    cropped by a save -- is grown (zeros beyond the old end) or cropped, never
+    broadcast into an ``IndexError``.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    if len(mask) == n:
+        return mask
+    out = np.zeros(n, dtype=bool)
+    k = min(len(mask), n)
+    out[:k] = mask[:k]
+    return out
 
 class RegionSet:
     """All regions of one object."""
@@ -112,11 +135,29 @@ class RegionSet:
         out = {k: r.mask for k, r in self.material.items() if r.mask is not None}
         return out
 
-    def mask(self, name: str) -> np.ndarray:
+    def mask(self, name: str, include_deleted: bool = False) -> np.ndarray:
+        """Rows of ``name``, **without tombstone rows** unless asked for.
+
+        Every reader (``get_region_info``, ``get_region_statistics``,
+        ``select_by_region_id``, the material/geometry edits) takes its size
+        from this, so a region cannot be 3000 in one report and 2997 in the
+        next.  The stored mask still carries the tombstoned rows: deleting a
+        gaussian does not change the definition of a region, it only hides the
+        row until the deletion is undone.
+        """
         r = self.get(name)
         if r.mask is None:
             return np.zeros(self.g.count, dtype=bool)
-        return r.mask
+        # ``identity._remap_regions`` re-draws masks from their stable ids and
+        # ``actions.restore_checkpoint`` restores them whole; the length is
+        # handled here so every reader works on every layout
+        m = _fit_mask(r.mask, self.g.count)
+        if include_deleted:
+            return m
+        deleted = getattr(self.g, "deleted", None)
+        if deleted is not None and len(deleted) == len(m) and bool(np.any(deleted)):
+            return m & ~deleted
+        return m
 
     def unobserved(self, name: str) -> np.ndarray:
         r = self.get(name)
@@ -131,9 +172,8 @@ class RegionSet:
     def gaussian_labels(self) -> np.ndarray:
         """Integer material label per gaussian (-1 = none, background 0)."""
         lab = np.full(self.g.count, -1, dtype=np.int64)
-        for i, (name, r) in enumerate(self.material.items(), start=1):
-            if r.mask is not None:
-                lab[r.mask & (lab < 0)] = i
+        for i, name in enumerate(self.material, start=1):
+            lab[self.mask(name) & (lab < 0)] = i
         return lab
 
     def to_dict(self) -> Dict[str, Any]:
@@ -422,10 +462,13 @@ class RegionManager:
         r = max(float(np.median(g.scale[m].max(axis=1))) * radius_scale * 3.0, 1e-3)
         bb1 = np.stack([pts.min(0), pts.max(0)])
         neighbors = []
-        for name2, reg2 in rs.material.items():
-            if name2 == name or reg2.mask is None or not reg2.mask.any():
+        for name2 in rs.material:
+            if name2 == name:
                 continue
-            p2 = g.position[reg2.mask]
+            m2 = rs.mask(name2)
+            if not m2.any():
+                continue
+            p2 = g.position[m2]
             bb2 = np.stack([p2.min(0), p2.max(0)])
             if np.any(bb1[0] - r > bb2[1]) or np.any(bb2[0] - r > bb1[1]):
                 continue
