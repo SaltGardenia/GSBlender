@@ -573,6 +573,11 @@ class ActionLog:
         sel = self.selected
         if not sel:
             raise GSBlenderError("nothing to undo: no checkpoint was restored", code="empty_history")
+        # already undone once (the saved copy of ``records`` matches the live
+        # tail): say so instead of reporting a restore that changes nothing
+        if sel.get("restored"):
+            return {"restored": None, "checkpoint": sel["name"], "state_version": self.session.version,
+                    "note": "the undo of this checkpoint restore already ran; nothing changed"}
         for rec in self.records[sel["index"]:]:
             if rec.accepted:
                 self._apply(rec, use_before=False)
@@ -592,6 +597,11 @@ class ActionLog:
         self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in sel["regions"].items()}
         if hasattr(self.session, "selection"):
             self.session.selection.reset()
+        # the replaced state has been put back: this is no longer a pending
+        # undo step (an ``undo_action`` with nothing else left is empty
+        # history), and a second ``restore_previous`` says so instead of
+        # re-applying the replaced fields over the user's later work
+        sel["restored"] = True
         self.selected = None
         self.session._bump()
         return {"restored": "before", "checkpoint": sel["name"], "state_version": self.session.version}
