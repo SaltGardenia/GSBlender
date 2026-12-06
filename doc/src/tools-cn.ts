@@ -104,6 +104,7 @@ export const TOOLS_CN: Record<string, string> = {
   interpolate_material: "在两个区域材质之间插值。",
   list_objects: "列出会话中的全部对象（若已连接 Blender，也包含 Blender 场景对象）。",
   load_irgs_asset: "把 2DGS 资产载入适配器。",
+  list_regions: "列出对象（或场景）的全部区域及其覆盖数量。",
   merge_regions: "合并区域。",
   normalize_material: "把参数裁剪到物理有效范围。",
   orbit_camera: "让相机绕物体旋转。",

@@ -8,7 +8,7 @@
 [![Tests](https://img.shields.io/badge/tests-139%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
-[![Tools](https://img.shields.io/badge/tools-259-6f42c1)](doc/tools.json)
+[![Tools](https://img.shields.io/badge/tools-260-6f42c1)](doc/tools.json)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?logo=github&logoColor=white)](https://saltgardenia.github.io/GSBlender/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -240,7 +240,7 @@ HTTP routes are thin: `GET /health`, `GET /tools`, `POST /tools/{name}` with a J
 
 ## Tool reference
 
-**259 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+**260 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
 
 | Layer | Prefix | Tools | Scope |
 |---|---|--:|---|

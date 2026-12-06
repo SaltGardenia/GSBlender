@@ -243,6 +243,32 @@ class GSBlender:
             mask = self.session.selection.mask(g.name)
         return self.session.region_manager.create_region(region_id, indices, mask, object_id, kind, parent,
                                                          description, **kw)
+    def list_regions(self, object_id=None):
+        """GS-26: the regions of ``object_id`` (or of every object), by name.
+
+        ``get_object_info(...)["regions"]`` lists names only and only for one
+        object; a plan that just built regions asks what exists and what each
+        covers before it edits.
+        """
+        names = [object_id] if object_id is not None else list(self.session.objects)
+        out = {"objects": {}}
+        for name in names:
+            rs = self.session.regions.get(name)
+            if rs is None:
+                out["objects"][name] = []
+                continue
+            g = self.session.get(name)
+            regs = []
+            for space in (rs.material, rs.component):
+                for r in space.values():
+                    stats = r.stats(g)
+                    regs.append({"name": r.name, "kind": r.kind, "parent": r.parent,
+                                 "count": stats["count"], "ratio": stats["ratio"]})
+            out["objects"][name] = regs
+        if object_id is not None:
+            out["object"], out["regions"] = object_id, out["objects"].get(object_id, [])
+        return out
+
     def merge_regions(self, names, new_name=None, object_id=None): return self.session.region_manager.merge_regions(names, new_name, True, object_id)
     def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
@@ -395,7 +421,12 @@ class GSBlender:
         return self.session.geometry.measure_surface_coverage(object_id, cameras, num_views, elevations,
                                                              resolution, alpha_threshold, spread)
     def validate_material_geometry(self, region_id=None, object_id=None):
-        """Geometry/material pre-flight; without ``region_id`` it is the whole object."""
+        """Geometry/material pre-flight; without ``region_id`` it is the whole object.
+
+        An **empty region** fails with an explanation (``size`` check): a region
+        that covers nothing is not ready for material work, and every later
+        edit on it would write nothing without saying so.
+        """
         return self.session.geometry.validate_material_geometry(region_id, object_id)
 
     # ------------------------------------------------------------------ PR
@@ -594,10 +625,13 @@ class GSBlender:
     def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
-    def convert_gaussian_representation(self, target="2DGS", object_id=None):
+    def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
         "3DGS"); a bare object name passed first is read as the object, since
-        no representation is named that."""
+        no representation is named that.  ``representation=`` is the same
+        argument under the name the catalogue prints for it."""
+        if representation is not None:
+            target = representation
         if isinstance(target, str) and target.upper() not in ("3DGS", "2DGS"):
             if object_id is not None:
                 raise GSBlenderError(f"target must be 3DGS or 2DGS, not {target!r}",
@@ -931,6 +965,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "select_by_text_prompt": _spec("GS-14", "selection", "semantic", "sdk", "Select with a natural language prompt.", requires="text-promptable segmenter"),
     "select_by_reference_image": _spec("GS-15", "selection", "semantic", "sdk", "Select using a reference image.", requires="matching embedder"),
     "create_region": _spec("GS-16", "selection", "region", "sdk", "Create a material/component region from a selection, mask or polygon."),
+    "list_regions": _spec("GS-26", "selection", "region", "sdk", "Every region of an object (or of the scene) with what it covers."),
     "merge_regions": _spec("GS-17", "selection", "region", "sdk", "Merge regions."),
     "split_region": _spec("GS-18", "selection", "region", "sdk", "Split a region by connectivity / material / position."),
     "delete_region": _spec("GS-19", "selection", "region", "sdk", "Delete a region definition."),
