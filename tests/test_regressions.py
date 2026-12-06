@@ -958,3 +958,23 @@ def test_regions_survive_a_compaction(sdk):
     assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
     assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
     assert max(sdk.split_region("top", "position", k=2, object_id="probe")["sizes"]) <= 7495
+
+
+def test_regions_survive_a_compaction(sdk):
+    """``delete_gaussians`` then ``compact()`` renumbers the rows; a region mask
+    that keeps the old length must not make every reader raise ``IndexError:
+    boolean index did not match``."""
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("side", indices=list(range(3000, 6000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [100, 101, 102, 103, 104]}, approval=token).success
+    g = sdk.session.objects["probe"]
+    g.compact()
+    assert g.count == 7495
+    for reg in sdk.session.regions["probe"].material.values():  # a stale layout
+        reg.mask = np.ones(7500, dtype=bool)
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 7495
+    assert sdk.get_region_neighbors("top", object_id="probe")["neighbors"] != []
+    assert sdk.get_region_statistics("top", object_id="probe")["count"] == 7495
+    assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
+    assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
