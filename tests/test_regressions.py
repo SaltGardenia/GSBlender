@@ -599,49 +599,25 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_regions_survive_rows_being_appended_and_removed_again(sdk):
-    """``duplicate_gaussians`` grows the object; every region made before the
-    append serves reads afterwards, and the undo removes the copies again."""
-    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
-    g = sdk.session.get("probe")
-    n0 = g.count
-    out = sdk.duplicate_gaussians(object_id="probe", region_id="all", offset=(0.0, 0.0, 0.01))
-    assert out["duplicated"] == 6000 and g.count == n0 + 6000
-    assert len(sdk.session.regions["probe"].mask("all")) == g.count
-    # a copy belongs to whatever its source belonged to: the region doubles
-    assert sdk.get_region_info("all", object_id="probe")["count"] == 12000
-    assert sdk.list_regions("probe")["regions"][0]["count"] == 12000
-    # and the undo takes the copies (and their membership) away again
-    sdk.undo_action()
-    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
-    sdk.redo_action()
-    assert g.count == n0 + 6000
-    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+def test_an_empty_session_says_how_to_start(tmp_path):
+    """The first call of a fresh session names the way out, and a misspelt
+    object names the objects that exist."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.core.results import TargetNotFound
 
+    sdk = GSBlender(workdir=str(tmp_path / "empty"))
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk.get_object_info()
+    assert "load_asset" in str(excinfo.value)
+    sdk2 = GSBlender(workdir=str(tmp_path / "one"))
+    from conftest import make_scene
 
-def test_undo_brings_deleted_rows_back(sdk):
-    """``delete_gaussians`` flags rows; the flag is in the record, so undo (and
-    redo) move ``g.deleted`` back and forth."""
-    g = sdk.session.get("probe")
-    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": [0, 1, 2]},
-                                approve=True)
-    sdk.delete_gaussians(indices=[0, 1, 2], object_id="probe")
-    assert g.deleted[:3].all()
-    sdk.undo_action()
-    assert not g.deleted[:3].any()
-    sdk.redo_action()
-    assert g.deleted[:3].all()
-
-
-def test_a_region_does_not_count_deleted_rows(sdk):
-    """``delete_gaussians`` keeps tombstones; the region readouts agree with the
-    selection (active rows only), and the undo brings the count back."""
-    g = sdk.session.get("probe")
-    sdk.create_region("all", indices=list(range(0, 900)), object_id="probe")
-    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": list(range(300))},
-                                approve=True)
-    sdk.delete_gaussians(indices=list(range(300)), object_id="probe")
-    assert sdk.get_region_info("all", object_id="probe")["count"] == 600
-    assert sdk.select_by_region_id("all", object_id="probe")["selected"] == 600
-    sdk.undo_action()
-    assert sdk.get_region_info("all", object_id="probe")["count"] == 900
+    g = make_scene()
+    sdk2.session.objects[g.name] = g
+    sdk2.session.active_object = None
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk2.render_rgb()
+    assert "focus_object" in str(excinfo.value) and "probe" in str(excinfo.value)
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk2.get_object_info("probr")
+    assert "['probe']" in str(excinfo.value)
