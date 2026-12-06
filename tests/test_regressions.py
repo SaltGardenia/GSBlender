@@ -578,3 +578,42 @@ def test_split_merge_delete_are_undoable(sdk):
     sdk.delete_region("a")
     sdk.undo_action()
     assert "a" in sdk.session.regions["probe"].material
+def test_a_parameter_constraint_judges_later_edits(sdk):
+    """ME-20 stores a range; the next edit that writes the field is refused
+    for it -- on the rows the range covers, not on every row of the object."""
+    from gsblender.core.results import ValidationError
+
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.create_region("handle", indices=list(range(6000, 7500)), object_id="probe")
+    sdk.set_parameter_constraint("roughness", 0.2, 0.8, region_id="all", apply=False)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.set_roughness(1.4, region_id="all")
+    assert excinfo.value.code == "param_out_of_range"
+    assert "a range set on" in str(excinfo.value)
+    assert sdk.set_roughness(0.5, region_id="all")["roughness"] == pytest.approx(0.5, abs=1e-5)
+    # a range on the handle does not judge the shell
+    sdk.set_parameter_constraint("metallic", 0.6, 1.0, region_id="handle", apply=False)
+    assert sdk.set_metallic(0.1, region_id="all")["metallic"] == pytest.approx(0.1, abs=1e-5)
+    with pytest.raises(ValidationError):
+        sdk.set_metallic(0.1, region_id="handle")
+    sdk.set_operation_constraints(reset=True)
+def test_visible_counts_line_up_with_the_objects_rows(sdk, monkeypatch):
+    """``RenderChannel.visible_counts`` is indexed by gaussian id (0 where one
+    does not project); the ME-34 confidence pass accumulates it across frames
+    with ``cov += r.visible_counts > 0``, so a partial frame must not hand
+    back a shorter array."""
+    from gsblender.perception.gaussian_raster import rasterize
+
+    g = sdk.session.get("probe")
+    cam = sdk.session.views.get_camera(None)
+    r = rasterize(g, cam.viewmatrix, cam.projection, 128, 128, visibility_only=True)
+    assert np.asarray(r.visible_counts).shape == (g.count,)
+    full = rasterize(g, cam.viewmatrix, cam.projection, 128, 128)
+    assert np.asarray(full.visible_counts).shape == (g.count,)
+    assert (np.asarray(full.visible_counts) > 0).any()
+    cov = np.zeros(g.count)
+    for _ in range(2):
+        cov += np.asarray(r.visible_counts) > 0
+    assert cov.max() <= 2
+    out = sdk.estimate_material_confidence(object_id="probe")
+    assert 0.0 <= out["mean_confidence"] <= 1.0
