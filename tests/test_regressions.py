@@ -1316,3 +1316,67 @@ def test_the_material_consistency_check_resolves_the_region_of_the_object(sdk):
     sdk.create_region("body", indices=list(range(0, 600)), object_id="probe")
     out = sdk.evaluate_material_consistency("body")
     assert out["edges"] > 0 and out["family"] == "physical_consistency"
+
+def test_an_asset_path_validates_and_imports_without_a_false_alarm(sdk, tmp_path):
+    """IO-06 read a ``.ply`` path as an object name ("TargetNotFound"); the
+    import then compared a ``.ply`` against the spec format and reported a
+    problem it wrote itself."""
+    out = sdk.export_gaussian_asset(path=str(tmp_path / "probe.ply"))
+    back = sdk.import_gaussian_asset(str(tmp_path / "probe.ply"), name="back")
+    assert back["spec_problems"] == []
+    v = sdk.validate_asset_compatibility(str(tmp_path / "probe.ply"))
+    assert v["compatible"], v
+    assert v["gaussian_count"] == out["gaussian_count"]
+
+
+def test_a_region_diff_of_a_re_imported_asset_reports_a_warning_not_a_refusal(sdk, tmp_path):
+    """``diff_region_structure`` refused two objects outright; diffing an
+    imported copy against the session (the normal delivery check) was
+    impossible."""
+    sdk.create_region("body", indices=list(range(0, 500)), object_id="probe")
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    sdk.import_gaussian_asset(path, name="copy")
+    ann = sdk.export_region_annotations(path=str(tmp_path / "r.json"), object_id="probe")["path"]
+    sdk.import_region_annotations(ann, object_id="copy")
+    out = sdk.diff_region_structure("probe", "copy")
+    assert out["after"] == "copy" and "warning" in out
+    # the annotations carry the regions over, so the sets agree
+    assert out["added"] == [] and out["removed"] == [] and out["changed"] == []
+
+
+def test_a_reference_render_of_the_object_itself_is_not_partly_unseen(sdk):
+    """RF-01 defaulted to whatever camera the session held (the one
+    ``frame_bounds`` made), which framed the object offset: the solve left
+    a third of its pixels as "unseen".  With no ``camera`` the reference's
+    own view frames the object."""
+    shot = sdk.render_rgb()["files"]["rgb"]
+    out = sdk.match_reference_appearance(object_id="probe", reference=shot)
+    scored = max(s["silhouette_iou"] for s in out["camera_iou"])
+    assert scored > 0.5, out["camera_iou"]
+    # a sphere shows the rows whose normals face the camera; the far side is
+    # unseen (6079 of 7500 seen once the object is framed, against 42 % of the
+    # pixels seen before)
+    assert out["unseen_rows"] <= 6100, out["unseen_rows"]
+
+
+def test_an_asset_file_is_refused_as_a_reference_image(sdk, tmp_path):
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.match_reference_appearance(object_id="probe", reference=path)
+    assert "not a reference image" in str(excinfo.value)
+
+
+def test_a_bare_ply_validates_without_inventing_a_format_mismatch(sdk, tmp_path):
+    """IO-06 read a bare ``.ply`` as a spec dict whose format is ``'ply'`` and
+    reported a problem against itself; the representation a PLY stores comes
+    from its side spec / its disk-normal columns."""
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    out = sdk.validate_asset_compatibility(path)
+    assert out["compatible"] and out["problems"] == []
+    assert out["representation"] in ("2DGS", "3DGS") and out["gaussian_count"] == sdk.session.get("probe").count
+    other = "3DGS" if out["representation"] == "2DGS" else "2DGS"
+    mismatch = sdk.validate_asset_compatibility(path, required={"representation": other})
+    assert mismatch["compatible"] and mismatch["warnings"], mismatch
