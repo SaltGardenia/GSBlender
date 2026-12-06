@@ -23,17 +23,12 @@ import numpy as np
 
 from gsblender.core.results import GSBlenderError, to_jsonable
 
-<<<<<<< HEAD
 SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc", "sh_rest")
 #: not a gaussian attribute: the soft-delete mask.  Recorded only by edits that
 #: change it (``delete_gaussians``, ``filter_gaussians``), so an undo brings the
 #: rows back instead of leaving them deleted, without doubling every other
 #: record's memory.
 SNAPSHOT_DELETED = "_deleted"
-=======
-SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc",
-                   "sh_rest", "deleted")
->>>>>>> origin/fix/e2e-region-counts
 
 
 def IS_SESSION_KEY(key: str) -> bool:
