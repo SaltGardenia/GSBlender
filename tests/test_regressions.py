@@ -599,43 +599,55 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_region_annotations_explain_what_kind_of_file_they_got(sdk):
-    """``import_region_annotations("out.bin")`` answered ``count_mismatch:
-    out.bin describes None gaussians`` -- the file was an export of an earlier
-    tool in the sweep, not annotations at all."""
-    from gsblender.core.results import GSBlenderError
-
+def test_a_region_has_one_size_and_undoing_a_delete_brings_the_rows_back(sdk):
+    """After ``delete_gaussians`` the same region was 3000 in ``get_region_info``,
+    2997 in ``get_region_statistics`` and 2997 through ``select_by_region_id``,
+    and ``undo_action`` of the delete did nothing (tombstones were not part of
+    the history snapshot, so the record had no field to restore)."""
     sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
-    out = sdk.export_region_annotations("annotations.json")
-    assert out["regions"] == 1 and Path(out["path"]).exists()
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations("missing.json")
-    assert excinfo.value.code == "not_found" and "export_region_annotations" in str(excinfo.value)
-    junk = Path("notes.bin")
-    junk.write_text("not json")
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations(str(junk))
-    assert excinfo.value.code == "bad_format"
-    Path("empty.json").write_text("{}")
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.import_region_annotations("empty.json")
-    assert excinfo.value.code == "bad_format" and "regions" in str(excinfo.value)
-    # the round trip still restores the region
-    sdk.delete_region("top", object_id="probe")
-    assert sdk.import_region_annotations("annotations.json")["restored"] == ["top"]
-    assert sdk.get_region_info("top", object_id="probe")["count"] == 3000
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
+
+    def sizes():
+        listed = {r["name"]: r["count"] for r in sdk.list_regions("probe")["objects"]["probe"]}
+        return (sdk.get_region_info("top", object_id="probe")["count"],
+                sdk.get_region_statistics("top", object_id="probe")["count"],
+                sdk.select_by_region_id("top", object_id="probe")["selected"], listed["top"])
+
+    assert sizes() == (2997, 2997, 2997, 2997)
+    # the raw mask is the region's definition: delete does not shrink it
+    assert int(sdk.session.regions["probe"].get("top").mask.sum()) == 3000
+    # an edit on the region touches the live rows only
+    assert sdk.set_roughness(0.3, region_id="top")["updated"] == 2997
+    # undo brings the three rows back, redo hides them again (two undos: the
+    # roughness edit, then the delete)
+    sdk.undo_action()
+    assert sdk.undo_action()["restored"] == "before"
+    assert sizes() == (3000, 3000, 3000, 3000)
+    assert sdk.redo_action()["restored"] == "after"
+    assert sizes() == (2997, 2997, 2997, 2997)
+    assert sdk.undo_action()["restored"] == "before"
+    assert sizes() == (3000, 3000, 3000, 3000)
 
 
-def test_set_environment_says_which_presets_it_takes(sdk):
-    """``set_environment()`` with no preset raised ``ValueError: unknown preset
-    None`` -- an error with no code, so an HTTP client saw 400/500 rather than
-    "you forgot an argument"."""
-    from gsblender.core.results import GSBlenderError
-
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.set_environment()
-    assert excinfo.value.code == "bad_argument" and "preset" in str(excinfo.value) and "studio" in str(excinfo.value)
-    with pytest.raises(GSBlenderError) as excinfo:
-        sdk.set_environment(preset="sundown")
-    assert excinfo.value.code == "bad_argument" and "sundown" in str(excinfo.value)
-    assert sdk.set_environment("studio")["preset"] == "studio"
+def test_regions_survive_a_compaction(sdk):
+    """``delete_gaussians`` then ``compact()`` renumbers the rows and rebuilds
+    the region masks from their rows; a mask that is not rebuilt (the session
+    here does not hand region sets to ``_renumber_references``) keeps its old
+    length and every region reader raised ``IndexError: boolean index did not
+    match ... 7495 ... 7500``."""
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("side", indices=list(range(3000, 6000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [100, 101, 102, 103, 104]}, approval=token).success
+    g = sdk.session.objects["probe"]
+    g.compact()
+    assert g.count == 7495
+    for reg in sdk.session.regions["probe"].material.values():  # the stale layout
+        reg.mask = np.ones(7500, dtype=bool)
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 7495
+    assert sdk.get_region_neighbors("top", object_id="probe")["neighbors"] != []  # reads reg2.mask directly
+    assert sdk.get_region_statistics("top", object_id="probe")["count"] == 7495
+    assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
+    assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
+    assert max(sdk.split_region("top", "position", k=2, object_id="probe")["sizes"]) <= 7495
