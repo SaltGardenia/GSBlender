@@ -928,9 +928,10 @@ class GSBlender:
 
     # ------------------------------------------------ grounding (#6)
     def ground_text_to_region(self, query, object_id=None, create_region=True, embedder=None,
-                              camera_id=None, threshold=0.5):
+                              camera_id=None, threshold=0.5, name=None):
+        """MG-01: text -> region.  A query naming several properties resolves on their intersection."""
         return self.session.grounding.ground_text_to_region(query, object_id, create_region, embedder,
-                                                            camera_id, threshold)
+                                                            camera_id, threshold, name)
 
     def ground_image_to_region(self, reference=None, object_id=None, camera_id=None, embedder=None,
                                region_id=None, name=None, threshold=0.5):
@@ -948,10 +949,10 @@ class GSBlender:
 
     def ground_multimodal_query(self, text=None, point=None, pixel=None, bbox=None, bbox_space="world",
                                 region_id=None, strip_plane=None, object_id=None, camera_id=None,
-                                name=None, combine="intersect"):
+                                name=None, combine="intersect", pixel_radius=1):
         return self.session.grounding.ground_multimodal_query(text, point, pixel, bbox, bbox_space,
                                                               region_id, strip_plane, object_id, camera_id,
-                                                              name, combine)
+                                                              name, combine, pixel_radius)
 
     def resolve_ambiguous_region(self, query, object_id=None, max_candidates=5):
         return self.session.grounding.resolve_ambiguous_region(query, object_id, max_candidates)

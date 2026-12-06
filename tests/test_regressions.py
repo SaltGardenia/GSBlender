@@ -1587,3 +1587,60 @@ def test_a_region_edit_over_protected_rows_does_not_raise_a_false_postcondition(
     out = sdk.verify_postconditions("transform_region")
     assert out["ok"], out["checks"]
     assert "violation" not in out["checks"]["protected:A"]
+
+def test_a_multi_property_grounding_query_intersects_its_words(sdk):
+    """"metallic gold" used to short-circuit on "metal" and return every
+    metallic row (120883/120883 on a real asset); the colour word is only a
+    filter on the metallic set."""
+    g = sdk.session.get("probe")
+    g.metallic[3000:] = 0.95                   # the handle is metal ...
+    g.albedo[3000:] = [0.05, 0.05, 0.05]       # ... but black, not gold
+    g.albedo[3000:4500] = [0.85, 0.68, 0.25]
+    out = sdk.ground_text_to_region("metallic gold", create_region=False)
+    assert out["matched"]["metallic"]["property"] == "metallic"
+    assert out["matched"]["gold"]["property"] == "colour"
+    assert out["gaussians"] < out["matched"]["metallic"]["gaussians"]
+    assert out["gaussians"] >= 1000
+    named = sdk.ground_text_to_region("metallic gold", name="gilt")
+    assert named["region"] == "gilt"
+
+def test_a_grounding_that_selects_nothing_says_so(sdk):
+    """An empty grounding came back successful, with no flag, so an agent
+    propagated an empty region to the next step."""
+    far = 1e3
+    empty = sdk.ground_multimodal_query(text="matte", bbox=[far, far, far, far + 1e-2, far + 1e-2, far + 1e-2],
+                                        bbox_space="world")
+    assert empty["gaussians"] == 0
+    assert empty.get("empty") is True and "warning" in empty
+
+def test_region_tools_take_axis_letters_where_every_other_tool_does(sdk):
+    """"w" / "y" crashed with a raw ``ValueError: substring not found`` /
+    ``IndexError`` instead of naming the axis."""
+    out = sdk.select_gaussians_by_position(axis="z", low=0.0)
+    assert out["selected"] > 0
+    out = sdk.select_gaussians_by_scale(axis="y", max_scale=1.0)
+    assert out["selected"] == int(sdk.session.get("probe").count)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.select_gaussians_by_position(axis="w", low=0.0)
+    assert excinfo.value.code == "bad_argument"
+
+def test_region_names_do_not_silently_resolve_across_objects(sdk):
+    """A bare region name was looked up in the *active* object's set: renaming
+    "rim" while another asset was active edited that other asset's "rim" and
+    then reported the intended name as not found.  With one holder the name
+    resolves there; with two it is an error naming both."""
+    from tests.conftest import make_scene
+
+    other = make_scene()
+    other.name = "kettle"
+    sdk.session.objects["kettle"] = other
+    sdk.create_region("rim", indices=list(range(0, 500)), object_id="probe")
+    sdk.create_region("rim", indices=list(range(0, 400)), object_id="kettle")
+    sdk.session.active_object = "probe"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.rename_region("rim", "edge")
+    assert excinfo.value.code == "bad_argument" and "kettle" in str(excinfo.value)
+    sdk.delete_region("rim", object_id="kettle")
+    out = sdk.rename_region("rim", "edge")
+    assert out["regions"] == ["edge"] and out["renamed"] == {"from": "rim", "to": "edge"}
+    assert [r["name"] for r in sdk.list_regions(object_id="probe")["regions"]] == ["edge"]

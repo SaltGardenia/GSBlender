@@ -92,6 +92,11 @@ class GroundingEngine:
                        g.position[rows].max(0).round(5).tolist()] if len(rows) else None,
             "sample": rows[:16].tolist(),
         }
+        if len(rows) == 0:
+            # an empty grounding is a finding, not a region to build on
+            out["empty"] = True
+            out["warning"] = (f"{method} grounding selected no gaussians; "
+                              "no region contents were written")
         if extra:
             out.update(extra)
         return out
@@ -99,19 +104,26 @@ class GroundingEngine:
     # ------------------------------------------------------------ MG-01
     def ground_text_to_region(self, query: str, object_id: Optional[str] = None,
                               create_region: bool = True, embedder: Optional[Any] = None,
-                              camera_id: Optional[str] = None, threshold: float = 0.5) -> Dict[str, Any]:
+                              camera_id: Optional[str] = None, threshold: float = 0.5,
+                              name: Optional[str] = None) -> Dict[str, Any]:
         """Text -> region.  Named parts resolve to their region; properties are
         matched against region tags and material statistics; a model embedder
-        can segment what the text names."""
+        can segment what the text names.
+
+        A query that names several properties resolves on all of them: "metallic
+        gold" is the rows that are both metallic and gold, not every metallic
+        row.  ``name`` overrides the region name (default: the query).
+        """
         g = self.session.get(object_id)
         q = str(query).strip()
+        region_name = name if name is not None else q
         known = self._find_alias(g.name, q)
         rs = self.session.region_manager.set_for(g.name)
         if known is None and rs.exists(q):
             known = q
         if known is not None:
             rows = self._region_rows(g, known)
-            return self._finish(g, rows, "alias", region_name=None if create_region else None,
+            return self._finish(g, rows, "alias", region_name=region_name if create_region else None,
                                 extra={"resolved_region": known, "query": q})
 
         # property descriptions: metallic / matte / bright / dark / red / ...
@@ -119,16 +131,25 @@ class GroundingEngine:
         # surface" grounds on "red" and "a round body" (no property word)
         # stays unresolvable
         words = set(re.findall(r"[a-z]+", q.lower()))
-        rows = self._property_rows(g, " ".join(sorted(words))) if words else None
-        if rows is not None:
-            return self._finish(g, rows, "property", region_name=q if create_region else None,
-                                description=q, extra={"query": q})
+        matched = self._property_parts(g, words) if words else {}
+        if matched:
+            rows = None
+            for part in matched.values():
+                hit = part["rows"]
+                rows = hit if rows is None else np.intersect1d(rows, hit, assume_unique=True)
+            out = self._finish(g, rows, "property", region_name=region_name if create_region else None,
+                               description=q, extra={"query": q, "matched": {
+                                   w: {"property": p["property"], "gaussians": int(len(p["rows"]))}
+                                   for w, p in matched.items()}})
+            if len(matched) > 1:
+                out["intersection"] = True
+            return out
 
         if embedder is not None and hasattr(embedder, "segment"):
             out = self.session.selection.select_by_text_prompt(q, g.name, camera_id, embedder,
                                                               threshold=threshold)
             rows = np.nonzero(self.session.selection.get_selection(g.name))[0]
-            return self._finish(g, rows, "embedder", region_name=q if create_region else None,
+            return self._finish(g, rows, "embedder", region_name=region_name if create_region else None,
                                 description=q, extra={"query": q, "embedder": out.get("selected")})
         raise GSBlenderError(
             f"cannot ground {q!r}: not a known region/alias and not a property the toolkit "
@@ -137,8 +158,17 @@ class GroundingEngine:
             code="unresolvable",
         )
 
-    def _property_rows(self, g, text: str) -> Optional[np.ndarray]:
-        words = text.lower()
+    def _property_parts(self, g, words: set) -> Dict[str, Dict[str, Any]]:
+        """The per-word property matches of a query (empty when no word matches)."""
+        parts: Dict[str, Dict[str, Any]] = {}
+        for word in sorted(words):
+            rows, prop = self._word_rows(g, word)
+            if rows is not None:
+                parts[word] = {"property": prop, "rows": np.asarray(rows, dtype=np.int64)}
+        return parts
+
+    def _word_rows(self, g, word: str):
+        """Rows matching one property word, and which property it named."""
         metallic = g.metallic
         rough = g.roughness
         lum = g.albedo @ np.array([0.2126, 0.7152, 0.0722])
@@ -146,27 +176,26 @@ class GroundingEngine:
         lo, hi = np.percentile(metallic[active], [15, 85])
         rlo, rhi = np.percentile(rough[active], [15, 85])
         llo, lhi = np.percentile(lum[active], [15, 85])
-        if "metal" in words or "shiny" in words or "reflective" in words:
-            return np.nonzero(active & (metallic >= hi))[0]
-        if "matte" in words or "innocuous" in words or "dull" in words:
-            return np.nonzero(active & (metallic <= lo))[0]
-        if "rough" in words:
-            return np.nonzero(active & (rough >= rhi))[0]
-        if "smooth" in words or "gloss" in words:
-            return np.nonzero(active & (rough <= rlo))[0]
-        if "dark" in words or "shadow" in words:
-            return np.nonzero(active & (lum <= llo))[0]
-        if "bright" in words or "light" in words or "white" in words:
-            return np.nonzero(active & (lum >= lhi))[0]
-        colour = self._colour_word(words, g.albedo)
+        if word in ("metal", "metallic", "shiny", "reflective"):
+            return np.nonzero(active & (metallic >= hi))[0], "metallic"
+        if word in ("matte", "innocuous", "dull"):
+            return np.nonzero(active & (metallic <= lo))[0], "matte"
+        if word == "rough":
+            return np.nonzero(active & (rough >= rhi))[0], "rough"
+        if word in ("smooth", "gloss", "glossy"):
+            return np.nonzero(active & (rough <= rlo))[0], "smooth"
+        if word in ("dark", "shadow"):
+            return np.nonzero(active & (lum <= llo))[0], "dark"
+        if word in ("bright", "light", "white"):
+            return np.nonzero(active & (lum >= lhi))[0], "bright"
+        colour = self._colour_word(word, g.albedo)
         if colour is not None:
-            alb = g.albedo
-            dist = np.linalg.norm(alb - colour, axis=1)
+            dist = np.linalg.norm(g.albedo - colour, axis=1)
             thr = np.percentile(dist[active], 20)
-            return np.nonzero(active & (dist <= thr))[0]
-        return None
+            return np.nonzero(active & (dist <= thr))[0], "colour"
+        return None, None
 
-    def _colour_word(self, words: str, albedo: np.ndarray) -> Optional[np.ndarray]:
+    def _colour_word(self, word: str, albedo: np.ndarray) -> Optional[np.ndarray]:
         palette = {
             "red": (0.8, 0.15, 0.15),
             "green": (0.2, 0.6, 0.25),
@@ -175,12 +204,8 @@ class GroundingEngine:
             "gold": (0.85, 0.68, 0.25),
             "purple": (0.55, 0.3, 0.7),
         }
-        for name, rgb in palette.items():
-            if name in words:
-                return np.asarray(rgb)
-        return None
+        return np.asarray(palette[word]) if word in palette else None
 
-    # ------------------------------------------------------------ MG-02
     def ground_image_to_region(self, reference: Optional[np.ndarray] = None, object_id: Optional[str] = None,
                                camera_id: Optional[str] = None, embedder: Optional[Any] = None,
                                region_id: Optional[str] = None, name: Optional[str] = None,
@@ -332,7 +357,8 @@ class GroundingEngine:
                                 bbox_space: str = "world", region_id: Optional[str] = None,
                                 strip_plane: Optional[Sequence[float]] = None,
                                 object_id: Optional[str] = None, camera_id: Optional[str] = None,
-                                name: Optional[str] = None, combine: str = "intersect") -> Dict[str, Any]:
+                                name: Optional[str] = None, combine: str = "intersect",
+                                pixel_radius: int = 1) -> Dict[str, Any]:
         """Combine several descriptions into one region.
 
         ``combine="intersect"`` keeps gaussians every description agrees on,
@@ -349,7 +375,7 @@ class GroundingEngine:
         for kind, value, kwargs in (
             ("text", text, {"embedder": None}),
             ("point", point, {"grow": True}),
-            ("pixel", pixel, {}),
+            ("pixel", pixel, {}),   # same radius semantics as MG-04 (pixel_radius)
             ("bbox", bbox, {"space": space}),
             ("region", region_id, {}),
         ):
@@ -360,7 +386,8 @@ class GroundingEngine:
             elif kind == "point":
                 out = self.ground_point_to_gaussian(value, g.name, grow=True)
             elif kind == "pixel":
-                out = self.ground_pixel_to_gaussian(int(value[0]), int(value[1]), g.name, camera_id)
+                out = self.ground_pixel_to_gaussian(int(value[0]), int(value[1]), g.name, camera_id,
+                                                    radius=int(pixel_radius))
             elif kind == "bbox":
                 out = self.ground_bbox_to_region(value, space, g.name, camera_id)
             else:
@@ -384,8 +411,15 @@ class GroundingEngine:
                 raise GSBlenderError("strip_plane must be [nx, ny, nz, d]", code="bad_argument")
             keep = g.position[base].astype(np.float64) @ n[:3] < n[3]
             base = base[keep]
-        return self._finish(g, base, f"multimodal:{combine}", region_name=name,
-                            extra={"parts": parts, "combine": combine})
+        out = self._finish(g, base, f"multimodal:{combine}", region_name=name,
+                           extra={"parts": parts, "combine": combine})
+        if combine == "intersect" and len(parts) > 1 and len(base) == 0:
+            # an empty intersection usually means one description matched
+            # nothing or two matched disjoint sets: name the part counts so
+            # the caller can see which (an empty region is never what was meant)
+            out["warning"] = ("the descriptions do not intersect; part counts: "
+                              + ", ".join(f"{p['method']}={p['gaussians']}" for p in parts))
+        return out
 
     # ------------------------------------------------------------ MG-07
     def resolve_ambiguous_region(self, query: str, object_id: Optional[str] = None,
