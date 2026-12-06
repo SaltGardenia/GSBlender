@@ -509,11 +509,21 @@ class SafetyEngine:
         # the action log stores, per field, only the rows it changed: those row
         # positions are exactly what the action wrote
         written: set = set()
-        idx = rec.details.get("indices")
-        if isinstance(idx, np.ndarray):
-            written.update(int(r) for r in idx.tolist())
-        elif idx is not None:
-            written.update(int(r) for r in np.asarray(idx).reshape(-1).tolist())
+        for key in ("indices", "_indices_by_object"):
+            idx = rec.details.get(key)
+            if isinstance(idx, dict):
+                for part in idx.values():
+                    written.update(int(r) for r in np.asarray(part).reshape(-1).tolist())
+            elif idx is not None:
+                written.update(int(r) for r in np.asarray(idx).reshape(-1).tolist())
+        if not written:
+            # a tool that names its rows by region or selection leaves no
+            # ``indices``: the rows it wrote are the ones whose columns moved,
+            # read back from the after-snapshot of the target object
+            for v in (after_snap or {}).values():
+                if isinstance(v, np.ndarray) and v.ndim >= 1:
+                    written.update(int(r) for r in np.nonzero(np.asarray(v).reshape(len(v), -1)
+                                                             .any(axis=1))[0].tolist())
         for name, spec in self.protected.items():
             rows = set(int(r) for r in spec.get("indices", []))
             if not rows:

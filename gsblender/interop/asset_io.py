@@ -83,8 +83,11 @@ class InteropEngine:
                     if mask is not None:
                         m = mask[rows]
                         ids = [int(v) for v in g.stable_id[rows][m].tolist()]
+                    # the membership goes with the spec, so an import of the
+                    # file can rebuild the regions instead of losing them
                     regions[name] = {"kind": space, "description": reg.description,
-                                     "tags": reg.tags, "gaussian_count": len(ids)}
+                                     "tags": dict(reg.tags), "gaussian_count": len(ids),
+                                     "parent": reg.parent, "stable_ids": ids}
         return {
             "format": SPEC_FORMAT,
             "object": g.name,
@@ -129,7 +132,10 @@ class InteropEngine:
         if suffix in (".ply",):
             g = GaussianObject.load(p, name or p.stem)
         elif suffix in (".npz",):
-            g = GaussianObject.from_table(np.load(p), name or p.stem)
+            # ``GaussianObject.load`` reads back the full table ``save`` writes
+            # (scales, rotations, SH rest, material); a bare derived table has
+            # no ``name`` key and falls back to ``from_table`` there
+            g = GaussianObject.load(p, name or p.stem)
         elif suffix in (".splat",):
             g = self._read_splat(p, name or p.stem)
         else:
@@ -142,6 +148,12 @@ class InteropEngine:
                 g.representation = spec["representation"]
             if spec.get("ids", {}).get("stable"):
                 g.metadata["id_persistent"] = True
+            # regions come with the asset: a re-import of the exported file
+            # carries the material / component structure the export captured,
+            # so a delivered file can be resumed instead of re-segmented
+            saved_regions = spec.get("regions")
+            if isinstance(saved_regions, dict) and saved_regions:
+                g.metadata["_asset_regions"] = saved_regions
         if name:
             g.name = name                    # readers may pick their own default name
         if representation:
@@ -157,13 +169,48 @@ class InteropEngine:
         self.session.objects[g.name] = g
         self.session.active_object = g.name
         self.session.selection.masks[g.name] = np.ones(g.count, dtype=bool)
+        restored = self._restore_asset_regions(g)
         out = {"object": g.name, "path": str(p), "format": suffix.lstrip("."),
                "representation": g.representation, "gaussian_count": int(g.count),
-               "spec": spec_path.name if spec else None}
+               "spec": spec_path.name if spec else None, "regions_restored": restored}
         if spec:
             problems = self.validate_asset_compatibility(spec, spec)
             out["spec_problems"] = problems["problems"]
         return out
+
+    def _restore_asset_regions(self, g: GaussianObject) -> List[str]:
+        """Re-create the regions an exported asset's spec recorded."""
+        saved = g.metadata.pop("_asset_regions", None)
+        if not saved:
+            return []
+        from gsblender.selection.regions import RegionSet
+
+        # spec entries name regions by stable id: rows survive the export's
+        # soft-deleted rows, ids survive a re-import under another name
+        pos = {int(v): i for i, v in enumerate(np.asarray(g.stable_id).tolist())}
+        # build the serialised form ``RegionSet.from_dict`` reads (it is also
+        # what a checkpoint stores), then hand the live masks to it
+        material, component = {}, {}
+        for name, entry in saved.items():
+            if not isinstance(entry, dict):
+                continue
+            ids = [int(v) for v in entry.get("stable_ids") or [] if int(v) in pos]
+            kind = str(entry.get("kind") or "material")
+            member = [pos[i] for i in ids]
+            (component if kind == "component" else material)[str(name)] = {
+                "name": str(name), "parent": entry.get("parent"), "mask": member,
+                "description": str(entry.get("description") or ""),
+                "tags": dict(entry.get("tags") or {}),
+            }
+        try:
+            rs = RegionSet.from_dict(self.session, g.name, {"material": material, "component": component})
+        except Exception:   # a spec written by another version: keep loading the asset
+            import logging
+
+            logging.getLogger(__name__).debug("could not restore asset regions", exc_info=True)
+            return []
+        self.session.regions[g.name] = rs
+        return sorted(material) + sorted(component)
 
     # ------------------------------------------------------------ IO-02
     def export_gaussian_asset(self, path=None, object_id: Optional[str] = None, format: Optional[str] = None,
@@ -208,10 +255,10 @@ class InteropEngine:
             raise GSBlenderError("splat file is not a multiple of 56 bytes", code="bad_format")
         pos, scale = raw[:, :3], raw[:, 3:6]
         rgb, alpha, quat = raw[:, 6:9], raw[:, 9], raw[:, 10:14]
-        from gsblender.core.gaussian import rgb_to_sh_dc
-
+        # the record stores SH DC (what ``_write_splat`` writes), so it is not
+        # converted to RGB and back; the RGB is the albedo either way
         return GaussianObject(name, position=pos, rotation=quat, scale=scale, opacity=alpha,
-                              sh_dc=rgb_to_sh_dc(rgb), albedo=rgb)
+                              sh_dc=rgb, albedo=rgb)
 
     # ------------------------------------------------------------ IO-03
     def convert_gaussian_representation(self, target: str = "2DGS", object_id: Optional[str] = None) -> Dict[str, Any]:
@@ -430,7 +477,9 @@ class InteropEngine:
         if p.suffix.lower() == ".json":
             # a spec / annotation file describes itself
             return json.loads(p.read_text(encoding="utf-8"))
-        if spec_path.exists():
+        if spec_path.exists() and p.suffix.lower() != ".splat":
+            # a splat carries no SH rest and fixed-size records; its own size
+            # is the authority on how many gaussians it holds
             return json.loads(spec_path.read_text(encoding="utf-8"))
         if p.suffix.lower() == ".ply":
             return _describe_ply(p)
