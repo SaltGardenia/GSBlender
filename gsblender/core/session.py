@@ -127,6 +127,9 @@ class Session:
         from gsblender.delivery.engine import DeliveryEngine
 
         self.delivery = DeliveryEngine(self)
+        from gsblender.audit.engine import QualityAuditEngine
+
+        self.audit = QualityAuditEngine(self)
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):
