@@ -30,8 +30,28 @@ from gsblender.perception.render_aov import PerceptionRenderer
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 
-def _rgb(img: np.ndarray) -> np.ndarray:
-    a = np.asarray(img, dtype=np.float64)
+_IMAGE_SUFFIXES = (".npy", ".exr", ".png", ".jpg", ".jpeg")
+
+
+def _load_image(img):
+    """Accept an array or the path of a saved render (an EXR/PNG/NPY file).
+
+    The render tools return the path of what they saved; a metric that only
+    took arrays rejected its own output with a float-conversion error.
+    """
+    if isinstance(img, (str, Path)):
+        p = Path(img)
+        if not p.exists():
+            raise GSBlenderError(f"image file {str(p)!r} not found", code="not_found")
+        if p.suffix.lower() not in _IMAGE_SUFFIXES:
+            raise GSBlenderError(f"unsupported image format {p.suffix!r}; use .npy/.exr/.png",
+                                 code="bad_argument")
+        return ImageIO.load(p)
+    return np.asarray(img)
+
+
+def _rgb(img) -> np.ndarray:
+    a = np.asarray(_load_image(img), dtype=np.float64)
     if a.ndim == 2:
         a = np.repeat(a[..., None], 3, axis=2)
     return a[..., :3]
@@ -176,7 +196,12 @@ class Evaluator:
             obs = self.perception.render(self.session.views.get_camera(camera_id), object_id,
                                          channels=["rgb", "alpha"], save=False, collect_visibility=False)
             return detect_render_artifacts(obs.maps["rgb"], obs.maps["alpha"])
-        return detect_render_artifacts(image)
+        img = _load_image(image)
+        alpha = None
+        if isinstance(img, np.ndarray) and img.ndim == 3 and img.shape[2] == 4:
+            # a saved RGBA render carries its own silhouette
+            img, alpha = img[..., :3], img[..., 3]
+        return detect_render_artifacts(img, alpha)
 
     # ------------------------------------------------------- EV-07 .. EV-14
     def _ground_truth(self, field: str) -> Optional[np.ndarray]:
@@ -576,8 +601,17 @@ class Evaluator:
 
     # ------------------------------------------------------------- plumbing
     def _resolve(self, object_id, region_id):
+        """``(object, rows)``: the region's rows when one is named, else live
+        rows -- or, with no object either, a region's object is looked up."""
+        if object_id is None and region_id is not None:
+            for oname, rset in self.session.regions.items():
+                if rset.exists(region_id):
+                    object_id = oname
+                    break
         g = self.session.get(object_id)
         if region_id is not None and g.name in self.session.regions:
             rs = self.session.regions[g.name]
             return g, np.nonzero(rs.mask(region_id))[0]
+        if region_id is not None:
+            raise GSBlenderError(f"region {region_id!r} does not exist on object {g.name!r}", code="not_found")
         return g, np.nonzero(~g.deleted)[0]
