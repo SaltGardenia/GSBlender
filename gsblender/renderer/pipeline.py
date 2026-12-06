@@ -518,9 +518,11 @@ class RenderPipeline:
                               resolution=(1024, 1024), channels=("rgb",), save: bool = True,
                               distance_scale: float = 0.8) -> Dict[str, Any]:
         """PR-05: high resolution close-up of a region."""
+        from gsblender.perception.camera_manager import _resolution
+
         cam_info = self.session.views.cameras.focus_region(region_id, object_id)
         cam = self.session.views.get_camera(cam_info["camera_id"])
-        cam.width, cam.height = int(resolution[0]), int(resolution[1])
+        cam.width, cam.height = _resolution(resolution, (cam.width, cam.height))
         cam.zoom(distance_scale, cam.target)
         obs = self.render(cam, object_id, channels=channels, save=save, prefix=f"closeup_{region_id}")
         return obs.describe()
