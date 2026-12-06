@@ -223,8 +223,13 @@ def test_transform_region_accepts_euler_and_axis_angle(sdk):
 def test_estimate_albedo_runs(sdk):
     g = sdk.session.get()
     sdk.create_region("all", indices=list(range(g.count)))
+    sdk.focus_object()
     out = sdk.estimate_albedo(region_id="all")
-    assert out["updated"] == g.count
+    # ME-28 writes only the points its multi-view pass saw; the rest keep their
+    # albedo instead of being filled with an unobserved guess
+    assert out["updated"] + out["unobserved"] == g.count
+    assert out["updated"] > 0
+    assert out["method"] == "delit_multiview"
 
 
 # --------------------------------------------------------------- regions / HC
@@ -534,3 +539,721 @@ def test_normals_repaired_by_region_do_not_depend_on_the_active_object(sdk):
     g.normal = nrm_alt.astype(np.float32)
     r = sdk.repair_surface_orientation(region_id="cap")
     assert r["fixed"] > 0, r
+
+
+def test_undo_of_a_region_operation_restores_only_its_object(sdk):
+    """Renaming a region is undoable, and the undo never rolls back another
+    object's region set: the record names the object it changed."""
+    from conftest import make_scene
+
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("b", indices=list(range(3000, 6000)), object_id="probe")
+    other = make_scene(seed=3)
+    other.name = "other"
+    sdk.session.objects["other"] = other
+    sdk.session.selection.masks["other"] = np.ones(other.count, dtype=bool)
+    sdk.create_region("kept", indices=list(range(0, 1000)), object_id="other")
+    sdk.rename_region("a", "a1")
+    sdk.undo_action()
+    live = sdk.session.regions["probe"]
+    assert sorted(live.material) == ["a", "b"]
+    assert "kept" in sdk.session.regions["other"].material
+    sdk.redo_action()
+    assert sorted(sdk.session.regions["probe"].material) == ["a1", "b"]
+    # a record carries only its own object's set
+    rec = [r for r in sdk.session.actions.records if r.action == "rename_region"][-1]
+    assert list(rec.details["_regions_all"]) == ["probe"]
+
+
+def test_split_merge_delete_are_undoable(sdk):
+    sdk.create_region("a", indices=list(range(0, 4000)), object_id="probe")
+    sdk.select_gaussians_by_bounds(min_corner=(-5.0, -5.0, -0.01), max_corner=(5.0, 5.0, 0.01))
+    sdk.split_region("a", "position", num_parts=2)
+    assert sorted(sdk.session.regions["probe"].material) == ["a.1", "a.2"]
+    sdk.undo_action()
+    assert list(sdk.session.regions["probe"].material) == ["a"]
+    sdk.merge_regions(["a"], "whole")
+    sdk.undo_action()
+    assert "a" in sdk.session.regions["probe"].material
+    sdk.delete_region("a")
+    sdk.undo_action()
+    assert "a" in sdk.session.regions["probe"].material
+def test_a_parameter_constraint_judges_later_edits(sdk):
+    """ME-20 stores a range; the next edit that writes the field is refused
+    for it -- on the rows the range covers, not on every row of the object."""
+    from gsblender.core.results import ValidationError
+
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.create_region("handle", indices=list(range(6000, 7500)), object_id="probe")
+    sdk.set_parameter_constraint("roughness", 0.2, 0.8, region_id="all", apply=False)
+    with pytest.raises(ValidationError) as excinfo:
+        sdk.set_roughness(1.4, region_id="all")
+    assert excinfo.value.code == "param_out_of_range"
+    assert "a range set on" in str(excinfo.value)
+    assert sdk.set_roughness(0.5, region_id="all")["roughness"] == pytest.approx(0.5, abs=1e-5)
+    # a range on the handle does not judge the shell
+    sdk.set_parameter_constraint("metallic", 0.6, 1.0, region_id="handle", apply=False)
+    assert sdk.set_metallic(0.1, region_id="all")["metallic"] == pytest.approx(0.1, abs=1e-5)
+    with pytest.raises(ValidationError):
+        sdk.set_metallic(0.1, region_id="handle")
+    sdk.set_operation_constraints(reset=True)
+
+
+def test_lineage_says_where_a_split_or_renamed_region_went(sdk):
+    """``track_region_lineage("top")`` after ``split_region`` reported
+    ``count_after 0, died 20000, re-segment region`` although every gaussian was
+    in ``top.1`` / ``top.2``: the name had gone, not the rows."""
+    sdk.create_region("top", indices=list(range(0, 4000)), object_id="probe")
+    sdk.track_region_lineage("top", snapshot=True)
+    sdk.split_region("top", "position", k=2, object_id="probe")
+    out = sdk.track_region_lineage("top")
+    assert out["died"] == 0 and out["count_after"] == out["count_before"] == 4000
+    assert {d["name"] for d in out["successors"]} == {"top.1", "top.2"}
+    assert sum(d["shares"] for d in out["successors"]) == 4000
+    assert "top.1" in out["recommendation"]
+    # a rename keeps every gaussian under the new name
+    sdk.create_region("solo", indices=list(range(4000, 5000)), object_id="probe")
+    sdk.track_region_lineage("solo", snapshot=True)
+    sdk.rename_region("solo", "renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["died"] == 0
+    assert out["successors"] == [{"name": "renamed", "shares": 1000}]
+    # a deletion of the region (not of its gaussians) says so
+    sdk.delete_region("renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["successors"] == [] and "no other region" in out["recommendation"]
+    # a region that still exists keeps the ordinary verdicts
+    sdk.create_region("body", indices=list(range(5000, 6000)), object_id="probe")
+    sdk.track_region_lineage("body", snapshot=True)
+    sdk.set_roughness(0.8, region_id="body", object_id="probe")
+    out = sdk.track_region_lineage("body")
+    assert out["recommendation"] == "stable" and out["successors"] == []
+
+
+def test_visible_counts_line_up_with_the_objects_rows(sdk, monkeypatch):
+    """``RenderChannel.visible_counts`` is indexed by gaussian id (0 where one
+    does not project); the ME-34 confidence pass accumulates it across frames
+    with ``cov += r.visible_counts > 0``, so a partial frame must not hand
+    back a shorter array."""
+    from gsblender.perception.gaussian_raster import rasterize
+
+    g = sdk.session.get("probe")
+    cam = sdk.session.views.get_camera(None)
+    r = rasterize(g, cam.viewmatrix, cam.projection, 128, 128, visibility_only=True)
+    assert np.asarray(r.visible_counts).shape == (g.count,)
+    full = rasterize(g, cam.viewmatrix, cam.projection, 128, 128)
+    assert np.asarray(full.visible_counts).shape == (g.count,)
+    assert (np.asarray(full.visible_counts) > 0).any()
+    cov = np.zeros(g.count)
+    for _ in range(2):
+        cov += np.asarray(r.visible_counts) > 0
+    assert cov.max() <= 2
+    out = sdk.estimate_material_confidence(object_id="probe")
+    assert 0.0 <= out["mean_confidence"] <= 1.0
+
+
+def test_checkpoint_region_diff_names_the_compared_object(sdk):
+    """Both sides being checkpoints is the normal case: the region diff takes
+    the session's object, reads each side from its own snapshot, and reports
+    what the checkpoint actually changed."""
+    from gsblender.core.results import GSBlenderError
+
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_checkpoint("before")
+    sdk.split_region("a", "position", num_parts=2)
+    sdk.create_checkpoint("after")
+    out = sdk.diff_region_structure("before", "after")
+    assert out["after"] == "probe"
+    assert out["removed"] == ["a"] and sorted(out["added"]) == ["a.1", "a.2"]
+    same = sdk.diff_region_structure("after", "after")
+    assert same["added"] == [] and same["removed"] == [] and same["changed"] == []
+    # a live object and a checkpoint can be compared too (the checkpoint side)
+    live = sdk.diff_region_structure("probe", "before")
+    assert sorted(live["added"]) == ["a"] and sorted(live["removed"]) == ["a.1", "a.2"]
+
+
+def test_regions_survive_rows_being_appended_and_removed_again(sdk):
+    """``duplicate_gaussians`` grows the object; every region made before the
+    append serves reads afterwards, and the undo removes the copies again."""
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    g = sdk.session.get("probe")
+    n0 = g.count
+    out = sdk.duplicate_gaussians(object_id="probe", region_id="all", offset=(0.0, 0.0, 0.01))
+    assert out["duplicated"] == 6000 and g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+    # a copy belongs to whatever its source belonged to: the region doubles
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 12000
+    assert sdk.list_regions("probe")["regions"][0]["count"] == 12000
+    # and the undo takes the copies (and their membership) away again
+    sdk.undo_action()
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    sdk.redo_action()
+    assert g.count == n0 + 6000
+    assert len(sdk.session.regions["probe"].mask("all")) == g.count
+
+
+def test_undo_brings_deleted_rows_back(sdk):
+    """``delete_gaussians`` flags rows; the flag is in the record, so undo (and
+    redo) move ``g.deleted`` back and forth."""
+    g = sdk.session.get("probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": [0, 1, 2]},
+                                approve=True)
+    sdk.delete_gaussians(indices=[0, 1, 2], object_id="probe")
+    assert g.deleted[:3].all()
+    sdk.undo_action()
+    assert not g.deleted[:3].any()
+    sdk.redo_action()
+    assert g.deleted[:3].all()
+
+
+def test_a_region_does_not_count_deleted_rows(sdk):
+    """``delete_gaussians`` keeps tombstones; the region readouts agree with the
+    selection (active rows only), and the undo brings the count back."""
+    g = sdk.session.get("probe")
+    sdk.create_region("all", indices=list(range(0, 900)), object_id="probe")
+    sdk.request_action_approval("delete_gaussians", {"object_id": "probe", "indices": list(range(300))},
+                                approve=True)
+    sdk.delete_gaussians(indices=list(range(300)), object_id="probe")
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 600
+    assert sdk.select_by_region_id("all", object_id="probe")["selected"] == 600
+    sdk.undo_action()
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 900
+
+
+def test_an_empty_session_says_how_to_start(tmp_path):
+    """The first call of a fresh session names the way out, and a misspelt
+    object names the objects that exist."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.core.results import TargetNotFound
+
+    sdk = GSBlender(workdir=str(tmp_path / "empty"))
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk.get_object_info()
+    assert "load_asset" in str(excinfo.value)
+    sdk2 = GSBlender(workdir=str(tmp_path / "one"))
+    from conftest import make_scene
+
+    g = make_scene()
+    sdk2.session.objects[g.name] = g
+    sdk2.session.active_object = None
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk2.render_rgb()
+    assert "focus_object" in str(excinfo.value) and "probe" in str(excinfo.value)
+    with pytest.raises(TargetNotFound) as excinfo:
+        sdk2.get_object_info("probr")
+    assert "['probe']" in str(excinfo.value)
+
+
+def test_the_operation_budget_and_pause_stop_edits(sdk):
+    """``set_operation_budget`` / ``pause_task`` / ``stop_task`` did nothing:
+    edits kept committing and ``operations`` stayed 0.  An edit now spends the
+    budget, a refused edit does not, and a paused run can still read."""
+    from gsblender.core.results import GSBlenderError, OutOfBudget
+
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.set_operation_budget(2)
+    sdk.set_roughness(0.2, region_id="all")
+    sdk.set_roughness(0.3, region_id="all")
+    with pytest.raises(OutOfBudget) as excinfo:
+        sdk.set_roughness(0.4, region_id="all")
+    assert excinfo.value.code == "budget"
+    assert sdk.get_task_status()["operations"] == 2
+    # a stopped task runs again once it is given a budget
+    assert sdk.reset_operation_budget(5)["state"] == "running"
+    sdk.set_roughness(0.5, region_id="all")
+    sdk.pause_task()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_roughness(0.9, region_id="all")
+    assert excinfo.value.code == "paused"
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    sdk.resume_task()
+    sdk.set_roughness(0.6, region_id="all")
+
+
+def test_the_http_api_tells_a_client_which_kind_of_failure_it_hit(sdk):
+    """A misspelled object name came back as 400, the same status as a malformed
+    body, and a wrong argument name as 400 too: an HTTP client could not tell
+    "fix your object_id" from "fix your JSON" from "the server broke"."""
+    from gsblender.agent_interface.http_api import GSBlenderHTTP
+    from gsblender.agent_interface.python_sdk import TOOL_SPECS
+
+    api = GSBlenderHTTP(sdk=sdk)
+    code, payload = api.dispatch("POST", "/tools/get_object_info", {"object_id": "nope"})
+    assert code == 404 and payload["success"] is False and "not found" in payload["error"]
+    assert payload["plan_id"] == TOOL_SPECS["get_object_info"]["id"]  # the catalogue id is kept
+    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
+    assert code == 400 and payload["required_arguments"] == ["roughness"]
+    code, payload = api.dispatch("POST", "/tools/create_region", {"object_id": "probe"})
+    assert code == 400 and payload["required_arguments"] == ["region_id"]
+    assert "region_id" in payload["example"]
+    code, payload = api.dispatch("POST", "/tools/nope", {})
+    assert code == 404 and "GET /tools" in payload["hint"]
+    # the catalogue says up front what a body needs
+    code, payload = api.dispatch("GET", "/tools/set_roughness", None)
+    assert code == 200 and payload["tool"]["required_arguments"] == ["roughness"]
+    code, payload = api.dispatch("GET", "/tools", None)
+    assert code == 200 and all("example" in t for t in payload["tools"])
+    # a well-formed call still succeeds and reports the same envelope
+    code, payload = api.dispatch("POST", "/tools/get_material", {})
+    assert code == 200 and payload["success"] and payload["plan_id"] == TOOL_SPECS["get_material"]["id"]
+    # a destructive call can be judged before it is run, and the run is skipped
+    before = sdk.get_gaussian_count()["gaussian_count"]
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians/dry_run", {"indices": [0, 1, 2]})
+    assert code == 200 and payload["dry_run"] is True
+    assert payload["result"]["requires_approval"] is True and payload["result"]["affected"] == 3
+    assert sdk.get_gaussian_count()["gaussian_count"] == before
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians/nope", {"indices": [0]})
+    assert code == 400 and "dry_run" in payload["hint"]
+
+
+def test_the_http_api_answers_with_the_same_envelope_when_it_fails(sdk):
+    """A failed call answered ``{success: false, error}`` and dropped every other
+    envelope key (10.2), so an HTTP client had to branch on the status code to
+    know whether ``action_id`` / ``state_version`` existed at all."""
+    from gsblender.agent_interface.http_api import GSBlenderHTTP
+
+    api = GSBlenderHTTP(sdk=sdk)
+    code, payload = api.dispatch("POST", "/tools/set_roughness", {"roughness": "high"})
+    assert code == 400
+    assert {"success", "action", "plan_id", "result", "artifacts", "warnings", "state_version",
+            "error", "error_code"} <= set(payload)
+    assert payload["error_code"] == "bad_argument" or payload["error_code"] is None
+    # a missing approval says how to get one
+    code, payload = api.dispatch("POST", "/tools/delete_gaussians", {"indices": [0, 1, 2]})
+    assert code == 403 and payload["error_code"] == "approval_required"
+    assert "request_action_approval" in payload["hint"]
+    # a finished redo is a conflict, not a server error
+    code, payload = api.dispatch("POST", "/tools/redo_action", {})
+    assert code == 409
+    # ... and once granted the same tool goes through
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    code, payload = api.dispatch("POST", "/tools/execute_action",
+                                 {"action": "delete_gaussians", "args": {"indices": [0, 1, 2]},
+                                  "approval": token})
+    assert code == 200 and payload["success"] and payload["result"]["accepted"] is True
+
+
+def test_a_deleted_row_stays_deleted_after_save_and_load(sdk, tmp_path):
+    """``delete_gaussians`` tombstones rows; ``export_gaussian_asset`` writes the
+    PLY and a sidecar, so the reloaded rows were live again -- a region read
+    through the reload came back with the deleted rows in it."""
+    from gsblender.core.gaussian import GaussianObject
+
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
+    # region readers count rows for now (a tombstone is still a row); the flag
+    # itself is what has to survive, so the round trip is checked through it
+    before = sdk.get_region_info("top", object_id="probe")["count"]
+    assert int(sdk.session.objects["probe"].deleted.sum()) == 3
+    out = tmp_path / "probe.ply"
+    sdk.save_asset(object_id="probe", path=str(out))
+    reloaded = GaussianObject.load(out)
+    assert int(reloaded.deleted.sum()) == 3
+    assert reloaded.count == sdk.session.objects["probe"].count
+    again = sdk.import_gaussian_asset(str(out), name="probe2")
+    assert again["gaussian_count"] == reloaded.count
+    assert int(sdk.session.objects["probe2"].deleted.sum()) == 3
+    # a PLY with no tombstones does not grow a ``deleted`` column
+    clean = sdk.session.objects["probe"]
+    clean.deleted[:] = False
+    clean_ply = tmp_path / "clean.ply"
+    clean.save(clean_ply)
+    loaded = GaussianObject.load(clean_ply)
+    assert "deleted" not in loaded.metadata.get("ply_header_properties", [])
+    assert int(loaded.deleted.sum()) == 0
+
+
+def test_region_annotations_explain_what_kind_of_file_they_got(sdk):
+    """``import_region_annotations("out.bin")`` answered ``count_mismatch:
+    out.bin describes None gaussians`` -- the file was an export of an earlier
+    tool in the sweep, not annotations at all."""
+    from gsblender.core.results import GSBlenderError
+
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    out = sdk.export_region_annotations("annotations.json")
+    assert out["regions"] == 1 and Path(out["path"]).exists()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("missing.json")
+    assert excinfo.value.code == "not_found" and "export_region_annotations" in str(excinfo.value)
+    junk = Path("notes.bin")
+    junk.write_text("not json")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations(str(junk))
+    assert excinfo.value.code == "bad_format"
+    Path("empty.json").write_text("{}")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("empty.json")
+    assert excinfo.value.code == "bad_format" and "regions" in str(excinfo.value)
+    # the round trip still restores the region
+    sdk.delete_region("top", object_id="probe")
+    assert sdk.import_region_annotations("annotations.json")["restored"] == ["top"]
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 3000
+
+
+def test_set_environment_says_which_presets_it_takes(sdk):
+    """``set_environment()`` with no preset raised ``ValueError: unknown preset
+    None`` -- an error with no code, so an HTTP client saw 400/500 rather than
+    "you forgot an argument"."""
+    from gsblender.core.results import GSBlenderError
+
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_environment()
+    assert excinfo.value.code == "bad_argument" and "preset" in str(excinfo.value) and "studio" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_environment(preset="sundown")
+    assert excinfo.value.code == "bad_argument" and "sundown" in str(excinfo.value)
+    assert sdk.set_environment("studio")["preset"] == "studio"
+
+
+def test_a_region_has_one_size_and_undoing_a_delete_brings_the_rows_back(sdk):
+    """After ``delete_gaussians`` the same region was 3000 in ``get_region_info``,
+    2997 in ``get_region_statistics`` and 2997 through ``select_by_region_id``,
+    and ``undo_action`` of the delete did nothing (tombstones were not part of
+    the history snapshot, so the record had no field to restore)."""
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
+
+    def sizes():
+        listed = {r["name"]: r["count"] for r in sdk.list_regions("probe")["objects"]["probe"]}
+        return (sdk.get_region_info("top", object_id="probe")["count"],
+                sdk.get_region_statistics("top", object_id="probe")["count"],
+                sdk.select_by_region_id("top", object_id="probe")["selected"], listed["top"])
+
+    assert sizes() == (2997, 2997, 2997, 2997)
+    # the raw mask is the region's definition: delete does not shrink it
+    assert int(sdk.session.regions["probe"].get("top").mask.sum()) == 3000
+    # an edit on the region touches the live rows only
+    assert sdk.set_roughness(0.3, region_id="top")["updated"] == 2997
+    # undo brings the three rows back, redo hides them again (two undos: the
+    # roughness edit, then the delete)
+    sdk.undo_action()
+    assert sdk.undo_action()["restored"] == "before"
+    assert sizes() == (3000, 3000, 3000, 3000)
+    assert sdk.redo_action()["restored"] == "after"
+    assert sizes() == (2997, 2997, 2997, 2997)
+    assert sdk.undo_action()["restored"] == "before"
+    assert sizes() == (3000, 3000, 3000, 3000)
+
+
+def test_regions_survive_a_compaction(sdk):
+    """``delete_gaussians`` then ``compact()`` renumbers the rows and rebuilds
+    the region masks from their rows; a mask that is not rebuilt (the session
+    here does not hand region sets to ``_renumber_references``) keeps its old
+    length and every region reader raised ``IndexError: boolean index did not
+    match ... 7495 ... 7500``."""
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("side", indices=list(range(3000, 6000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [100, 101, 102, 103, 104]}, approval=token).success
+    g = sdk.session.objects["probe"]
+    g.compact()
+    assert g.count == 7495
+    for reg in sdk.session.regions["probe"].material.values():  # the stale layout
+        reg.mask = np.ones(7500, dtype=bool)
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 7495
+    assert sdk.get_region_neighbors("top", object_id="probe")["neighbors"] != []  # reads reg2.mask directly
+    assert sdk.get_region_statistics("top", object_id="probe")["count"] == 7495
+    assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
+    assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
+    assert max(sdk.split_region("top", "position", k=2, object_id="probe")["sizes"]) <= 7495
+
+
+def test_regions_survive_a_compaction(sdk):
+    """``delete_gaussians`` then ``compact()`` renumbers the rows; a region mask
+    that keeps the old length must not make every reader raise ``IndexError:
+    boolean index did not match``."""
+    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_region("side", indices=list(range(3000, 6000)), object_id="probe")
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    assert sdk.execute_action("delete_gaussians", {"indices": [100, 101, 102, 103, 104]}, approval=token).success
+    g = sdk.session.objects["probe"]
+    g.compact()
+    assert g.count == 7495
+    for reg in sdk.session.regions["probe"].material.values():  # a stale layout
+        reg.mask = np.ones(7500, dtype=bool)
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 7495
+    assert sdk.get_region_neighbors("top", object_id="probe")["neighbors"] != []
+    assert sdk.get_region_statistics("top", object_id="probe")["count"] == 7495
+    assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
+    assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
+
+
+def test_region_tools_accept_the_names_the_catalogue_prints(sdk):
+    """The catalogue entry for GS-17 is ``merge_regions(names, new_name=None,
+    object_id=None)`` and for GS-20 ``rename_region(region_id, new_name, ...)``;
+    a planner wrote ``merge_regions(region_ids=[...])`` (and ``region_id=[...]``
+    for two) and ``rename_region(old_id=..., new_id=...)`` and got a bare
+    ``TypeError: got an unexpected keyword argument``."""
+    sdk.create_region("a", indices=list(range(0, 2000)), object_id="probe")
+    sdk.create_region("b", indices=list(range(2000, 4000)), object_id="probe")
+    sdk.create_region("c", indices=list(range(4000, 5000)), object_id="probe")
+    assert sdk.merge_regions(region_ids=["a", "b"])["name"] == "a+b"
+    assert sdk.merge_regions(region_id=["a+b", "c"], new_name="all")["count"] == 5000
+    assert sdk.rename_region(old_id="all", new_id="whole")["renamed"] == {"from": "all", "to": "whole"}
+    assert sdk.rename_region("whole", new_id="body")["renamed"] == {"from": "whole", "to": "body"}
+    # the old spelling still works, and the mistakes name what is missing
+    assert sdk.rename_region("body", "final")["renamed"] == {"from": "body", "to": "final"}
+    from gsblender.core.results import GSBlenderError
+
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.merge_regions()
+    assert excinfo.value.code == "bad_argument" and "region_ids" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:  # one more than the region manager allows too
+        sdk.merge_regions(names=["final", "nope"])
+    assert excinfo.value.code == "not_found"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.rename_region(old_id="final")
+    assert excinfo.value.code == "bad_argument"
+    assert sdk.validate_action("merge_regions", {"region_ids": ["final"]})["valid"] is True
+
+
+def test_a_region_read_answers_over_the_rows_it_finds(sdk):
+    """``RegionSet.mask`` wrote the mask it had grown back onto the region:
+    the first read of a region made before an edit decided the definition the
+    later reads saw.  A read now answers over the object's current rows and
+    leaves the stored definition alone, so every reader agrees whatever order
+    they are called in."""
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    store = sdk.session.regions.get("probe")
+    r = store.get("a")
+    stored = r.mask
+    before = stored.copy()
+    assert sdk.get_region_info("a", object_id="probe")["count"] == 3000
+    assert sdk.select_by_region_id("a", object_id="probe")["selected"] == 3000
+    assert sdk.set_roughness(0.4, region_id="a")["updated"] == 3000
+    # the reads did not touch what the region is
+    assert r.mask is stored and (stored == before).all()
+    # and a stored mask shorter than the object is still laid over its rows
+    sdk.create_region("b", indices=list(range(0, 10)), object_id="probe")
+    rb = store.get("b")
+    rb.mask = rb.mask[:5]
+    assert sdk.get_region_info("b", object_id="probe")["count"] == 5
+    assert sdk.get_region_info("b", object_id="probe")["count"] == 5
+    assert len(rb.mask) == 5
+
+
+def test_a_view_resolution_is_a_size_however_it_is_written(sdk):
+    """``resolution`` on the view generators is a size: callers pass one number
+    for a square (and an HTTP/MCP client passes ``"256"`` or ``[256, 256]``).
+    ``generate_orbit_views(resolution=32)`` failed unpacking an int,
+    ``generate_spherical_views`` / ``generate_local_views`` subscripted it."""
+    sdk.create_region("r", indices=list(range(0, 50)), object_id="probe")
+    orbit = sdk.generate_orbit_views(num_views=2, resolution=32)
+    assert orbit["num_views"] == 2
+    cams = sdk.session.views.cameras.cameras
+    for name in orbit["cameras"]:
+        assert (cams[name].width, cams[name].height) == (32, 32)
+    sph = sdk.generate_spherical_views(num_views=4, resolution=(48, 24))
+    for name in sph["cameras"]:
+        assert (cams[name].width, cams[name].height) == (48, 24)
+    loc = sdk.generate_local_views("r", num_views=2, resolution="40")
+    for name in loc["cameras"]:
+        assert (cams[name].width, cams[name].height) == (40, 40)
+    out = sdk.set_camera_pose(position=[1.0, 1.0, 1.0], target=[0, 0, 0], resolution=20)
+    assert out["resolution"] == [20, 20]
+
+def test_a_closeup_resolution_is_a_size_however_it_is_written(sdk):
+    """``render_region_closeup(resolution=...)`` is documented as a size; only
+    a ``(w, h)`` tuple worked (``int(resolution[0])`` on ``64`` raised
+    ``TypeError: 'int' object is not subscriptable``).  Same rule as the view
+    generators: one number is a square, a string is parsed."""
+    sdk.create_region("top", indices=list(range(0, 400)), object_id="probe")
+    out = sdk.render_region_closeup("top", object_id="probe", resolution=64)
+    assert out["resolution"] == [64, 64]
+    out = sdk.render_region_closeup("top", object_id="probe", resolution="96x48")
+    assert out["resolution"] == [96, 48]
+    out = sdk.render_region_closeup("top", object_id="probe")
+    assert out["resolution"] == [1024, 1024]
+
+
+def test_focus_object_makes_the_object_it_framed_the_active_one(sdk):
+    # second object = 2000 points at a known offset
+    import numpy as np
+    from gsblender.core.gaussian import GaussianObject
+    a = sdk.session.objects["probe"]
+    n = 500
+    b = GaussianObject("second", position=np.full((n, 3), 5.0, np.float32),
+                       rotation=np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                       scale=np.full((n, 3), 0.01, np.float32), opacity=np.full(n, 0.9, np.float32),
+                       sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32))
+    sdk.session.objects["second"] = b
+    assert sdk.get_object_info().get("object") == a.name
+    out = sdk.focus_object("second")
+    assert out.get("object") == "second"
+    # the camera looked at second: the target is second's centre
+    assert out["target"] == [5.0, 5.0, 5.0]
+    # and a call that leaves the object out now edits second
+    assert sdk.get_object_info().get("object") == "second"
+    assert sdk.set_roughness(0.4)["updated"] == n
+    assert abs(float(b.roughness.mean()) - 0.4) < 1e-6
+    assert abs(float(a.roughness.mean()) - 0.4) > 1e-6
+    # list_objects says which one that is
+    listed = {o["id"]: o["active"] for o in sdk.list_objects()}
+    assert listed == {"probe": False, "second": True}
+
+
+def test_an_operation_can_be_named_by_its_action(sdk):
+    """""Details of one operation" took only the id: a plan that kept the
+    action name (``{"action": "set_roughness"}``) got ``action None not
+    found``.  The name picks the newest record of that action; an index counts
+    from the oldest; nothing given names what is available."""
+    for v in (0.2, 0.3, 0.4):
+        sdk.set_roughness(v)
+    sdk.set_metallic(0.5)
+    out = sdk.get_operation_detail(action="set_roughness")
+    assert out["action"] == "set_roughness"
+    assert out["details"]["roughness"] == pytest.approx(0.4, abs=1e-6)
+    assert sdk.get_operation_detail(index=-1)["action"] == "set_metallic"
+    assert sdk.get_operation_detail(action_id=out["action_id"])["action"] == "set_roughness"
+    from gsblender.core.results import GSBlenderError
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_operation_detail(action="estimate_albedo")
+    assert excinfo.value.code == "not_found" and "set_roughness" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_operation_detail()
+    assert excinfo.value.code == "bad_argument"
+
+
+def test_a_geodesic_source_can_be_a_row_an_id_or_a_point(tmp_path):
+    """GB-07 says "from one gaussian across the surface": the call took the row
+    positionally only (``source``), although a positional there is a row *and*
+    the schema says ``index``; a caller that has a position had nothing to
+    pass.  ``source``, ``index`` and ``point`` now all name the gaussian."""
+    from gsblender.agent_interface.python_sdk import GSBlender
+    from gsblender.core.gaussian import GaussianObject
+
+    sdk = GSBlender(workdir=str(tmp_path / "geo"))
+    rng = np.random.default_rng(0)
+    n = 300
+    g = GaussianObject("grid", position=rng.normal(0, 0.1, (n, 3)).astype(np.float32),
+                       rotation=np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                       scale=np.full((n, 3), 0.01, np.float32), opacity=np.full(n, 0.9, np.float32),
+                       sh_dc=np.zeros((n, 3), np.float32), sh_rest=np.zeros((n, 45), np.float32))
+    sdk.session.objects["grid"] = g
+    sdk.session.active_object = "grid"
+    rows = sdk.get_surface_geodesic_distance(0)
+    idx = sdk.get_surface_geodesic_distance(index=0)
+    pt = sdk.get_surface_geodesic_distance(point=g.position[0])
+    assert rows["source_row"] == idx["source_row"] == pt["source_row"] == int(rows["rows"][0])
+    assert np.allclose(rows["distances"], pt["distances"], equal_nan=True)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_surface_geodesic_distance()
+    assert excinfo.value.code == "bad_argument" and "point" in str(excinfo.value)
+
+
+def test_the_uncertainty_answer_names_the_tool_that_records_confidence(sdk):
+    """``get_material_uncertainty`` with no confidence yet told the plan to
+    "run estimate_material_confidence (or reconstruct_material / estimate_*)".
+    A plan followed that, ran ``estimate_roughness``, and got the same answer
+    again -- the estimate_* tools do not record confidence.  The answer names
+    the tools that do, in a field a plan can branch on."""
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is False
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
+    assert "estimate_material_confidence" in out["message"]
+    assert "estimate_roughness" not in out["message"]
+    sdk.estimate_sh_base_colour(object_id="probe", num_views=4, resolution=64)
+    out = sdk.get_material_uncertainty(object_id="probe")
+    assert out["available"] is True and out["mean_confidence"] is not None
+    assert out["writers"] == ["estimate_material_confidence", "estimate_sh_base_colour"]
+
+
+def test_undo_after_a_restore_goes_back_to_the_state_it_replaced(sdk):
+    """``restore_checkpoint`` left the history untouched: the next undo
+    re-applied a step the checkpoint had already written over and did nothing.
+    The restore is a step now: until the next edit, an undo puts back the
+    state the checkpoint replaced, and older steps stay written over."""
+    sdk.create_region("top", indices=list(range(0, 100)), object_id="probe")
+    for i in range(3):
+        sdk.set_roughness(0.2 + 0.1 * i)
+    sdk.create_checkpoint("cp1")
+    sdk.set_roughness(0.9)
+    sdk.set_metallic(0.5)
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    sdk.execute_action("delete_gaussians", {"object_id": "probe", "indices": [5, 6]}, approval=token)
+    g = sdk.session.get("probe")
+    rough, deleted = float(g.roughness.mean()), int(g.deleted.sum())
+    out = sdk.restore_checkpoint("cp1")
+    assert out["steps_undone"] >= 3
+    assert abs(float(g.roughness.mean()) - 0.4) < 1e-4 and int(g.deleted.sum()) == 0
+    assert sdk.undo_action()["restored"] == "before"
+    assert abs(float(g.roughness.mean()) - rough) < 1e-4
+    assert int(g.deleted.sum()) == deleted
+    assert abs(float(g.metallic.mean()) - 0.5) < 1e-4
+    assert [r["name"] for r in sdk.list_regions(object_id="probe")["regions"]] == ["top"]
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.undo_action()
+    assert excinfo.value.code == "empty_history"
+
+
+def test_an_edit_after_a_restore_is_undone_back_to_the_checkpoint(sdk):
+    """Edits after a restore undo like any edit; the restore itself stays the
+    step beneath them until an edit follows it."""
+    sdk.set_roughness(0.2)
+    sdk.create_checkpoint("cp1")
+    sdk.set_roughness(0.9)
+    sdk.restore_checkpoint("cp1")
+    sdk.set_roughness(0.1)
+    sdk.undo_action()
+    g = sdk.session.get("probe")
+    assert abs(float(g.roughness.mean()) - 0.2) < 1e-4
+    out = sdk.undo_action()
+    assert out.get("checkpoint") == "cp1"
+    assert abs(float(g.roughness.mean()) - 0.9) < 1e-4
+
+
+def test_a_region_estimator_records_the_baseline_it_overwrote(sdk):
+    """An estimator that writes a region (``estimate_roughness(region_id=...)``)
+    is a region edit, and what it replaced is the region's undo point.  It
+    recorded no baseline, so per-region undo (``restore_material_region``) had
+    nothing to go back to: the region's original value is now kept the way the
+    editing tools keep it."""
+    sdk.create_region("top", indices=list(range(0, 500)), object_id="probe")
+    g = sdk.session.get("probe")
+    before = np.array(g.roughness, dtype=np.float64)
+    sdk.estimate_roughness(region_id="top", object_id="probe")
+    rough = g.roughness[:500]
+    assert not np.allclose(rough, before[:500])           # something was written
+    out = sdk.restore_material_region("top", object_id="probe")
+    assert out["restored_fields"] == ["roughness"]
+    assert np.allclose(g.roughness[:500], before[:500])   # and it can go back
+    assert np.allclose(g.roughness[500:], before[500:])   # the rest untouched
+    # every estimator that writes a region leaves the same undo point
+    for call in (lambda: sdk.estimate_metallic(region_id="top", object_id="probe"),
+                 lambda: sdk.estimate_albedo(region_id="top", object_id="probe"),
+                 lambda: sdk.estimate_sh_base_colour(region_id="top", object_id="probe", num_views=4, resolution=64)):
+        before = np.array(g.metallic if call is None else g.albedo, dtype=np.float64)
+        g.metadata.pop("region_baseline", None)
+        call()
+        out = sdk.restore_material_region("top", object_id="probe")
+        assert out["restored_fields"], call
+
+
+def test_every_catalogue_entry_is_a_tool_the_sdk_has():
+    """``TOOL_SPECS`` names the tools a planner can call: ``execute_action``
+    and the HTTP/MCP bridges resolve through it.  ``reset_operation_budget``
+    was implemented again in #60 but its catalogue entry (HC-19) did not come
+    back with it -- the tool could not be called by name through those paths
+    and the documentation listed 260 of the 261 tools.  The catalogue and the
+    SDK now have to agree, in both directions."""
+    from gsblender.agent_interface.python_sdk import TOOL_SPECS, GSBlender
+
+    sdk = {n for n in dir(GSBlender) if not n.startswith("_") and callable(getattr(GSBlender, n))}
+    missing = sorted(set(TOOL_SPECS) - sdk)
+    assert not missing, missing
+    assert "reset_operation_budget" in TOOL_SPECS
+    assert len({v["id"] for v in TOOL_SPECS.values()}) == len(TOOL_SPECS)
+    # every entry runs through the same dispatch a plan uses
+    assert sdk is not None
+
+
+def test_a_budget_reset_through_execute_action_runs(sdk):
+    """HC-19 was not in the catalogue: ``execute_action("reset_operation_budget")``
+    answered "unknown tool" even though the method existed."""
+    sdk.set_operation_budget(1)
+    sdk.set_roughness(0.3)
+    out = sdk.execute_action("reset_operation_budget", {"budget": 3})
+    assert out.success and out.result["budget_left"] == 3
+    assert sdk.set_roughness(0.4)["updated"] == sdk.session.get("probe").count

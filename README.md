@@ -5,10 +5,10 @@
 **3D Gaussian Splatting that agents can read, edit and check — headless, or inside Blender.**
 
 [![CI](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml/badge.svg?branch=dev)](https://github.com/SaltGardenia/GSBlender/actions/workflows/pr-labels.yml)
-[![Tests](https://img.shields.io/badge/tests-139%20passed-brightgreen)](tests/test_regressions.py)
+[![Tests](https://img.shields.io/badge/tests-228%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
-[![Tools](https://img.shields.io/badge/tools-255-6f42c1)](doc/tools.json)
+[![Tools](https://img.shields.io/badge/tools-262-6f42c1)](doc/tools.json)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?logo=github&logoColor=white)](https://saltgardenia.github.io/GSBlender/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -44,7 +44,7 @@ The design keeps two things apart:
 - **the decision** (“make the handle metallic”) — made by a model, a tool call or a script, and
 - **the correctness of the operation** — schema validation, scope and safety checks, the actual edit, a before/after metric, and a rollback if the metric got worse.
 
-> **Status:** pre-1.0 (`0.3.0`). The API is stable against the tool catalogue in [`doc/tools.json`](doc/tools.json); the test suite is the contract.
+> **Status:** pre-1.0 (`0.4.0`, released). The API is stable against the tool catalogue in [`doc/tools.json`](doc/tools.json); the test suite is the contract.
 
 ---
 
@@ -234,25 +234,27 @@ gsblender render data/3DGS/kettle_iter30000.ply --views 8 --physical
 gsblender turntable data/3DGS/kettle_iter30000.ply --frames 48   # MP4 + per-frame EXR
 ```
 
-HTTP routes are thin: `GET /health`, `GET /tools`, `POST /tools/{name}` with a JSON body of keyword arguments, and an opt-in `POST /python` that stays disabled unless the server was started with `--allow-python`.
+HTTP routes are thin: `GET /health`, `GET /tools` (every tool with its signature, required arguments and an example body), `GET /tools/{name}`, `POST /tools/{name}` with a JSON body of keyword arguments, `POST /tools/{name}/dry_run` (classify and judge a call without running it), and an opt-in `POST /python` that stays disabled unless the server was started with `--allow-python`.
+
+A failed call keeps the same envelope and says what kind of failure it was: `404` for an unknown object, region or tool; `400` for a bad argument (with `required_arguments` and an `example`); `403` for a destructive tool without an approval (with a `hint`); `409` for a paused run, a spent budget or nothing to undo.
 
 ---
 
 ## Tool reference
 
-**255 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+**262 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
 
 | Layer | Prefix | Tools | Scope |
 |---|---|--:|---|
 | Core & Scene Understanding | `SU` | 16 | Scene, attributes, statistics, SH, normals |
 | Perception | `CO` | 25 | Cameras, trajectories, coverage, AOVs, pixel queries |
-| Selection & Regions | `GS` | 25 | Rule / screen / text selection, region algebra |
-| Material Editing | `ME` | 34 | PBR material read, constrain, smooth, estimate, rebuild |
-| Geometry Editing | `GE` | 19 | Transform, delete, densify, prune, normals, 2DGS frames |
+| Selection & Regions | `GS` | 26 | Rule / screen / text selection, region algebra, lineage |
+| Material Editing | `ME` | 35 | PBR material read, constrain, smooth, estimate, rebuild, SH → base colour |
+| Geometry Editing | `GE` | 21 | Transform, delete, densify, prune, normals, 2DGS frames |
 | Physical Rendering | `PR` | 29 | BRDF, environment, relighting, IRGS, ray queries |
 | Evaluation | `EV` | 23 | Image / material metrics, plausibility, diagnostics |
-| History & Control | `HC` | 18 | Transactions, undo, checkpoints, budgets |
-| Grounding, identity, surface, safety, diff, interop | — | 66 | Text / point / pixel grounding, stable IDs, surface graph, action safety, asset diff |
+| History & Control | `HC` | 19 | Transactions, undo, checkpoints (restore is undoable), budgets |
+| Grounding, identity, surface, safety, diff, interop | — | 68 | Text / point / pixel grounding, stable IDs, surface graph, action safety, asset diff |
 
 The full generated catalogue — signatures, parameters, return shapes — lives in [`doc/tools.json`](doc/tools.json) and on the [documentation site](https://saltgardenia.github.io/GSBlender/).
 

@@ -143,6 +143,9 @@ button {
   color: inherit;
   background: none;
   border: 0;
+  /* a button is never sized by the UA: its author padding decides.  Without
+     this, a rule that sets only padding-top keeps the UA's 1px bottom, and a
+     flex line centred in the content box sits ~0.5px low */
   padding: 0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -292,22 +295,6 @@ body:has([role='dialog']) .skip {
   flex: none;
 }
 
-/* theme and language: one capsule each */
-.caps {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 40px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
-}
-.dockbar[data-scrolled='true'] .caps,
-.dockbar[data-scrolled='true'] .search-pill {
-  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
-}
-
 .icon-btn {
   width: 32px;
   height: 32px;
@@ -368,22 +355,107 @@ body:has([role='dialog']) .skip {
   pointer-events: none;
 }
 
-/* Language: a globe with the script in use sealed on its corner. */
-.lang-btn {
+/* theme and language: one pill, text for the script, a glyph for the mode */
+.nav-actions-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+  transition: box-shadow 220ms var(--ease);
+}
+.dockbar[data-scrolled='true'] .nav-actions-pill,
+.dockbar[data-scrolled='true'] .search-pill {
+  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+}
+.lang-toggle,
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 34px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  /* the mono stack caps at 500 and synthesis is off: 600 would snap back down */
+  font-synthesis: weight;
+  color: var(--text-2);
+  transition:
+    background 130ms var(--ease),
+    color 160ms var(--ease);
+}
+.theme-toggle {
+  padding: 0;
+  width: 34px;
+}
+.lang-toggle:hover,
+.theme-toggle:hover {
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+  color: var(--text);
+}
+.lang-toggle:active,
+.theme-toggle:active {
+  transform: scale(0.92);
+}
+.lang-toggle:focus-visible,
+.theme-toggle:focus-visible {
+  border-radius: 999px;
+  outline-offset: 0;
+}
+/* keyed on the state, so each press mounts a span and replays the pop */
+.toggle-pop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: togglePop 280ms var(--ease);
+}
+@keyframes togglePop {
+  from {
+    opacity: 0;
+    transform: scale(0.72) translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+/* a finger aims at 44px even where the glyph is 32px */
+.lang-toggle,
+.theme-toggle {
+  position: relative;
+}
+.lang-toggle::after,
+.theme-toggle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
   border-radius: 999px;
 }
-.lang-btn__globe {
-  opacity: 0.9;
+/* the page sizes a bare svg from its viewBox; here it is the button's glyph */
+.lang-toggle svg,
+.theme-toggle svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
-.lang-btn__badge {
-  fill: currentColor;
-  stroke: var(--bg-elevated);
-  stroke-width: 1.5;
-  paint-order: stroke;
-}
-.lang-btn__mark {
-  stroke: var(--bg-elevated);
+@media (prefers-reduced-motion: reduce) {
+  .toggle-pop {
+    animation: none;
+  }
 }
 
 .icon-btn {
@@ -489,11 +561,13 @@ body:has([role='dialog']) .skip {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* the count is a box (10.5px type + 3px padding); centred, its middle sits a
+   pixel or two below the label's baseline and the row reads crooked */
 .nav-item__count {
   margin-left: auto;
   padding: 3px 7px;
   border-radius: 999px;
-  font: 500 10.5px/1 var(--mono);
+  font: 500 10.5px/13px var(--mono);
   color: var(--text-3);
   background: color-mix(in oklab, var(--text) 6%, transparent);
 }
@@ -650,7 +724,9 @@ hr {
 }
 .pill {
   display: inline-flex;
-  align-items: center;
+  /* baseline, not centre: the number (mono, 11px) and the label (12px) have
+     different line boxes, and centring them splits the shared baseline */
+  align-items: baseline;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
@@ -970,6 +1046,8 @@ a.card:active {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* symmetric: the fold used to set padding-bottom: 0 here, which pulled the
+     row's texts off the middle while the card kept its full height */
   padding: 12px 14px;
   border-radius: var(--r-m);
   text-align: left;
@@ -989,9 +1067,8 @@ a.card:active {
   font: 600 14px/1.25 var(--mono);
   letter-spacing: -0.01em;
 }
-.tool__head {
-  padding-bottom: 0;
-}
+/* the head keeps equal top and bottom padding: with the fold right below it,
+   the row's text sits in the middle of the row box the shadow and radius draw */
 .tool__body {
   padding: 0 14px 14px;
 }
@@ -1708,23 +1785,18 @@ html[lang='zh-CN'] .lede {
 }
 
 /* ---------------------------------------------------- scroll edge fade ---
-   Content crosses under the floating bar; a short fade where the two meet
-   says "there is more above" without drawing a divider. */
-.dockbar::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: 14px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 180ms var(--ease);
-  background: linear-gradient(to bottom, var(--bg), transparent);
-  mask-image: linear-gradient(to bottom, #000 30%, transparent);
+   Content crosses under the floating bar. A strip painted under the bar is
+   not depth — it is a second surface, and it reads as one (a band of `--bg`
+   over a transparent bar). The edge belongs to the content: mask the top of
+   the page so text softens into the bar, and leave the bar untouched. */
+.page {
+  --fade: 0px;
 }
-.dockbar[data-scrolled='true']::after {
-  opacity: 0.9;
+.page[data-scrolled='true'] {
+  --fade: 22px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade));
+  transition: -webkit-mask-image 200ms var(--ease), mask-image 200ms var(--ease);
 }
 
 /* -------------------------------------------------------- mobile rail ----

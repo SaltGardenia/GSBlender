@@ -10,6 +10,26 @@ from gsblender.core.mathutils import fibonacci_sphere_angles
 from gsblender.perception.camera import Camera
 
 
+def _resolution(resolution, default) -> Tuple[int, int]:
+    """``(width, height)`` from a ``resolution`` argument.
+
+    Every camera-taking tool documents ``resolution`` as a size; callers write
+    it as one number (a square) as often as as ``(w, h)``, and a JSON request
+    can carry it as ``"256"`` or ``[256, 256]``.  One number means a square.
+    """
+    if resolution is None:
+        return int(default[0]), int(default[1])
+    if isinstance(resolution, str):
+        parts = resolution.replace("x", ",").replace(" ", "").split(",")
+        if len(parts) == 2:
+            return int(parts[0]), int(parts[1])
+        return int(parts[0]), int(parts[0])
+    if np.isscalar(resolution) or isinstance(resolution, (int, float)):
+        return int(resolution), int(resolution)
+    w, h = resolution
+    return int(w), int(h)
+
+
 class CameraManager:
     def __init__(self, session):
         self.session = session
@@ -17,6 +37,15 @@ class CameraManager:
 
     # ------------------------------------------------------------- helpers
     def get(self, camera_id: Optional[str] = None) -> Camera:
+        """Resolve a camera by name / id, or pass a :class:`Camera` through.
+
+        The SDK docstrings hand out ``cam = sdk.session.views.get_camera()`` and
+        every tool that takes ``camera_id`` accepts that object directly -- a
+        ``Camera`` is not hashable, so using it as a dict key failed with
+        ``TypeError: unhashable type: 'Camera'``.
+        """
+        if isinstance(camera_id, Camera):
+            return camera_id
         if camera_id is None:
             if not self.cameras:
                 frame = self.session.get().bounds()
@@ -27,6 +56,8 @@ class CameraManager:
                 cam.name = "camera_000"
                 self.cameras[cam.name] = cam
             return next(iter(self.cameras.values()))
+        if hasattr(camera_id, "name") and not isinstance(camera_id, str):
+            camera_id = camera_id.name
         if camera_id not in self.cameras:
             raise KeyError(f"camera {camera_id!r} not found")
         return self.cameras[camera_id]
@@ -66,7 +97,7 @@ class CameraManager:
         cam = self.get(camera_id)
         cam.set_pose(position, target, up, fov_x_deg)
         if resolution:
-            cam.width, cam.height = int(resolution[0]), int(resolution[1])
+            cam.width, cam.height = _resolution(resolution, (cam.width, cam.height))
         return cam.to_dict()
 
     def orbit_camera(self, delta_azimuth: float = 0.0, delta_elevation: float = 0.0,
@@ -91,11 +122,26 @@ class CameraManager:
 
     def focus_object(self, object_id: Optional[str] = None, camera_id: Optional[str] = None,
                      direction=None, margin: float = 1.25) -> Dict[str, Any]:
-        """CO-05: frame the whole object."""
+        """CO-05: frame the whole object.
+
+        When no ``camera_id`` is given a camera is created if the session has
+        none; ``created`` says whether this call made it, so a later
+        ``set_camera_pose(camera_id=...)`` never has to guess.
+
+        Focusing an object also makes it the active one: a later call that
+        leaves ``object_id`` out edits the object the agent just looked at,
+        not whichever asset was loaded first.
+        """
+        created = camera_id is None and not self.cameras
         cam = self.get(camera_id)
-        _, bounds, _ = self._object_center(object_id)
+        center, bounds, _ = self._object_center(object_id)
         cam.frame_bounds(bounds, margin=margin, direction=direction)
-        return cam.to_dict()
+        g = self.session.get(object_id)
+        self.session.active_object = g.name
+        out = cam.to_dict()
+        out["object"] = g.name
+        out["created"] = created
+        return out
 
     def focus_region(self, region_id: str, object_id: Optional[str] = None,
                      camera_id: Optional[str] = None, distance_scale: float = 0.6) -> Dict[str, Any]:
@@ -141,7 +187,7 @@ class CameraManager:
         azs = np.linspace(az0, az1, num_views, endpoint=abs(az1 - az0) < 360.0 - 1e-6)
         for i, az in enumerate(azs):
             cam = self._new("orbit")
-            cam.width, cam.height = resolution or self.session.config.default_resolution
+            cam.width, cam.height = _resolution(resolution, self.session.config.default_resolution)
             cam.fov_x_deg = fov_x_deg or self.session.config.default_fov
             cam.place_spherical(az, elevation, radius, pivot=center)
             cam.metadata.update({"orbit_index": i, "azimuth": float(az), "elevation": elevation})
@@ -188,7 +234,7 @@ class CameraManager:
             fov = np.deg2rad(fov_x_deg or self.session.config.default_fov)
             radius = r / np.sin(fov * 0.5) * 1.15
         traj = self.turntable_trajectory(num_frames, azimuth_range, elevation_range, radius, object_id)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i, (az, el, rad) in enumerate(traj):
             cam = Camera(name=f"{prefix}_{i:04d}", width=res[0], height=res[1],
@@ -206,7 +252,7 @@ class CameraManager:
         center, _, r = self._object_center(object_id)
         fov = np.deg2rad(fov_x_deg or self.session.config.default_fov)
         radius = radius or (r / np.sin(fov * 0.5) * 1.2)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i, (az, el) in enumerate(fibonacci_sphere_angles(num_views)):
             cam = Camera(name=f"{prefix}_{i:03d}", width=res[0], height=res[1],
@@ -236,7 +282,7 @@ class CameraManager:
         t1 = np.cross(nrm, helper)
         t1 /= max(np.linalg.norm(t1), 1e-9)
         t2 = np.cross(nrm, t1)
-        res = resolution or self.session.config.default_resolution
+        res = _resolution(resolution, self.session.config.default_resolution)
         cams = []
         for i in range(num_views):
             ang = 2 * np.pi * i / num_views

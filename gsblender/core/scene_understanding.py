@@ -95,6 +95,8 @@ class SceneUnderstanding:
                     "representation": o.representation,
                     "gaussian_count": o.count,
                     "source": o.source_path,
+                    # which asset a call that leaves object_id out edits
+                    "active": o.name == self.session.active_object,
                 }
             )
         if self.blender is not None and hasattr(self.blender, "list_objects"):

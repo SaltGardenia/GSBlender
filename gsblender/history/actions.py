@@ -24,6 +24,11 @@ import numpy as np
 from gsblender.core.results import GSBlenderError, to_jsonable
 
 SNAPSHOT_FIELDS = ("position", "rotation", "scale", "opacity", "albedo", "roughness", "metallic", "normal", "sh_dc", "sh_rest")
+#: not a gaussian attribute: the soft-delete mask.  Recorded only by edits that
+#: change it (``delete_gaussians``, ``filter_gaussians``), so an undo brings the
+#: rows back instead of leaving them deleted, without doubling every other
+#: record's memory.
+SNAPSHOT_DELETED = "_deleted"
 
 
 def IS_SESSION_KEY(key: str) -> bool:
@@ -46,15 +51,23 @@ def _field(obj, name: str):
         return np.zeros(obj.count, dtype=np.float32)
     if name == "normal":
         return None if obj.normal is None else np.array(obj.normal)
+    if name == "deleted":
+        # tombstones are per-row state: delete_gaussians only flips them, and
+        # without them in the snapshot undo/redo of a delete was a no-op
+        return np.array(obj.deleted)
     if name == "sh_dc":
         return np.array(obj.sh_dc)
     if name == "sh_rest":
         return np.array(obj.sh_rest)
+    if name == SNAPSHOT_DELETED:
+        return np.array(obj.deleted)
     return np.array(getattr(obj, name))
 
 
 def _set_field(obj, name: str, value):
-    if name == "albedo":
+    if name == SNAPSHOT_DELETED:
+        obj.deleted = np.asarray(value, dtype=bool)
+    elif name == "albedo":
         obj.albedo = value
     elif name == "roughness":
         obj.roughness = value
@@ -122,6 +135,8 @@ def _brief(v: Any) -> Any:
 
 
 def _field_length(g, field: str) -> int:
+    if field == SNAPSHOT_DELETED:
+        return len(g.deleted)
     if field == "albedo":
         return len(g.albedo)
     if field == "roughness":
@@ -173,6 +188,9 @@ class ActionLog:
         self.undo_stack: List[OpRecord] = []
         self.redo_stack: List[OpRecord] = []
         self.checkpoints: Dict[str, Dict[str, Any]] = {}
+        #: the state the last ``restore_checkpoint`` replaced, while it is
+        #: still undoable (``undo_action`` -> ``restore_previous``)
+        self.selected: Optional[Dict[str, Any]] = None
 
     # ----------------------------------------------------------- recording
     def new_id(self) -> str:
@@ -188,6 +206,8 @@ class ActionLog:
                metrics_before: Optional[Dict[str, Any]] = None, metrics_after: Optional[Dict[str, Any]] = None,
                verified: Optional[bool] = None) -> OpRecord:
         # only keep the (possibly) changed fields / indices to bound memory
+        lengths_before: Dict[str, Dict[str, int]] = {}
+        lengths_after: Dict[str, Dict[str, int]] = {}
         before_brief: Dict[str, Any] = {}
         after_brief: Dict[str, Any] = {}
         for oid, snap in before.items():
@@ -204,6 +224,14 @@ class ActionLog:
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
+                elif v is not None and cur is not None and len(v) != len(cur):
+                    # the edit changed how many rows there are (an append or a
+                    # delete): keep the whole field, before and after, plus the
+                    # two lengths -- undo must restore the row count itself
+                    bidx[f] = v
+                    aidx[f] = cur
+                    lengths_before.setdefault(oid, {})[f] = len(v)
+                    lengths_after.setdefault(oid, {})[f] = len(cur)
                 else:
                     bidx[f] = v
                     aidx[f] = cur
@@ -238,6 +266,9 @@ class ActionLog:
         if "_regions_after" in before:
             rec.details["_regions_redo"] = before["_regions_after"]
         rec.details["_indices_by_object"] = {k: (None if v is None else v) for k, v in rec_idx.items()}
+        if lengths_before:
+            rec.details["_lengths_before"] = lengths_before
+            rec.details["_lengths_after"] = lengths_after
         # records and undo_stack must hold the *same* object: undoing an action
         # marks it rejected (``accepted = False``) and every reader
         # (get_operation_history, rollback_iteration) looks at ``records``
@@ -261,29 +292,68 @@ class ActionLog:
         }
 
     # HC-02
-    def get_operation_detail(self, action_id: str) -> Dict[str, Any]:
-        for r in self.records:
-            if r.action_id == action_id:
-                return r.describe(full=True)
-        raise GSBlenderError(f"action {action_id!r} not found", code="not_found")
+    def get_operation_detail(self, action_id: Optional[str] = None, *, action: Optional[str] = None,
+                             index: Optional[int] = None) -> Dict[str, Any]:
+        """One operation by id, by action name (the newest) or by position.
+
+        A planner that kept ``{"action": "set_roughness"}`` from
+        ``tool_catalogue()`` or a plan step's name rather than the id got
+        ``action None not found``; the name picks the newest record of that
+        action, ``index`` counts from the oldest (0-based).
+        """
+        if action_id is not None:
+            for r in self.records:
+                if r.action_id == action_id:
+                    return r.describe(full=True)
+            raise GSBlenderError(f"action {action_id!r} not found", code="not_found")
+        if action is not None:
+            for r in reversed(self.records):
+                if r.action == action:
+                    return r.describe(full=True)
+            raise GSBlenderError(f"no operation {action!r} in the history; the history holds "
+                                 f"{sorted({r.action for r in self.records})!r}", code="not_found")
+        if index is not None:
+            if not -len(self.records) <= int(index) < len(self.records):
+                raise GSBlenderError(f"no operation at index {index}; the history holds "
+                                     f"{len(self.records)}", code="not_found")
+            return self.records[int(index)].describe(full=True)
+        raise GSBlenderError("get_operation_detail needs an action_id, an action name or an index",
+                             code="bad_argument")
 
     # --------------------------------------------------------- application
     def _apply(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
-        src = rec.before if use_before else rec.after
-        changed = 0
-        # region structure first: a record made by create_region / merge /
-        # split carries the region set as a session-level snapshot
+        # a record that carries a region state is applied in two passes: the
+        # region set first, then the gaussian fields it changed.  An operation
+        # that only reordered regions (a rename) changed no field at all, and
+        # still has to be undoable.
+        out = self._apply_regions(rec, use_before)
+        out.update(self._apply_fields(rec, use_before))
+        self.session._bump()
+        return out
+
+    def _apply_regions(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
+        # region structure first: a record made by a region operation (GS-16 ..
+        # GS-25) carries the region set of the object it changed
         regions = rec.details.get("_regions_redo" if not use_before else "_regions_all",
                                   rec.details.get("_regions_all"))
         if isinstance(regions, dict) and all(hasattr(v, "to_dict") for v in regions.values()):
-            # session-wide snapshot: {object: RegionSet}; restore copies, the
-            # record may be applied again by a redo
+            # the regions the record names: {object: RegionSet}; restore copies
+            # of exactly those, one object at a time.  The record never replaces
+            # the whole mapping: a record from an operation on one object's
+            # regions must not drop (or roll back) another object's set, and a
+            # later apply of the same record restores the same state again.
             from gsblender.selection.regions import RegionSet
 
-            self.session.regions = {
-                k: RegionSet.from_dict(self.session, k, v.to_dict()) for k, v in regions.items()
-            }
-            changed += 1
+            for k, v in regions.items():
+                self.session.regions[k] = RegionSet.from_dict(self.session, k, v.to_dict())
+            return {"action_id": rec.action_id, "restored": "before" if use_before else "after",
+                    "fields": 1, "regions": list(regions)}
+        return {"action_id": rec.action_id, "restored": "before" if use_before else "after", "fields": 0}
+
+    def _apply_fields(self, rec: OpRecord, use_before: bool) -> Dict[str, Any]:
+        src = rec.before if use_before else rec.after
+        want_len = rec.details.get("_lengths_before" if use_before else "_lengths_after", {})
+        changed = 0
         for oid, fields in src.items():
             if IS_SESSION_KEY(oid):
                 continue
@@ -291,8 +361,19 @@ class ActionLog:
             if g is None:
                 continue
             idx_by_obj = rec.details.get("_indices_by_object", {}).get(oid)
+            lengths = want_len.get(oid) or {}
+            # a field whose row count changed is restored whole: that is how
+            # undoing an append removes the appended rows, and undoing a
+            # delete brings them back
+            for f, n in lengths.items():
+                v = fields.get(f)
+                if v is not None and _field_length(g, f) != n:
+                    _set_field(g, f, np.array(v))
+                    changed += 1
             cur_len = len(_field(g, "opacity"))
             for f, v in fields.items():
+                if f in lengths or (IS_SESSION_KEY(f) and f != SNAPSHOT_DELETED):
+                    continue
                 v = np.asarray(v)
                 if _field_length(g, f) != cur_len:
                     # gaussians were added / removed after this action: the stored
@@ -309,11 +390,12 @@ class ActionLog:
                 elif sl is None or len(v) == cur_len:
                     _set_field(g, f, np.array(v))
                 changed += 1
-        self.session._bump()
         return {"action_id": rec.action_id, "restored": "before" if use_before else "after", "fields": changed}
 
     # HC-03
     def undo_action(self) -> Dict[str, Any]:
+        if not self.undo_stack and self.selected:
+            return self.restore_previous()
         if not self.undo_stack:
             raise GSBlenderError("nothing to undo", code="empty_history")
         rec = self.undo_stack.pop()
@@ -382,6 +464,14 @@ class ActionLog:
         if name not in self.checkpoints:
             raise GSBlenderError(f"checkpoint {name!r} not found", code="not_found")
         snap = self.checkpoints[name]
+        # the state this restore replaces: the fields as they are now, so
+        # ``undo_action`` right after it can put them back
+        objs = [oid for oid in snap if not str(oid).startswith("_") and oid in self.session.objects]
+        replaced = {"name": name, "index": int(snap.get("_action_count", 0)),
+                    "fields": {oid: {f: _field(self.session.objects[oid], f) for f in SNAPSHOT_FIELDS}
+                               for oid in objs},
+                    "deleted": {oid: np.array(self.session.objects[oid].deleted) for oid in objs},
+                    "regions": {k: rs.to_dict() for k, rs in self.session.regions.items()}}
         for oid, fields in snap.items():
             if oid.startswith("_"):
                 continue
@@ -398,8 +488,49 @@ class ActionLog:
         self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in snap["_regions"].items()}
         if hasattr(self.session, "selection"):
             self.session.selection.reset()
+        # the actions the checkpoint already covers are no longer undoable: a
+        # later undo steps back over this restore instead of replaying one
+        undone = sum(1 for rec in self.undo_stack if rec.accepted)
+        for rec in self.undo_stack:
+            rec.accepted = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.selected = replaced
         self.session._bump()
-        return {"restored": name, "state_version": self.session.version}
+        return {"restored": name, "state_version": self.session.version, "steps_undone": undone}
+
+    def restore_previous(self) -> Dict[str, Any]:
+        """The undo of ``restore_checkpoint``: the state the checkpoint replaced.
+
+        That state is the tail of ``records`` (what was accepted after the
+        checkpoint count); their ``after`` maps are re-applied from the oldest
+        up, then the replaced fields, tombstones and region sets go back.
+        """
+        sel = self.selected
+        if not sel:
+            raise GSBlenderError("nothing to undo: no checkpoint was restored", code="empty_history")
+        for rec in self.records[sel["index"]:]:
+            if rec.accepted:
+                self._apply(rec, use_before=False)
+        for oid, fields in sel["fields"].items():
+            g = self.session.objects.get(oid)
+            if g is None:
+                continue
+            for f, v in fields.items():
+                if v is not None:
+                    _set_field(g, f, np.array(v))
+        for oid, deleted in sel["deleted"].items():
+            g = self.session.objects.get(oid)
+            if g is not None:
+                g.deleted = np.array(deleted)
+        from gsblender.selection.regions import RegionSet
+
+        self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in sel["regions"].items()}
+        if hasattr(self.session, "selection"):
+            self.session.selection.reset()
+        self.selected = None
+        self.session._bump()
+        return {"restored": "before", "checkpoint": sel["name"], "state_version": self.session.version}
 
     # HC-08
     def compare_checkpoints(self, a: str, b: str) -> Dict[str, Any]:

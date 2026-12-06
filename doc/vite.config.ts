@@ -21,14 +21,26 @@ function toolText(): Plugin {
         name: string
         description: string
       }[]
+      // tools-cn.ts is keyed by tool name, the catalogue by description: the
+      // Chinese map is built here so `t(tool.description)` finds it in Chinese
+      const cn = readFileSync(new URL('./src/tools-cn.ts', import.meta.url), 'utf8')
+      const byName: Record<string, string> = {}
+      for (const m of cn.matchAll(/^\s*([A-Za-z_]\w*)\s*:\s*(["'])((?:\\.|(?!\2).)*)\2/gm)) {
+        byName[m[1]] = m[3].replace(/\\'/g, "'")
+      }
       const map: Record<string, string> = {}
-      for (const tool of json) map[tool.description] = tool.description
+      const cnMap: Record<string, string> = {}
+      for (const tool of json) {
+        map[tool.description] = tool.description
+        if (byName[tool.name]) cnMap[tool.description] = byName[tool.name]
+      }
       // The dev server appends an inline sourcemap to any module that has
       // none, glued onto the last line — so a multi-line export would end in
       // invalid JS. Ending with a source-map comment makes it skip that.
       const src = `export const TOOL_TEXT_EN = ${JSON.stringify(map)}` + NL
+      const srcCn = `export const TOOL_TEXT_ZH = ${JSON.stringify(cnMap)}` + NL
       const marker = '//#' + ' sourceMappingURL=data:application/json;base64,' + 'e30='
-      return src + marker + NL
+      return src + marker + NL + srcCn + marker + NL
     },
   }
 }
@@ -55,9 +67,27 @@ function pagesFallback(): Plugin {
   }
 }
 
+/**
+ * The version the pages show is the one release-please writes to
+ * `version.txt`, so the footer cannot drift from the package.
+ */
+function appVersion(): Plugin {
+  const id = 'virtual:app-version'
+  const resolved = String.fromCharCode(0) + id
+  return {
+    name: 'gsb-app-version',
+    resolveId: (source) => (source === id ? resolved : null),
+    load: (source) => {
+      if (source !== resolved) return null
+      const version = readFileSync(new URL('../version.txt', import.meta.url), 'utf8').trim()
+      return `export const APP_VERSION = ${JSON.stringify(version)}`
+    },
+  }
+}
+
 // GSBlender developer documentation (static site).
 export default defineConfig({
-  plugins: [react(), toolText(), pagesFallback()],
+  plugins: [react(), toolText(), appVersion(), pagesFallback()],
   server: { port: 5178, strictPort: true, host: '127.0.0.1' },
   preview: { port: 5178, strictPort: true, host: '127.0.0.1' },
   build: { outDir: 'dist', sourcemap: false },

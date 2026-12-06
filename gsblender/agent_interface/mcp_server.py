@@ -58,6 +58,11 @@ def _schema_for(fn: Callable) -> Dict[str, Any]:
             continue
         typ = "string"
         ann = p.annotation
+        if isinstance(ann, str):  # ``from __future__ import annotations`` keeps them as text
+            try:
+                ann = eval(ann, getattr(fn, "__globals__", {}))  # noqa: S307 - the module's own types
+            except Exception:
+                ann = str
         if ann in (int,):
             typ = "integer"
         elif ann in (float,):

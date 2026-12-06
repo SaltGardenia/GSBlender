@@ -78,7 +78,7 @@ class PerceptionRenderer:
                channels=("rgb", "depth", "normal", "alpha", "gaussian_id"),
                save: bool = True, prefix: Optional[str] = None,
                background=None, collect_visibility: bool = True,
-               radius_sigma: float = 2.5) -> Observation:
+               radius_sigma: float = 2.5, depth_space: Optional[str] = None) -> Observation:
         g = self.session.get(object_id)
         w, h = int(camera.width), int(camera.height)
         vm, pm = camera.viewmatrix, camera.projection
@@ -103,11 +103,21 @@ class PerceptionRenderer:
         if "alpha" in channels:
             maps["alpha"] = main.alpha
         if "depth" in channels:
-            maps["depth"] = main.depth
-            vis = main.alpha > 0.05
-            if vis.any():
-                d = main.depth[vis]
+            from gsblender.renderer.pipeline import depth_space as default_space
+
+            space = depth_space or default_space(camera)
+            if space not in ("camera", "image"):
+                raise GSBlenderError(f"unknown depth space {space!r}", code="bad_option")
+            dep = np.asarray(main.depth)
+            # the raster's depth is the camera-space distance per pixel; the
+            # default delivers it in the image frame, like every other map
+            maps["depth"] = dep if space == "image" else dep[::-1, ::-1]
+            shown = np.asarray(main.alpha) > 0.05
+            stats["depth_range"] = [0.0, 0.0]
+            if shown.any():
+                d = np.asarray(maps["depth"])[shown]
                 stats["depth_range"] = [float(d.min()), float(d.max())]
+            stats["depth_space"] = space
         if "gaussian_id" in channels:
             maps["gaussian_id"] = main.gaussian_id
             stats["id_coverage"] = float((main.gaussian_id >= 0).mean())
@@ -287,12 +297,9 @@ class PerceptionRenderer:
                 g = arr if fmt == "exr" else np.repeat(arr[..., None], 3, axis=2)
                 ImageIO.save(path, np.clip(g, 0, 1))
             elif ch == "depth":
-                vis = arr > 0
-                norm = np.zeros_like(arr)
-                if vis.any():
-                    lo, hi = arr[vis].min(), arr[vis].max()
-                    norm = np.where(vis, 1.0 - (arr - lo) / max(hi - lo, 1e-9), 1.0)
-                ImageIO.save(path, norm)
+                # metres, not a normalised picture: a depth map is data, and a
+                # consumer (back-projection, occlusion) needs the numbers
+                ImageIO.save(path, arr.astype(np.float32))
             else:
                 ImageIO.save(path, arr)
             art.append(Artifact(kind=ch, path=str(path)))

@@ -14,9 +14,14 @@ Example::
     sdk.create_region("handle", polygon=[[...]])
     sdk.set_material(target="region", region_id="handle", metallic=0.9, roughness=0.25)
     sdk.evaluate_region_quality("handle")
+
+Conventions -- fixed once, shared by every tool, the MCP server, the HTTP API and
+the Blender side.  ``sdk.conventions()`` returns the same text as a dict.
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 import inspect
 from pathlib import Path
@@ -24,6 +29,43 @@ from typing import Any, Dict, List, Optional
 
 from gsblender.core.results import GSBlenderError, ToolResult
 from gsblender.core.session import Session, SessionConfig
+
+#: The platform conventions.  Agent runs on the kettle, mallard and hole-fill
+#: experiments each spent time re-deriving these from the code (and got the
+#: camera basis and the raster orientation wrong once), so they are stated here
+#: rather than only in each docstring.
+CONVENTIONS: Dict[str, str] = {
+    "units": "metres, radians unless a parameter name ends in _deg",
+    "world_frame": "right-handed, Z up; asset axes are whatever the reconstruction used "
+                   "(check render_normal / the projected point map before assuming)",
+    "camera_basis": "Blender camera: +X right, +Y up, -Z forward. Camera.viewmatrix is "
+                    "world-to-camera; core.mathutils.look_at(eye, target) builds the same "
+                    "matrix from a camera-to-world pose",
+    "projection": "gaussian_raster uses Camera.projection (P[0,0] = near/right, i.e. "
+                  "1/tan(fov/2)); Camera.intrinsics is the pixel intrinsics of the same camera",
+    "image_rows": "row 0 is the top of the image in every buffer and every file (PNG/EXR); "
+                  "rasterize() flips the clip-space buffer once for the caller",
+    "colour": "linear RGB in arrays and EXR; PNG artefacts are sRGB-encoded",
+    "sh": "sh_dc decodes as rgb = clip(0.2820948 * sh_dc + 0.5); sh_rest is channel-major "
+          "(R block, G block, B block)",
+    "quaternions": "wxyz, as stored in the PLY rot_0..3 columns; written normalised, read as-is",
+    "scale": "GaussianObject.scale is the linear per-axis scale in metres (the PLY stores "
+             "log-scale)",
+    "exr": "read_exr only reads uncompressed EXR; files written by Blender's default ZIP "
+           "codec need Blender (or an EXR reader) to decode",
+    "camera_id": "every tool that takes camera_id accepts a name, an id or the Camera object "
+                 "from get_camera()",
+    "lighting": "pipeline.render / render_current_scene / render_novel_lighting shade with the "
+                "environment and direct lights; session.perception.render (and render_rgb) "
+                "return the view-shaded SH colour and ignore the lighting state",
+    "materials": "albedo / roughness / metallic are physical PBR values; estimate_* are "
+                 "heuristics seeded from the view-independent SH colour -- check their output "
+                 "before relying on it for other asset types",
+    "frames": "camera pose is (position, target, up); set_camera_pose(position=, target=) for "
+              "predictable views",
+    "coverage": "alpha > 0.02 is the splat footprint, so the pixel size matters: a splat "
+                "smaller than a pixel reads as an alpha gap no matter how many there are",
+}
 
 
 class GSBlender:
@@ -46,15 +88,35 @@ class GSBlender:
         return {"object": g.name, "representation": g.representation, "gaussian_count": g.count,
                 "bounds": g.bounds(), "source": str(path)}
 
-    def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None) -> Dict[str, Any]:
+    def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None,
+                   sidecar: bool = True) -> Dict[str, Any]:
+        """Write the asset; with ``sidecar`` also its provenance and regions.
+
+        A PLY holds gaussians + material columns only, so the regions and the
+        ``metadata`` an agent wrote (``albedo_source``, region structure) would
+        be gone after ``load_asset``.  Two JSON files next to it restore them:
+        ``<name>.gsblender.json`` (metadata) and ``<name>.gsblender.regions.json``
+        (also importable alone with ``import_region_annotations``).
+        """
         g = self.session.get(object_id)
         out = Path(path) if path else (self.session.artifact_dir("assets") /
                                        f"{g.name}.{'ply' if format in (None, 'ply') else format}")
         g.save(out)
-        return {"object": g.name, "path": str(out), "gaussian_count": g.count}
+        result = {"object": g.name, "path": str(out), "gaussian_count": g.count, "sidecar": None, "regions": None}
+        if sidecar:
+            result["sidecar"] = str(g.save_sidecar(out))
+            if g.name in self.session.regions:
+                result["regions"] = self.session.interop.save_region_annotations(
+                    path=out.with_name(out.stem + ".gsblender.regions.json"), object_id=g.name)["path"]
+        return result
 
     def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
         return tool_specs(group, layer)
+
+    @staticmethod
+    def conventions() -> Dict[str, str]:
+        """Coordinate, colour, image and lighting conventions shared by every tool."""
+        return dict(CONVENTIONS)
 
     def close(self) -> None:
         """Drop cached/derived arrays and close the session directory."""
@@ -147,7 +209,8 @@ class GSBlender:
     def select_all_gaussians(self, object_id=None): return self.session.selection.select_all_gaussians(object_id)
     def select_gaussian_by_id(self, ids, object_id=None, add=False): return self.session.selection.select_gaussian_by_id(ids, object_id, add)
     def select_gaussians_by_bounds(self, min_corner=None, max_corner=None, center=None, radius=None, object_id=None, add=False):
-        return self.session.selection.select_gaussians_by_bounds(min_corner, max_corner, object_id, add, center, radius)
+        return self.session.selection.select_gaussians_by_bounds(
+            min_corner, max_corner, object_id=object_id, add=add, center=center, radius=radius)
     def select_gaussians_by_position(self, axis="z", low=None, high=None, object_id=None, add=False):
         return self.session.selection.select_gaussians_by_position(axis, low, high, object_id, add)
     def select_gaussians_by_normal(self, direction=(0, 0, 1), max_angle_deg=30.0, object_id=None, add=False):
@@ -182,11 +245,59 @@ class GSBlender:
             mask = self.session.selection.mask(g.name)
         return self.session.region_manager.create_region(region_id, indices, mask, object_id, kind, parent,
                                                          description, **kw)
-    def merge_regions(self, names, new_name=None, object_id=None): return self.session.region_manager.merge_regions(names, new_name, True, object_id)
+    def list_regions(self, object_id=None):
+        """GS-26: the regions of ``object_id`` (or of every object), by name.
+
+        ``get_object_info(...)["regions"]`` lists names only and only for one
+        object; a plan that just built regions asks what exists and what each
+        covers before it edits.
+        """
+        names = [object_id] if object_id is not None else list(self.session.objects)
+        out = {"objects": {}}
+        for name in names:
+            rs = self.session.regions.get(name)
+            if rs is None:
+                out["objects"][name] = []
+                continue
+            g = self.session.get(name)
+            regs = []
+            for space in (rs.material, rs.component):
+                for r in space.values():
+                    stats = r.stats(g)
+                    regs.append({"name": r.name, "kind": r.kind, "parent": r.parent,
+                                 "count": stats["count"], "ratio": stats["ratio"]})
+            out["objects"][name] = regs
+        if object_id is not None:
+            out["object"], out["regions"] = object_id, out["objects"].get(object_id, [])
+        return out
+
+    def merge_regions(self, names=None, new_name=None, object_id=None, *, region_ids=None, region_id=None):
+        """GS-17: merge regions; ``delete_sources`` is implied.
+
+        ``names`` is the positional list; a planner that reads the catalogue
+        tends to write ``region_ids=[...]`` (and, for two regions,
+        ``region_id="a"``) -- both are read as the list to merge.
+        """
+        if names is None:
+            names = region_ids if region_ids is not None else region_id
+        if names is None:
+            raise GSBlenderError("merge_regions needs the regions to merge (names=[...] or region_ids=[...])",
+                                 code="bad_argument")
+        if isinstance(names, str):
+            names = [names]
+        names = list(names)
+        return self.session.region_manager.merge_regions(names, new_name, True, object_id)
     def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
-    def rename_region(self, region_id, new_name, object_id=None): return self.session.region_manager.rename_region(region_id, new_name, object_id)
+    def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
+        """GS-20: rename a region.  ``old_id`` / ``new_id`` are the catalogue-style
+        spelling of ``region_id`` / ``new_name``."""
+        region_id = region_id if region_id is not None else old_id
+        new_name = new_name if new_name is not None else new_id
+        if region_id is None or new_name is None:
+            raise GSBlenderError("rename_region needs region_id/old_id and new_name/new_id", code="bad_argument")
+        return self.session.region_manager.rename_region(region_id, new_name, object_id)
     def get_region_info(self, region_id, object_id=None): return self.session.region_manager.get_region_info(region_id, object_id)
     def get_region_statistics(self, region_id, object_id=None): return self.session.region_manager.get_region_statistics(region_id, object_id)
     def get_region_neighbors(self, region_id, object_id=None): return self.session.region_manager.get_region_neighbors(region_id, object_id)
@@ -203,7 +314,9 @@ class GSBlender:
     def get_material_distribution(self, object_id=None, region_id=None): return self.session.materials.get_material_distribution(object_id, region_id)
     def get_material_histogram(self, field="roughness", bins=32, object_id=None, region_id=None):
         return self.session.materials.get_material_histogram(field, bins, object_id, region_id)
-    def get_material_uncertainty(self, object_id=None, region_id=None): return self.session.materials.get_material_uncertainty(object_id, region_id)
+    def get_material_uncertainty(self, object_id=None, region_id=None):
+        """ME-14: confidence statistics; ``available=False`` before any pass wrote one."""
+        return self.session.materials.get_material_uncertainty(object_id, region_id)
 
     def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
@@ -233,10 +346,16 @@ class GSBlender:
     def normalize_material(self, indices=None, object_id=None, region_id=None): return self.session.materials.normalize_material(indices, object_id, region_id)
     def set_material_prior(self, region_id=None, albedo=None, roughness=None, metallic=None, object_id=None, strength=1.0):
         return self.session.materials.set_material_prior(albedo, roughness, metallic, region_id, object_id, strength)
-    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None):
-        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id)
-    def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8):
-        return self.session.materials.smooth_material(region_id, object_id, strength, iterations, k)
+    def set_parameter_constraint(self, field="roughness", low=0.0, high=1.0, region_id=None, object_id=None,
+                                 apply=True):
+        """ME-20: a standing range for ``field``; ``apply`` also clips the rows now."""
+        return self.session.materials.set_parameter_constraint(field, low, high, region_id, object_id, apply)
+    def smooth_material(self, region_id=None, object_id=None, strength=0.5, iterations=2, k=8,
+                        fields=("albedo", "roughness", "metallic"), max_angle_deg=60.0,
+                        include_unobserved_only=False):
+        return self.session.materials.smooth_material(
+            region_id, object_id, strength, iterations, k,
+            max_angle_deg=max_angle_deg, fields=fields, include_unobserved_only=include_unobserved_only)
     def preserve_boundary(self, region_id, object_id=None): return self.session.materials.preserve_boundary(region_id, object_id=object_id)
     def enforce_region_consistency(self, region_id=None, object_id=None): return self.session.materials.enforce_region_consistency(region_id, object_id)
     def detect_material_outliers(self, region_id=None, object_id=None): return self.session.materials.detect_material_outliers(region_id, object_id)
@@ -246,10 +365,32 @@ class GSBlender:
 
     def classify_material(self, region_id=None, object_id=None): return self.session.materials.classify_material(region_id, object_id)
     def estimate_albedo(self, region_id=None, object_id=None): return self.session.materials.estimate_albedo(region_id, object_id)
+    def estimate_sh_base_colour(self, object_id=None, region_id=None, num_views=12, resolution=256,
+                                elevations=None, remove_specular=True, min_confidence=0.0):
+        """ME-35: base colour from the SH's multi-view appearance (occlusion aware).
+
+        The pass renders every orbit view, so it runs before ``execute_action``
+        opens the edit; the write itself goes through the action log.
+        """
+        return self.session.materials.estimate_sh_base_colour(
+            object_id, region_id, num_views=num_views, resolution=resolution,
+            elevations=elevations, remove_specular=remove_specular, min_confidence=min_confidence)
     def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
     def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
-    def reconstruct_material(self, object_id=None, region_id=None): return self.session.materials.reconstruct_material(object_id, region_id)
-    def reconstruct_region_material(self, region_id, object_id=None): return self.session.materials.reconstruct_region_material(region_id, object_id)
+    def reconstruct_material(self, object_id=None, region_id=None, use_prior=True, iterations=2, smooth=True):
+        """ME-31 with its multi-view observation pass prepared up front.
+
+        The pass renders, and a render is not an approval-bearing edit, so it
+        runs before ``execute_action`` opens the edit and spends its token.
+        Without an approval this returns the approval recipe instead of raising
+        while reporting success.
+        """
+        g = self.session.get(object_id)
+        self.session.materials._observations(g)
+        return self.session.materials.reconstruct_material(object_id, region_id, use_prior, iterations, smooth)
+
+    def reconstruct_region_material(self, region_id, object_id=None):
+        return self.session.materials.reconstruct_region_material(region_id, object_id)
     def fuse_multiview_material(self, object_id=None, region_id=None, num_views=12):
         return self.session.materials.fuse_multiview_material(object_id, region_id, num_views)
     def estimate_material_confidence(self, object_id=None, region_id=None, num_views=12):
@@ -270,11 +411,15 @@ class GSBlender:
         return self.session.geometry.transform_region(region_id, translation, rotation_deg, scale, pivot, object_id)
     def delete_gaussians(self, indices=None, object_id=None, region_id=None):
         return self.session.geometry.delete_gaussians(indices, object_id, region_id)
-    def duplicate_gaussians(self, indices=None, object_id=None, region_id=None, offset=(0, 0, 0)):
-        return self.session.geometry.duplicate_gaussians(indices, object_id, region_id, offset)
+    def duplicate_gaussians(self, indices=None, object_id=None, region_id=None, offset=(0, 0, 0),
+                            positions=None, attribute_offsets=None):
+        return self.session.geometry.duplicate_gaussians(
+            indices, object_id, region_id, offset, positions=positions,
+            attribute_offsets=attribute_offsets)
     def filter_gaussians(self, predicate="opacity", low=None, high=None, action="select", object_id=None, region_id=None):
         return self.session.geometry.filter_gaussians(predicate, low, high, action, object_id, region_id)
-    def repair_gaussians(self, object_id=None): return self.session.geometry.repair_gaussians(object_id)
+    def repair_gaussians(self, object_id=None, max_scale_ratio=600.0, min_opacity=0.005, clamp_scales=True):
+        return self.session.geometry.repair_gaussians(object_id, max_scale_ratio, min_opacity, clamp_scales)
     def get_disk_normal(self, object_id=None, region_id=None): return self.session.geometry.get_disk_normal(object_id, region_id)
     def set_disk_normal(self, normals, indices=None, object_id=None, region_id=None):
         return self.session.geometry.set_disk_normal(normals, indices, object_id, region_id)
@@ -289,22 +434,41 @@ class GSBlender:
     def repair_surface_orientation(self, object_id=None, region_id=None):
         return self.session.geometry.repair_surface_orientation(object_id, region_id)
     def check_surface_coverage(self, object_id=None, region_id=None): return self.session.geometry.check_surface_coverage(object_id, region_id)
-    def validate_material_geometry(self, region_id, object_id=None):
+    def fill_surface_holes(self, object_id=None, cameras=None, num_views=24, elevations=None,
+                           resolution=768, max_hole_radius=None, exclusion_regions=None,
+                           max_added_ratio=0.5, verify=True):
+        return self.session.geometry.fill_surface_holes(object_id, cameras, num_views, elevations,
+                                                        resolution, max_hole_radius, exclusion_regions,
+                                                        max_added_ratio, verify)
+    def measure_surface_coverage(self, object_id=None, cameras=None, num_views=24, elevations=None,
+                                 resolution=1024, alpha_threshold=0.999, spread=0):
+        return self.session.geometry.measure_surface_coverage(object_id, cameras, num_views, elevations,
+                                                             resolution, alpha_threshold, spread)
+    def validate_material_geometry(self, region_id=None, object_id=None):
+        """Geometry/material pre-flight; without ``region_id`` it is the whole object.
+
+        An **empty region** fails with an explanation (``size`` check): a region
+        that covers nothing is not ready for material work, and every later
+        edit on it would write nothing without saying so.
+        """
         return self.session.geometry.validate_material_geometry(region_id, object_id)
 
     # ------------------------------------------------------------------ PR
-    def render_current_scene(self, camera_id=None, object_id=None, channels=("rgb",)):
-        return self.session.pipeline.render_current_scene(camera_id, object_id, channels)
+    def render_current_scene(self, camera_id=None, object_id=None, channels=("rgb",), save=True):
+        return self.session.pipeline.render_current_scene(camera_id, object_id, channels, save=save)
     def render_material_preview(self, object_id=None, region_id=None, camera_id=None):
         return self.session.pipeline.render_material_preview(object_id, region_id, camera_id)
     def render_novel_view(self, camera_id=None, position=None, target=None, object_id=None):
         return self.session.pipeline.render_novel_view(camera_id, position, target, object_id)
-    def render_novel_lighting(self, camera_id=None, preset=None, hdri=None, intensity=None, object_id=None):
-        return self.session.pipeline.render_novel_lighting(camera_id, preset, hdri, intensity, object_id)
+    def render_novel_lighting(self, camera_id=None, preset=None, hdri=None, intensity=None, object_id=None,
+                              channels=("rgb",), save=True, restore=True):
+        return self.session.pipeline.render_novel_lighting(camera_id, preset, hdri, intensity, object_id,
+                                                           channels=channels, save=save, restore=restore)
     def render_region_closeup(self, region_id, object_id=None, resolution=(1024, 1024)):
         return self.session.pipeline.render_region_closeup(region_id, object_id, resolution)
-    def render_aov(self, camera_id=None, channels=("rgb", "depth", "normal"), object_id=None, physical=False):
-        return self.session.pipeline.render_aov(camera_id, channels, object_id, physical=physical)
+    def render_aov(self, camera_id=None, channels=("rgb", "depth", "normal"), object_id=None, physical=False,
+                   save=True):
+        return self.session.pipeline.render_aov(camera_id, channels, object_id, physical=physical, save=save)
     def set_render_quality(self, level="medium"): return self.session.pipeline.set_render_quality(level)
     def set_sampling(self, samples=1): return self.session.pipeline.set_sampling(samples)
     def get_render_statistics(self): return self.session.pipeline.get_render_statistics()
@@ -352,6 +516,10 @@ class GSBlender:
     def render_brdf_components(self, camera_id=None, object_id=None):
         out = {comp: self._component_render(comp, camera_id, object_id) for comp in ("diffuse", "specular", "full")}
         out["brdf"] = self._irgs().brdf.describe()
+        # the same footprint every other render_* reports, so a caller can read
+        # the components and the frame together
+        out["stats"] = dict(out["full"].get("stats") or {})
+        out["stats"]["components"] = ["diffuse", "specular", "full"]
         return out
     def render_full_equation(self, camera_id=None, object_id=None):
         return self._component_render("full", camera_id, object_id)
@@ -394,9 +562,11 @@ class GSBlender:
 
     # ------------------------------------------------------------------ HC
     def get_operation_history(self, limit=50, action=None): return self.session.actions.get_operation_history(limit, action)
-    def get_operation_detail(self, action_id): return self.session.actions.get_operation_detail(action_id)
+    def get_operation_detail(self, action_id=None, action=None, index=None):
+        return self.session.actions.get_operation_detail(action_id, action=action, index=index)
     def undo_action(self): return self.session.actions.undo_action()
     def redo_action(self): return self.session.actions.redo_action()
+    def restore_previous(self): return self.session.actions.restore_previous()
     def rollback_iteration(self, iteration): return self.session.actions.rollback_iteration(iteration)
     def create_checkpoint(self, name=None): return self.session.actions.create_checkpoint(name)
     def restore_checkpoint(self, name): return self.session.actions.restore_checkpoint(name)
@@ -409,6 +579,10 @@ class GSBlender:
     def stop_task(self): return self.session.control.stop_task()
     def set_iteration_limit(self, limit=None): return self.session.control.set_iteration_limit(limit)
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
+    def reset_operation_budget(self, budget=None):
+        """A fresh allowance for a run: forget the spend, and let a stopped task
+        edit again.  ``set_operation_budget`` only sets the total."""
+        return self.session.control.reset_budget(budget)
     def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
 
     def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None,
@@ -418,23 +592,38 @@ class GSBlender:
         Mutating calls pass the safety guard first (SF-03 .. SF-06): forbidden
         tools, protected regions, scope caps and, for destructive tools, a
         one-shot approval token (``approval=``).
+
+        The guard runs *inside* the tool, on the rows it actually resolves, so
+        an ``approval`` granted here is handed down to it as
+        ``session.pending_approval`` (and inherited by the edits the tool starts
+        itself).  The public ``GSBlender.<tool>(...)`` methods do not offer an
+        approval argument; for a destructive tool this and ``request_action_
+        approval`` are the supported path.
         """
         fn = getattr(self, action, None)
         if fn is None or action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         args = dict(args or {})
         safety = self.session.safety
-        approved = safety.begin_call(action, approval)
-        safety.running_approved.append(action)
-        self.session.pending_approval = approval if approved else None
-        self.session.pending_approval_action = action if approved else None
+        handed = safety.begin_call(action, approval)
+        # ``begin_call`` validates and returns the token; keep the raw one for
+        # the guard that actually spends it
+        handed = handed or approval
+        self.session.pending_approval = handed
+        self.session.pending_approval_action = action if handed else None
         n_actions = len(self.session.actions.records)
         try:
-            safety.guard(action, args, approval)
             result = fn(**args)
+            if isinstance(result, ToolResult):
+                if verify is not None and callable(verify):
+                    checked = bool(verify(result.result, self))
+                    result.verified, result.accepted = checked, checked is not False
+                    if checked is False:
+                        result.warnings.append("verification failed; change rolled back")
+                    if checked is False and len(self.session.actions.records) > n_actions:
+                        self.session.actions.undo_action()
+                return result
         finally:
-            safety.running_approved.pop()
-            safety.approval_actions.clear()
             self.session.pending_approval = None
             self.session.pending_approval_action = None
         action_id = result.get("action_id") if isinstance(result, dict) else None
@@ -466,7 +655,18 @@ class GSBlender:
     def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
-    def convert_gaussian_representation(self, target="2DGS", object_id=None):
+    def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
+        """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
+        "3DGS"); a bare object name passed first is read as the object, since
+        no representation is named that.  ``representation=`` is the same
+        argument under the name the catalogue prints for it."""
+        if representation is not None:
+            target = representation
+        if isinstance(target, str) and target.upper() not in ("3DGS", "2DGS"):
+            if object_id is not None:
+                raise GSBlenderError(f"target must be 3DGS or 2DGS, not {target!r}",
+                                     code="bad_argument")
+            object_id, target = target, "2DGS"
         return self.session.interop.convert_gaussian_representation(target, object_id)
 
     def export_material_metadata(self, path=None, object_id=None):
@@ -475,7 +675,18 @@ class GSBlender:
     def export_region_annotations(self, path=None, object_id=None):
         return self.session.interop.save_region_annotations(path, object_id)
 
+    def import_region_annotations(self, path, object_id=None, rename_existing=False):
+        return self.session.interop.import_region_annotations(path, object_id, rename_existing)
+
     def validate_asset_compatibility(self, spec=None, required=None, object_id=None):
+        """IO-06: is this asset loadable by a consumer with ``required`` needs?
+
+        ``spec`` is a spec dict *or* a path to a ``.spec.json``; when it is a
+        bare string that is the usual SDK object-name shorthand, it names the
+        object to describe rather than a file to read.
+        """
+        if isinstance(spec, str) and not spec.lower().endswith(".json") and object_id is None:
+            object_id, spec = spec, None
         return self.session.interop.validate_asset_compatibility(spec, required, object_id)
 
     def describe_asset_file(self, path):
@@ -663,7 +874,26 @@ class GSBlender:
     def trace_surface_path(self, start, end, object_id=None, max_steps=100000):
         return self.session.surface.trace_surface_path(start, end, object_id, max_steps)
 
-    def get_surface_geodesic_distance(self, source, object_id=None, max_nodes=200000):
+    def get_surface_geodesic_distance(self, source=None, object_id=None, max_nodes=200000, *,
+                                      point=None, index=None):
+        """GB-07: distance from one gaussian across the surface.
+
+        ``source`` is a row or a stable id.  A planner that has a position
+        writes ``point=`` (the nearest gaussian is the source) and one that
+        counted rows writes ``index=``; both name the same gaussian.
+        """
+        if source is None and point is not None:
+            g = self.session.get(object_id)
+            from gsblender.core.pointcloud import knn
+
+            _, nb = knn(np.asarray(g.position, np.float64), np.asarray([point], np.float64), 1)
+            source = int(np.asarray(nb).reshape(-1)[0])
+        if source is None and index is not None:
+            source = int(index)
+        if source is None:
+            raise GSBlenderError("get_surface_geodesic_distance needs the source gaussian "
+                                 "(source=<row or stable id>, index=<row> or point=[x, y, z])",
+                                 code="bad_argument")
         return self.session.surface.get_surface_geodesic_distance(source, object_id, max_nodes)
 
     def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
@@ -784,6 +1014,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "select_by_text_prompt": _spec("GS-14", "selection", "semantic", "sdk", "Select with a natural language prompt.", requires="text-promptable segmenter"),
     "select_by_reference_image": _spec("GS-15", "selection", "semantic", "sdk", "Select using a reference image.", requires="matching embedder"),
     "create_region": _spec("GS-16", "selection", "region", "sdk", "Create a material/component region from a selection, mask or polygon."),
+    "list_regions": _spec("GS-26", "selection", "region", "sdk", "Every region of an object (or of the scene) with what it covers."),
     "merge_regions": _spec("GS-17", "selection", "region", "sdk", "Merge regions."),
     "split_region": _spec("GS-18", "selection", "region", "sdk", "Split a region by connectivity / material / position."),
     "delete_region": _spec("GS-19", "selection", "region", "sdk", "Delete a region definition."),
@@ -822,6 +1053,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "compare_material_versions": _spec("ME-26", "material", "advanced", "sdk", "Compare material versions / checkpoints."),
     "classify_material": _spec("ME-27", "material", "reconstruct", "sdk", "Classify the material type of a region."),
     "estimate_albedo": _spec("ME-28", "material", "reconstruct", "sdk", "Estimate albedo (remove specular SH).", mutates=True),
+    "estimate_sh_base_colour": _spec("ME-35", "material", "reconstruct", "sdk",
+                                     "SH -> base colour from the views that show each splat.", mutates=True),
     "estimate_roughness": _spec("ME-29", "material", "reconstruct", "sdk", "Estimate roughness.", mutates=True),
     "estimate_metallic": _spec("ME-30", "material", "reconstruct", "sdk", "Estimate metallic.", mutates=True),
     "reconstruct_material": _spec("ME-31", "material", "reconstruct", "sdk", "Full material reconstruction.", mutates=True),
@@ -846,7 +1079,13 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "estimate_surface_normal": _spec("GE-15", "geometry", "2dgs", "sdk", "Re-estimate normals by local PCA.", mutates=True),
     "detect_surface_inconsistency": _spec("GE-16", "geometry", "2dgs", "sdk", "Detect inconsistent normals."),
     "repair_surface_orientation": _spec("GE-17", "geometry", "2dgs", "sdk", "Flip wrong-facing normals.", mutates=True),
-    "check_surface_coverage": _spec("GE-18", "geometry", "2dgs", "sdk", "Surface occupancy check."),
+    "check_surface_coverage": _spec("GE-18", "geometry", "2dgs", "sdk",
+                                    "Bounding-box voxel occupancy (volume statistic, not surface closure)."),
+    "fill_surface_holes": _spec("GE-21", "geometry", "edit", "sdk",
+                                "Complete under-covered surface by appending tangent-plane copies of the "
+                                "source splats; real openings are reported, not filled.", mutates=True),
+    "measure_surface_coverage": _spec("GE-20", "geometry", "evaluate", "sdk",
+                                      "Rendered surface coverage: solid / empty fraction of the silhouette over orbit views."),
     "validate_material_geometry": _spec("GE-19", "geometry", "validate", "sdk", "Pre-flight checks for a region edit."),
     # Rendering
     "render_current_scene": _spec("PR-01", "rendering", "render", "sdk", "Physically shaded render of the current view."),
@@ -909,6 +1148,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "export_gaussian_asset": _spec("IO-02", "interop", "export", "sdk", "Write gaussians and the asset spec.", mutates=True),
     "convert_gaussian_representation": _spec("IO-03", "interop", "convert", "sdk", "3DGS <-> 2DGS conversion.", mutates=True),
     "export_material_metadata": _spec("IO-04", "interop", "export", "sdk", "Per-region PBR values and BRDF adapter.", mutates=True),
+    "import_region_annotations": _spec("IO-05b", "interop", "import", "sdk",
+                                       "Read back region annotations written by export_region_annotations.", mutates=True),
     "export_region_annotations": _spec("IO-05", "interop", "export", "sdk", "Region names, semantics and gaussian ids.", mutates=True),
     "validate_asset_compatibility": _spec("IO-06", "interop", "validate", "sdk", "Can a consumer's requirements load this asset?"),
     "describe_asset_file": _spec("IO-07", "interop", "validate", "sdk", "Inspect a file without loading it."),
@@ -982,6 +1223,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "get_operation_history": _spec("HC-01", "history", "history", "sdk", "List recorded operations."),
     "get_operation_detail": _spec("HC-02", "history", "history", "sdk", "Details of one operation."),
     "undo_action": _spec("HC-03", "history", "history", "sdk", "Undo the last action."),
+    "restore_previous": _spec("HC-20", "history", "history", "sdk", "Undo a restore_checkpoint: the state it replaced."),
     "redo_action": _spec("HC-04", "history", "history", "sdk", "Redo the last undone action."),
     "rollback_iteration": _spec("HC-05", "history", "history", "sdk", "Rollback to an iteration."),
     "create_checkpoint": _spec("HC-06", "history", "checkpoint", "sdk", "Snapshot the current state."),
@@ -997,6 +1239,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "validate_action": _spec("HC-16", "history", "control", "sdk", "Dry validation of an action."),
     "execute_action": _spec("HC-17", "history", "control", "sdk", "Run an action transactionally."),
     "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
+    "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
 }
 
 TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}
@@ -1015,7 +1258,12 @@ def tool_names(group: Optional[str] = None, layer: Optional[str] = None) -> List
 
 
 def tool_specs(group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Task-oriented tool catalogue with plan ids and signatures."""
+    """Task-oriented tool catalogue with plan ids and signatures.
+
+    The conventions every tool shares (camera basis, image orientation, colour
+    space, lighting paths) are *not* repeated per tool: read
+    :data:`CONVENTIONS` / ``GSBlender.conventions()`` once.
+    """
     out = []
     for name, spec in TOOL_SPECS.items():
         fn = getattr(GSBlender, name, None)

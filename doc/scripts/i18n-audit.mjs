@@ -65,6 +65,9 @@ for (const name of toolMissing) console.log('  MISSING TOOL ' + name)
 // Descriptions are rendered as `t(tool.description)`, i.e. looked up by the
 // English text. Every tools.json description must therefore also be reachable
 // from the Chinese dictionary (i18n-zh.ts or the inverted tools-cn.ts).
+// The reverse lookup works in both languages: TOOL_TEXT_EN (to show English) and
+// TOOL_TEXT_ZH (built from tools-cn.ts in vite.config.ts, so the Chinese page
+// reads the Chinese description).
 const descMissing = toolsJson
   .filter((tool) => !translated.has(tool.description) && !toolCn.has(tool.name))
   .map((tool) => tool.name)

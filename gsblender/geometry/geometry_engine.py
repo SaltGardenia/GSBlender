@@ -22,6 +22,26 @@ from gsblender.core.pointcloud import knn
 from gsblender.core.results import GSBlenderError
 
 
+def _coverage_summary(cov: Dict[str, Any]) -> Dict[str, float]:
+    keys = ("solid_fraction", "empty_fraction", "mean_alpha")
+    return {k: float(cov.get(k, 0.0)) for k in keys}
+
+
+def _rotation_to_z(normals: np.ndarray) -> np.ndarray:
+    """wxyz quaternions taking the local +Z axis onto each unit ``normal``."""
+    tgt = np.asarray(normals, dtype=np.float64)
+    tgt = tgt / np.maximum(np.linalg.norm(tgt, axis=1, keepdims=True), 1e-12)
+    z = np.zeros_like(tgt)
+    z[:, 2] = 1.0
+    c = np.clip(np.sum(z * tgt, axis=1), -1.0, 1.0)
+    axis = np.cross(z, tgt)
+    s = np.linalg.norm(axis, axis=1)
+    axis = np.where(s[:, None] > 1e-9, axis / np.maximum(s[:, None], 1e-9), np.array([1.0, 0.0, 0.0]))
+    half = np.arccos(c) * 0.5
+    return np.stack([np.cos(half), axis[:, 0] * np.sin(half), axis[:, 1] * np.sin(half),
+                     axis[:, 2] * np.sin(half)], axis=1)
+
+
 class GeometryEngine:
     def __init__(self, session):
         self.session = session
@@ -53,20 +73,33 @@ class GeometryEngine:
             return pending
         return None
 
-    def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None) -> Dict[str, Any]:
+    def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None,
+              before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         # the safety layer can refuse the edit before anything is touched; a
         # destructive call may arrive with an approval token (``approval=``)
         # a destructive edit may arrive under an approval handed down by
         # ``execute_action``; nested edits inherit it (``running_approved``),
         # which is only true while *another* edit is on the stack
+        self.session.control.gate_edit(action, object_id or self.session.active_object)
         token = self._pending_token(action)
+        # no outer call handed one down: if this tool itself was granted one it
+        # stands on it; only a token that exists is spent
+        name = object_id or self.session.active_object
+        claimed = token is None and not self.session.safety.running_approved
+        if claimed:
+            token = self.session.safety.claim_approval(action, name)
         guard_args = {"indices": np.asarray(idx)}
-        if object_id is not None:
+        if name is not None:
             # the guard must look at the object the edit was resolved on, not
             # at whatever happens to be active
-            guard_args["object_id"] = object_id
-        self.session.safety.guard(action, guard_args, token)
-        before = self.session.actions.snapshot()
+            guard_args["object_id"] = name
+        safety = self.session.safety
+        if safety.is_destructive(action) and token is None and not safety.running_approved:
+            # nothing was granted for this direct call
+            safety.refuse_without_approval(action, guard_args, name)
+        safety.guard(action, guard_args, token, inherited=bool(safety.running_approved), target=name)
+        if before is None:
+            before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
         try:
             out = fn()
@@ -234,18 +267,36 @@ class GeometryEngine:
 
     def delete_gaussians(self, indices=None, object_id: Optional[str] = None,
                          region_id: Optional[str] = None) -> Dict[str, Any]:
-        """GE-07: mark gaussians deleted (compacted lazily; ids stay stable until then)."""
+        """GE-07: mark gaussians deleted (compacted lazily; ids stay stable until then).
+
+        The rows are not removed, only flagged: the flag is part of the record
+        so ``undo_action`` brings them back.
+        """
         g, idx = self._resolve(object_id, region_id, indices)
+        deleted_before = np.array(g.deleted)
 
         def fn():
             n = g.delete(idx)
             return {"deleted": n, "remaining": int((~g.deleted).sum())}
 
-        return self._edit("delete_gaussians", region_id or g.name, idx, fn)
+        action = "delete_gaussians"
+        before = self.session.actions.snapshot()
+        before[g.name]["_deleted"] = deleted_before
+        return self._edit(action, region_id or g.name, idx, fn, object_id=g.name, before=before)
 
     def duplicate_gaussians(self, indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
-                            offset=(0.0, 0.0, 0.0)) -> Dict[str, Any]:
-        """GE-08: append copies of the selected gaussians (ids of copies = appended tail)."""
+                            offset=(0.0, 0.0, 0.0), positions=None,
+                            attribute_offsets: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GE-08: append copies of the selected gaussians (ids of copies = appended tail).
+
+        ``offset`` is one vector added to every copy.  ``positions`` places the
+        copies one by one (same order as ``indices``) and replaces ``offset``.
+        ``attribute_offsets`` adds per-copy deltas to any copyable attribute --
+        ``rotation`` (quaternions), ``scale`` (multiplied), ``opacity`` (added
+        then clipped) and ``normal``.  Splat completion needs per-point
+        placement; a uniform offset alone leaves the new splats stacked on
+        their sources.
+        """
         g, idx = self._resolve(object_id, region_id, indices)
         if len(idx) == 0:
             return {"duplicated": 0}
@@ -253,10 +304,16 @@ class GeometryEngine:
         def fn():
             sub = g.subset(idx)
             n0 = g.count
-            g.position = np.concatenate([g.position, sub.position + np.asarray(offset, float)])
+            if positions is not None:
+                pos = np.asarray(positions, dtype=np.float64)
+                if pos.shape != (len(idx), 3):
+                    raise GSBlenderError(f"positions must be ({len(idx)}, 3), got {pos.shape}", code="bad_shape")
+            else:
+                pos = sub.position + np.asarray(offset, float)
+            g.position = np.concatenate([g.position, pos.astype(np.float32)])
             g.rotation = np.concatenate([g.rotation, sub.rotation])
             g.scale = np.concatenate([g.scale, sub.scale])
-            g.opacity = np.concatenate([g.opacity, sub.opacity])
+            g.opacity = np.concatenate([g.opacity, np.clip(sub.opacity, 0.0, 1.0)])
             g.sh_dc = np.concatenate([g.sh_dc, sub.sh_dc])
             if g.sh_rest.size:
                 g.sh_rest = np.concatenate([g.sh_rest, sub.sh_rest])
@@ -265,6 +322,31 @@ class GeometryEngine:
             g.metallic = np.concatenate([g.metallic, sub.metallic])
             if g.normal is not None:
                 g.normal = np.concatenate([g.normal, sub.normal])
+            tail = slice(n0, n0 + len(idx))
+            if attribute_offsets:
+                for name, delta in attribute_offsets.items():
+                    field = {"rotation_override": "rotation", "scale_override": "scale",
+                             "opacity_override": "opacity"}.get(name, name)
+                    arr = getattr(g, field, None)
+                    if arr is None:
+                        raise GSBlenderError(f"cannot offset {field!r}: the asset has no such field", code="bad_field")
+                    d = np.asarray(delta, dtype=arr.dtype)
+                    try:
+                        d = np.broadcast_to(d, arr[tail].shape)
+                    except ValueError:
+                        raise GSBlenderError(
+                            f"{name} offset of shape {d.shape} does not broadcast to {arr[tail].shape}",
+                            code="bad_shape") from None
+                    updated = arr.copy()
+                    if name.endswith("_override"):
+                        updated[tail] = d
+                    elif name == "scale":
+                        updated[tail] = np.maximum(arr[tail] * d, 1e-8)
+                    elif name == "opacity":
+                        updated[tail] = np.clip(arr[tail] + d, 0.0, 1.0)
+                    else:
+                        updated[tail] = arr[tail] + d
+                    setattr(g, field, updated)
             g.deleted = np.concatenate([g.deleted, np.zeros(len(idx), dtype=bool)])
             from gsblender.core.identity import new_ids, register_duplicates, ensure_lineage
 
@@ -273,7 +355,22 @@ class GeometryEngine:
             old_lin = g.lineage
             g.lineage = np.concatenate([old_lin, np.full((len(idx), old_lin.shape[1]), -1, dtype=np.int64)])
             register_duplicates(g, idx, np.arange(n0, n0 + len(idx)))
+            rs = self.session.regions.get(g.name)
+            if rs is not None:
+                # a copy belongs to whatever its source belonged to
+                rs.copies_appended(idx, np.arange(n0, n0 + len(idx)))
+            rs = self.session.regions.get(g.name)
+            if rs is not None:
+                # the copies belong to whatever the sources belonged to
+                rs.copies_appended(idx, np.arange(n0, n0 + len(idx)))
+            # appended rows change the median splat scale, which sizes the
+            # surfel footprint; the rasterizer keys that cache on it and would
+            # otherwise keep projecting the copies with the old value
             g.compute_covariance_scale()
+            floor = getattr(g, "_flat_radius", None)
+            if isinstance(floor, dict):
+                floor["n"] = -1
+            self.session._bump()
             return {"duplicated": int(len(idx)), "new_ids": [start, start + len(idx) - 1],
                     "row_range": [n0, n0 + len(idx) - 1]}
 
@@ -316,31 +413,115 @@ class GeometryEngine:
 
     def repair_gaussians(self, object_id: Optional[str] = None, max_scale_ratio: float = 600.0,
                          min_opacity: float = 0.005, clamp_scales: bool = True) -> Dict[str, Any]:
-        """GE-10: fix NaNs, degenerate (flat) gaussians, extreme scales, invisible splats."""
+        """GE-10: fix NaNs, sub-pixel splats, extreme scales and invisible splats.
+
+        A flat 2DGS surfel *is* the representation, so the "degenerate" scale
+        test is only *counted* there (``issues["flat_surfels"]``) and never
+        rewrites the disks.  Where a 3DGS ellipse has grown a spike the clamp
+        targets its **longest** axis; clamping every axis to ``med * 8`` would
+        shorten the legitimate ones and turn an ellipsoid into a flatter one.
+        """
         g = self.session.get(object_id)
 
         def fn():
             issues = {}
-            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(g.scale).all(1) | ~np.isfinite(g.rotation).all(1)
+            s = np.asarray(g.scale, dtype=np.float64)
+            bad = ~np.isfinite(g.position).all(1) | ~np.isfinite(s).all(1) | ~np.isfinite(g.rotation).all(1)
             issues["nonfinite"] = int(bad.sum())
-            ratio = g.scale.max(1) / np.maximum(g.scale.min(1), 1e-12)
+            ratio = s.max(1) / np.maximum(s.min(1), 1e-12)
             flat = ratio > max_scale_ratio
+            if getattr(g, "representation", "3DGS").upper() == "2DGS":
+                issues["flat_surfels"] = int(flat.sum())
+                flat = np.zeros_like(flat)
             issues["degenerate"] = int(flat.sum())
-            tiny = g.scale.max(1) < 1e-7
+            tiny = s.max(1) < 1e-7
             issues["subpixel"] = int(tiny.sum())
             invisible = g.opacity < min_opacity
             issues["invisible"] = int(invisible.sum())
             if clamp_scales and (flat | tiny).any():
-                s = np.array(g.scale)
-                med = float(np.median(s[np.isfinite(s)]))
-                s[tiny] = max(med * 1e-3, 1e-8)
-                hi = np.full(3, med * 8)
-                s[flat] = np.minimum(s[flat], hi)
-                g.scale = s
+                fixed = s.copy()
+                med = float(np.median(fixed[np.isfinite(fixed)]))
+                fixed[tiny] = max(med * 1e-3, 1e-8)
+                if flat.any():
+                    rows = np.nonzero(flat)[0]
+                    longest = np.argmax(fixed[rows], axis=1)
+                    fixed[rows, longest] = np.minimum(fixed[rows, longest], med * 8)
+                g.scale = fixed.astype(np.float32)
             n = g.delete(bad | tiny)
             return {"objects": g.name, "issues": issues, "deleted": int(n), "remaining": int((~g.deleted).sum())}
 
         return self._edit("repair_gaussians", g.name, np.zeros(0, np.int64), fn, object_id=g.name)
+
+    def _disk_basis(self, g, rows: np.ndarray, normals: np.ndarray) -> Dict[str, np.ndarray]:
+        """Scale and rotation for surfel copies: flat in the tangent plane of ``normal``.
+
+        The local frame is (t1, t2, n): the first two axes carry the source's
+        in-plane scales (swapped in order if that keeps the disk thinner along
+        z), the third is the thinnest axis.
+        """
+        src_scale = np.asarray(g.scale[rows], dtype=np.float64)
+        top2 = np.sort(src_scale, axis=1)[:, 1:]
+        if (top2[:, 0] > top2[:, 1]).all():
+            top2 = top2[:, ::-1]
+        thin = np.maximum(np.minimum(top2.min(axis=1), np.median(np.abs(g.scale))) * 0.2, 1e-7)
+        target = np.stack([top2[:, 0], top2[:, 1], thin], axis=1)
+        ratio = (target / np.maximum(src_scale, 1e-9)).astype(np.float32)
+        rotation = _rotation_to_z(normals)
+        return {"scale_ratio": ratio, "rotation": rotation.astype(np.float32)}
+
+    def fill_surface_holes(self, object_id: Optional[str] = None, cameras=None, num_views: int = 24,
+                           elevations=None, resolution: int = 768, max_hole_radius: Optional[float] = None,
+                           exclusion_regions=None, max_added_ratio: float = 0.5,
+                           verify: bool = True) -> Dict[str, Any]:
+        """GE-21: append splats where the rendered surface is under-covered.
+
+        The copies inherit the source splat's colour, opacity, scale and
+        material and are placed in its tangent plane; the originals are not
+        touched.  One action, so one undo removes the fill.  Real openings
+        (equivalent radius above ``max_hole_radius``, or a boundary that is not
+        one sheet) are reported and left empty.
+        """
+        from gsblender.geometry.coverage_metrics import measure_surface_coverage
+        from gsblender.geometry.surface_completion import fill_surface_holes as _plan
+
+        g = self.session.get(object_id)
+        plan = _plan(self.session, object_id=g.name, cameras=cameras, num_views=num_views,
+                     elevations=elevations, resolution=resolution, max_hole_radius=max_hole_radius,
+                     exclusion_regions=exclusion_regions, max_added_ratio=max_added_ratio)
+        cams = list(cameras) if cameras is not None else None
+        before = measure_surface_coverage(self.session, cams, object_id=g.name, num_views=num_views,
+                                          elevations=elevations, resolution=resolution) if verify else None
+        added = int(plan["added"])
+        n0 = g.count
+        added_rows = list(range(n0, n0))
+        if added:
+            src = plan["source_rows"]
+            # the copies become the splats themselves: they are re-oriented
+            # into the tangent plane (disk normal + a thin axis) and their
+            # rotation is the quaternion that maps local +Z onto that normal,
+            # so a copy renders with the same footprint as its source
+            prims = self._disk_basis(g, src, plan["normals"])
+            out = self.duplicate_gaussians(indices=src, positions=plan["positions"], object_id=g.name,
+                                           attribute_offsets={"scale": prims["scale_ratio"],
+                                                              "rotation_override": prims["rotation"]})
+            added_rows = list(range(n0, g.count))
+            if out.get("duplicated") != added:  # pragma: no cover - defensive
+                raise GSBlenderError("duplicate_gaussians appended a different number of rows",
+                                     code="inconsistent_state")
+        after = measure_surface_coverage(self.session, cams, object_id=g.name, num_views=num_views,
+                                         elevations=elevations, resolution=resolution) if verify else None
+        return {
+            "object": g.name,
+            "added": added,
+            "source_rows": added and [int(v) for v in plan["source_rows"]],
+            "added_rows": [int(v) for v in added_rows],
+            "holes": plan["holes"],
+            "openings": plan["openings"],
+            "spacing": float(plan["spacing"]),
+            "max_hole_radius": float(plan["max_hole_radius"]),
+            "coverage_before": None if before is None else _coverage_summary(before),
+            "coverage_after": None if after is None else _coverage_summary(after),
+        }
 
     # ------------------------------------------------------- GE-11 .. GE-18
     def _ensure_disk(self, g: GaussianObject) -> np.ndarray:
@@ -532,7 +713,12 @@ class GeometryEngine:
 
     def check_surface_coverage(self, object_id: Optional[str] = None, region_id: Optional[str] = None,
                                cells: int = 12) -> Dict[str, Any]:
-        """GE-18: occupancy of a voxel grid over the bounding box (surface gaps)."""
+        """GE-18: occupancy of a voxel grid over the bounding box.
+
+        This is a *volume* statistic: it says which cells of the bounding box
+        hold points, so densifying a surface barely moves it.  For "is the
+        surface closed in a render" use :meth:`measure_surface_coverage`.
+        """
         g, idx = self._resolve(object_id, region_id, None)
         if len(idx) == 0:
             return {"coverage": 0.0}
@@ -555,20 +741,45 @@ class GeometryEngine:
             "bbox_fill_ratio": float(occupied / cells_total),
             "sparse_cells": int((occ < np.median(occ) * 0.25).sum()),
             "mean_points_per_occupied_cell": float(occ.mean()),
+            "measures": "volume_occupancy",
+            "note": "volume statistic; use measure_surface_coverage for rendered surface closure",
         }
 
+    def measure_surface_coverage(self, object_id: Optional[str] = None, cameras=None, num_views: int = 24,
+                                 elevations=None, resolution: int = 1024,
+                                 alpha_threshold: float = 0.999, spread: int = 0) -> Dict[str, Any]:
+        """GE-19: rendered surface coverage over orbit views (solid / empty silhouette area)."""
+        from gsblender.geometry.coverage_metrics import measure_surface_coverage as _measure
+
+        g = self.session.get(object_id)
+        return _measure(self.session, cameras, object_id=g.name, num_views=num_views,
+                        elevations=elevations, resolution=resolution, alpha_threshold=alpha_threshold,
+                        spread=spread)
+
     # ----------------------------------------------------------- GE-19-ish
-    def validate_material_geometry(self, region_id: str, object_id: Optional[str] = None,
+    def validate_material_geometry(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
                                    check_normal: bool = True, check_surface_connectivity: bool = True,
                                    check_boundary: bool = True) -> Dict[str, Any]:
         """Geometry/material pre-flight checks used before a region edit is committed."""
         g = self.session.get(object_id)
-        rs = self.session.regions.get(g.name)
-        if rs is None:
-            raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
-        m = rs.mask(region_id)
-        idx = np.nonzero(m)[0]
+        if region_id is None:
+            # no region named: the checks apply to the whole object, which is
+            # what a caller without regions can still ask for
+            idx = np.nonzero(~g.deleted)[0]
+        else:
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise GSBlenderError(f"object {g.name!r} has no regions", code="no_regions")
+            m = rs.mask(region_id)
+            idx = np.nonzero(m)[0]
         result: Dict[str, Any] = {"region": region_id, "count": int(len(idx)), "checks": {}, "ok": True}
+        if len(idx) == 0:
+            # not a failure of the geometry: the region covers nothing, and an
+            # edit "on" it would silently write nothing.  Say what produced it.
+            result["ok"] = False
+            result["checks"]["size"] = {"ok": False, "message": "the region has no gaussians; "
+                                        "create it from a non-empty selection, mask or box"}
+            return result
         if len(idx) < 2:
             result["ok"] = False
             result["checks"]["size"] = {"ok": False, "message": "region is empty or trivially small"}
@@ -587,7 +798,7 @@ class GeometryEngine:
             result["checks"]["connectivity"] = {"ok": ok, "components": len(comps),
                                                 "sizes": sorted([len(c) for c in comps], reverse=True)[:5]}
             result["ok"] &= ok
-        if check_boundary:
+        if check_boundary and region_id is not None:
             from gsblender.core.selection_util import boundary_band
 
             band = boundary_band(g, m)

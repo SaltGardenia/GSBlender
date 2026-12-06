@@ -260,13 +260,84 @@ class InteropEngine:
                     "tags": reg.tags, "material_target": reg.material_target,
                     "gaussian_count": int(len(rows)),
                     "stable_ids": [int(v) for v in g.stable_id[rows].tolist()],
+                    # rows are what the importers below can rebuild without
+                    # assuming the stable ids survived a third-party re-export
+                    "rows": [int(v) for v in rows.tolist()],
                 }
         out = {"format": "gsblender/region-annotations/1", "object": g.name,
-               "regions": annotations}
+               "gaussian_count": int(g.count), "regions": annotations}
         p = Path(path) if path else self.session.artifact_dir("exports") / f"{g.name}.regions.json"
         p.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
         return {"object": g.name, "path": str(p), "regions": len(annotations),
                 "gaussians": int(sum(v["gaussian_count"] for v in annotations.values()))}
+
+    def import_region_annotations(self, path, object_id: Optional[str] = None,
+                                  rename_existing: bool = False) -> Dict[str, Any]:
+        """Read back what :meth:`save_region_annotations` wrote.
+
+        Regions are matched by ``rows`` when the annotation carries them,
+        otherwise by ``stable_ids``.  An existing region of the same name is
+        kept (and the import reports it) unless ``rename_existing`` asks for a
+        suffix instead of a silent overwrite.
+        """
+        from gsblender.selection.regions import Region
+
+        g = self.session.get(object_id)
+        p = Path(path)
+        if not p.exists():
+            raise GSBlenderError(
+                f"region annotations not found: {p}; write them with export_region_annotations(...) "
+                "or check the path", code="not_found")
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GSBlenderError(
+                f"{p} is not a region-annotation JSON ({exc}); write one with export_region_annotations(...)",
+                code="bad_format") from exc
+        if not isinstance(payload, dict) or "regions" not in payload:
+            raise GSBlenderError(
+                f"{p} has no 'regions' table; it is not one written by export_region_annotations()",
+                code="bad_format")
+        if payload.get("gaussian_count") != int(g.count):
+            raise GSBlenderError(
+                f"{p} was written for {payload.get('gaussian_count')} gaussians, object {g.name!r} has "
+                f"{int(g.count)}: the rows no longer line up (re-save the annotations from the current object)",
+                code="count_mismatch")
+        rs = self.session.region_manager.set_for(g.name)
+        ids = g.stable_id
+        restored, skipped, conflicts = [], [], []
+        for name, spec in (payload.get("regions") or {}).items():
+            if "rows" in spec:
+                rows = np.asarray(spec["rows"], dtype=np.int64)
+                rows = rows[(rows >= 0) & (rows < int(g.count))]
+            else:
+                wanted = np.asarray(spec.get("stable_ids", []), dtype=np.int64)
+                rows = np.nonzero(np.isin(ids, wanted))[0] if wanted.size else np.array([], np.int64)
+            if not rows.size:
+                skipped.append(name)
+                continue
+            target = name
+            if rs.exists(target):
+                if rename_existing:
+                    i = 2
+                    while rs.exists(f"{name}_{i}"):
+                        i += 1
+                    target = f"{name}_{i}"
+                else:
+                    conflicts.append(name)
+                    continue
+            mask = np.zeros(int(g.count), dtype=bool)
+            mask[rows] = True
+            kind = spec.get("kind") or "material"
+            rs._space(kind)[target] = Region(
+                name=target, kind=kind, parent=spec.get("parent"), mask=mask,
+                description=spec.get("description", ""), tags=dict(spec.get("tags") or {}),
+                material_target=dict(spec.get("material_target") or {}),
+            )
+            restored.append(target)
+        self.session._bump()
+        return {"object": g.name, "path": str(path), "restored": restored,
+                "skipped": skipped, "conflicts": conflicts, "regions": len(rs.material) + len(rs.component)}
 
     # ------------------------------------------------------------ IO-06
     def validate_asset_compatibility(self, spec=None, required=None, object_id: Optional[str] = None) -> Dict[str, Any]:

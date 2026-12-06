@@ -27,6 +27,27 @@ MATERIAL = "material"
 COMPONENT = "component"
 
 
+def _fit_mask(mask: np.ndarray, n: int, include_deleted: bool = False, g=None) -> np.ndarray:
+    """``mask`` laid over an object's ``n`` rows.
+
+    A mask written for an older layout (a compaction renumbers, a duplication
+    appends, a save crops) is laid over the current rows before anything is
+    indexed with it; rows that did not exist when the region was defined are
+    not in it.  Tombstones are dropped unless ``include_deleted``.
+    """
+    m = np.asarray(mask)
+    if len(m) != n:
+        grown = np.zeros(n, dtype=bool)
+        grown[:min(n, len(m))] = m[:n]
+        m = grown
+    if include_deleted or g is None:
+        return m
+    deleted = getattr(g, "deleted", None)
+    if deleted is not None and len(deleted) == n and bool(np.any(deleted)):
+        return m & ~np.asarray(deleted)
+    return m
+
+
 @dataclass
 class Region:
     name: str
@@ -40,7 +61,10 @@ class Region:
     material_target: Dict[str, Any] = field(default_factory=dict)
 
     def stats(self, g) -> Dict[str, Any]:
-        m = self.mask if self.mask is not None else np.zeros(g.count, dtype=bool)
+        # one path for every reader: a region cannot be 3000 in one report and
+        # 2997 in the next (tombstones are not part of it, rows added after it
+        # was defined are not in it)
+        m = np.zeros(g.count, dtype=bool) if self.mask is None else _fit_mask(self.mask, g.count, False, g)
         mat = g.material
         out = {
             "name": self.name,
@@ -109,21 +133,66 @@ class RegionSet:
         return list(self.material) + [f"{k} (component)" for k in self.component]
 
     def masks(self) -> Dict[str, np.ndarray]:
-        out = {k: r.mask for k, r in self.material.items() if r.mask is not None}
-        return out
+        return {k: self.mask(k) for k in self.material}
 
-    def mask(self, name: str) -> np.ndarray:
+    def copies_appended(self, sources: np.ndarray, new_rows: np.ndarray) -> None:
+        """Copies of ``sources`` now live at ``new_rows``: each joins its
+        source's regions.
+
+        ``duplicate_gaussians`` grows the object; without this a copy sits
+        outside every region, so a region edit or a region read still sees the
+        old count.  A copy inherits its source's membership -- the regions
+        describe the surface, and the copy is that surface again.
+        """
+        src = np.asarray(sources, dtype=np.int64)
+        dst = np.asarray(new_rows, dtype=np.int64)
+        if src.size == 0 or src.size != dst.size:
+            return
+        n = self.g.count
+        for space in (self.material, self.component):
+            for r in space.values():
+                # the region's own rows, *not* padded to the object's size:
+                # the copies were appended above the old row count
+                old = (np.zeros(0, dtype=bool) if r.mask is None
+                       else np.asarray(r.mask)[:n])
+                grown = np.zeros(n, dtype=bool)
+                if old.size:
+                    grown[:old.size] = old
+                keep = dst < n
+                grown[dst[keep]] = grown[src[keep]]
+                r.mask = grown & ~np.asarray(self.g.deleted)[:n]
+
+    def mask(self, name: str, include_deleted: bool = False) -> np.ndarray:
+        """The region's rows; ``delete_gaussians`` rows are not in it (they are
+        tombstones kept for ids until a compaction).
+
+        ``include_deleted`` asks for the definition as stored.  Either way the
+        stored mask is not rewritten: a read does not change what the region
+        is, and a caller that changes rows (a compaction, a save) does not
+        change it behind the caller's back.
+        """
         r = self.get(name)
         if r.mask is None:
             return np.zeros(self.g.count, dtype=bool)
-        return r.mask
+        return _fit_mask(r.mask, self.g.count, include_deleted, self.g)
+
+    def _mask_of(self, r, n: int) -> np.ndarray:
+        """``mask`` for a reader that already holds ``r`` and the row count."""
+        if r.mask is None:
+            return np.zeros(n, dtype=bool)
+        return _fit_mask(r.mask, n)
 
     def unobserved(self, name: str) -> np.ndarray:
         r = self.get(name)
         m = self.mask(name)
         if r.observed is None:
             return np.zeros_like(m)
-        return m & ~r.observed
+        obs = np.asarray(r.observed)
+        if len(obs) != len(m):
+            grown = np.zeros(len(m), dtype=bool)
+            grown[:min(len(m), len(obs))] = obs[:len(m)]
+            obs = grown
+        return m & ~obs
 
     def by_id(self) -> Dict[str, int]:
         return {name: i for i, name in enumerate(self.material)}
@@ -201,18 +270,49 @@ class RegionManager:
             out[oid] = clone
         return out
 
-    def _region_snapshot(self) -> Dict[str, "RegionSet"]:
-        """Deep copy of every region set (masks and arrays copied).
+    def _region_snapshot(self, object_id: Optional[str] = None) -> Dict[str, "RegionSet"]:
+        """Deep copy of the region sets (masks and arrays copied).
 
         Used by the action log to remember the region set of a record.  The
         copies are independent: restoring them on undo / redo never touches the
-        live sets.
+        live sets.  With ``object_id`` only that object's set is copied: an
+        operation on one object's regions must not carry the other objects'
+        sets into the record, or undoing it would roll their regions back to
+        whenever this edit happened.
         """
+        items = self.session.regions.items()
         return {
             oid: rs.copy()
-            for oid, rs in self.session.regions.items()
-            if isinstance(rs, RegionSet)
+            for oid, rs in items
+            if isinstance(rs, RegionSet) and (object_id is None or oid == object_id)
         }
+
+    def _record_region_change(self, action: str, target: str, object_id: str,
+                              before: Dict[str, "RegionSet"], gaussians: int = 0,
+                              details: Optional[Dict[str, Any]] = None) -> None:
+        """Put a region-structure change on the action log with undo / redo state.
+
+        Region structure is session state an agent mutates (GS-16 .. GS-25), so
+        every operation that adds, removes or renames a region records the
+        object's region set before and after: undo restores the previous set,
+        redo the new one.  ``before`` is a copy of that object's set only.
+        """
+        details = dict(details or {})
+        details["gaussians"] = int(gaussians)
+        # private copies, twice: the action log crops the arrays it is handed to
+        # the rows a record changed, and a record's undo state is restored again
+        # by a redo, so neither side may share arrays with the live sets
+        undo_state = {k: v.copy() for k, v in before.items()}
+        redo_state = self._region_snapshot(object_id)
+        try:
+            self.session.actions.commit(
+                action, target, details,
+                # "_regions" is the undo state, "_regions_after" the redo state
+                {"_regions": undo_state, "_regions_after": redo_state},
+            )
+        except Exception:  # never let bookkeeping break the edit itself
+            pass
+        self.session._bump()
 
     def set_for(self, object_id: Optional[str] = None) -> RegionSet:
         g = self.session.get(object_id)
@@ -247,28 +347,14 @@ class RegionManager:
             m = self.session.selection.get_selection(g.name).copy()
         # snapshot before the insert: the record keeps the pre-insert set for
         # undo, plus the post-insert copy for redo
-        regions_before = self._region_snapshot()
+        regions_before = self._region_snapshot(g.name)
         reg = Region(
             name=name, kind=kind, parent=parent, mask=m, confidence=confidence, observed=observed,
             description=description, tags=dict(tags or {}), material_target=dict(material_target or {}),
         )
         rs._space(kind)[name] = reg
-        regions_after = self._region_snapshot()
-        # region structure is session state an agent mutates (GS-17 .. GS-25 and
-        # every ME/GE call that targets a region); record it so undo / redo and
-        # rollback restore the region set together with the gaussian fields.
-        try:
-            self.session.actions.commit(
-                "create_region", name,
-                {"region": name, "kind": kind, "gaussians": int(m.sum())},
-                # "_regions" is the undo state, "_regions_after" the redo state
-                {"_regions": regions_before, "_regions_after": regions_after},
-                indices=np.nonzero(m)[0],
-            )
-        except Exception:  # never let bookkeeping break the edit itself
-            self.session._bump()
-        else:
-            self.session._bump()
+        self._record_region_change("create_region", name, g.name, regions_before, int(m.sum()),
+                                   {"region": name, "kind": kind})
         return reg.stats(g)
 
     # ------------------------------------------------------------ GS-17
@@ -285,12 +371,13 @@ class RegionManager:
         for r in regs:
             m |= rs.mask(r.name)
         name = new_name or "+".join(names)
+        regions_before = self._region_snapshot(g.name)
         reg = Region(name=name, kind=regs[0].kind, parent=regs[0].parent, mask=m)
         if delete_sources:
             for r in regs:
                 rs._space(r.kind).pop(r.name, None)
         rs._space(reg.kind)[name] = reg
-        self.session._bump()
+        self._record_region_change("merge_regions", name, g.name, regions_before, int(m.sum()))
         return reg.stats(g)
 
     # ------------------------------------------------------------ GS-18
@@ -314,6 +401,7 @@ class RegionManager:
         else:
             raise GSBlenderError(f"unknown split method {split_method!r}", code="bad_method")
         parts = sorted(parts, key=len, reverse=True)
+        regions_before = self._region_snapshot(g.name)
         created = []
         for i, p in enumerate(parts):
             sub = Region(name=f"{name}.{i + 1}", kind=reg.kind, parent=name,
@@ -321,7 +409,8 @@ class RegionManager:
             rs._space(reg.kind)[sub.name] = sub
             created.append(sub.name)
         rs._space(reg.kind).pop(name, None)
-        self.session._bump()
+        self._record_region_change("split_region", name, g.name, regions_before, int(len(idx)),
+                                   {"split": name, "created": created})
         return {"split": name, "created": created, "sizes": [int(len(p)) for p in parts]}
 
     # ------------------------------------------------------------ GS-19
@@ -329,8 +418,9 @@ class RegionManager:
         g = self.session.get(object_id)
         rs = self.set_for(g.name)
         reg = rs.get(name)
+        regions_before = self._region_snapshot(g.name)
         rs._space(reg.kind).pop(name, None)
-        self.session._bump()
+        self._record_region_change("delete_region", name, g.name, regions_before)
         return {"deleted": name, "remaining": rs.labels}
 
     # ------------------------------------------------------------ GS-20
@@ -341,13 +431,15 @@ class RegionManager:
         if rs.exists(new_name):
             raise GSBlenderError(f"region {new_name!r} already exists", code="exists")
         sp = rs._space(reg.kind)
+        regions_before = self._region_snapshot(g.name)
         del sp[name]
         reg.name = new_name
         sp[new_name] = reg
         for r in sp.values():
             if r.parent == name:
                 r.parent = new_name
-        self.session._bump()
+        self._record_region_change("rename_region", new_name, g.name, regions_before,
+                                   details={"renamed": {"from": name, "to": new_name}})
         return {"renamed": {"from": name, "to": new_name}, "regions": rs.labels}
 
     # ------------------------------------------------------------ GS-21
@@ -400,9 +492,14 @@ class RegionManager:
         bb1 = np.stack([pts.min(0), pts.max(0)])
         neighbors = []
         for name2, reg2 in rs.material.items():
-            if name2 == name or reg2.mask is None or not reg2.mask.any():
+            if name2 == name or reg2.mask is None:
                 continue
-            p2 = g.position[reg2.mask]
+            # through the mask helper: a region drawn before the rows were
+            # renumbered (delete + compact) keeps its old length
+            m2 = rs.mask(name2)
+            if not m2.any():
+                continue
+            p2 = g.position[m2]
             bb2 = np.stack([p2.min(0), p2.max(0)])
             if np.any(bb1[0] - r > bb2[1]) or np.any(bb2[0] - r > bb1[1]):
                 continue

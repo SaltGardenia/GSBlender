@@ -14,6 +14,7 @@ export const PAGES: SitePage[] = [
   { path: '/', title: 'Overview', short: 'Overview', group: 'start', plan: '◒' },
   { path: '/quickstart', title: 'Quick start', short: 'Quick start', group: 'start', plan: '→' },
   { path: '/architecture', title: 'Architecture', short: 'Architecture', group: 'start', plan: '◇' },
+  { path: '/reliability', title: 'Reliability', short: 'Reliability', group: 'start', plan: '✓' },
   ...LAYERS.map((l) => ({ path: l.href, title: l.title, short: l.short, group: 'module' as const, plan: l.plan })),
   { path: '/tools', title: 'Tool reference', short: 'All tools', group: 'reference', plan: '∑' },
   { path: '/concepts', title: 'Concepts', short: 'Concepts', group: 'reference', plan: '∂' },

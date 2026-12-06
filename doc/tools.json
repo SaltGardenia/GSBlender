@@ -1489,6 +1489,22 @@
   "mutates": false
  },
  {
+  "name": "list_regions",
+  "id": "GS-26",
+  "layer": "selection",
+  "group": "region",
+  "dispatch": "sdk",
+  "description": "Every region of an object (or of the scene) with what it covers.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
   "name": "merge_regions",
   "id": "GS-17",
   "layer": "selection",
@@ -1499,7 +1515,7 @@
    {
     "name": "names",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "new_name",
@@ -1508,6 +1524,16 @@
    },
    {
     "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_ids",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
     "default": null,
     "required": false
    }
@@ -1582,15 +1608,25 @@
    {
     "name": "region_id",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "new_name",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "old_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "new_id",
     "default": null,
     "required": false
    }
@@ -2317,6 +2353,11 @@
     "name": "object_id",
     "default": null,
     "required": false
+   },
+   {
+    "name": "apply",
+    "default": true,
+    "required": false
    }
   ],
   "mutates": true
@@ -2352,6 +2393,25 @@
    {
     "name": "k",
     "default": 8,
+    "required": false
+   },
+   {
+    "name": "fields",
+    "default": [
+     "albedo",
+     "roughness",
+     "metallic"
+    ],
+    "required": false
+   },
+   {
+    "name": "max_angle_deg",
+    "default": 60,
+    "required": false
+   },
+   {
+    "name": "include_unobserved_only",
+    "default": false,
     "required": false
    }
   ],
@@ -2515,6 +2575,52 @@
   "mutates": true
  },
  {
+  "name": "estimate_sh_base_colour",
+  "id": "ME-35",
+  "layer": "material",
+  "group": "reconstruct",
+  "dispatch": "sdk",
+  "description": "SH -> base colour from the views that show each splat.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 12,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 256,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "remove_specular",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "min_confidence",
+    "default": 0,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
   "name": "estimate_roughness",
   "id": "ME-29",
   "layer": "material",
@@ -2572,6 +2678,21 @@
    {
     "name": "region_id",
     "default": null,
+    "required": false
+   },
+   {
+    "name": "use_prior",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "iterations",
+    "default": 2,
+    "required": false
+   },
+   {
+    "name": "smooth",
+    "default": true,
     "required": false
    }
   ],
@@ -2928,6 +3049,16 @@
      0
     ],
     "required": false
+   },
+   {
+    "name": "positions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "attribute_offsets",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": true
@@ -2984,6 +3115,21 @@
    {
     "name": "object_id",
     "default": null,
+    "required": false
+   },
+   {
+    "name": "max_scale_ratio",
+    "default": 600,
+    "required": false
+   },
+   {
+    "name": "min_opacity",
+    "default": 0.005,
+    "required": false
+   },
+   {
+    "name": "clamp_scales",
+    "default": true,
     "required": false
    }
   ],
@@ -3172,7 +3318,7 @@
   "layer": "geometry",
   "group": "2dgs",
   "dispatch": "sdk",
-  "description": "Surface occupancy check.",
+  "description": "Bounding-box voxel occupancy (volume statistic, not surface closure).",
   "params": [
    {
     "name": "object_id",
@@ -3182,6 +3328,108 @@
    {
     "name": "region_id",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "fill_surface_holes",
+  "id": "GE-21",
+  "layer": "geometry",
+  "group": "edit",
+  "dispatch": "sdk",
+  "description": "Complete under-covered surface by appending tangent-plane copies of the source splats; real openings are reported, not filled.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cameras",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 768,
+    "required": false
+   },
+   {
+    "name": "max_hole_radius",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "exclusion_regions",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "max_added_ratio",
+    "default": 0.5,
+    "required": false
+   },
+   {
+    "name": "verify",
+    "default": true,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "measure_surface_coverage",
+  "id": "GE-20",
+  "layer": "geometry",
+  "group": "evaluate",
+  "dispatch": "sdk",
+  "description": "Rendered surface coverage: solid / empty fraction of the silhouette over orbit views.",
+  "params": [
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "cameras",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "num_views",
+    "default": 24,
+    "required": false
+   },
+   {
+    "name": "elevations",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "resolution",
+    "default": 1024,
+    "required": false
+   },
+   {
+    "name": "alpha_threshold",
+    "default": 0.999,
+    "required": false
+   },
+   {
+    "name": "spread",
+    "default": 0,
     "required": false
    }
   ],
@@ -3198,7 +3446,7 @@
    {
     "name": "region_id",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
@@ -3231,6 +3479,11 @@
     "default": [
      "rgb"
     ],
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
     "required": false
    }
   ],
@@ -3325,6 +3578,23 @@
     "name": "object_id",
     "default": null,
     "required": false
+   },
+   {
+    "name": "channels",
+    "default": [
+     "rgb"
+    ],
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
+    "required": false
+   },
+   {
+    "name": "restore",
+    "default": true,
+    "required": false
    }
   ],
   "mutates": false
@@ -3388,6 +3658,11 @@
    {
     "name": "physical",
     "default": false,
+    "required": false
+   },
+   {
+    "name": "save",
+    "default": true,
     "required": false
    }
   ],
@@ -4465,6 +4740,11 @@
     "name": "object_id",
     "default": null,
     "required": false
+   },
+   {
+    "name": "representation",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": true
@@ -4485,6 +4765,32 @@
    {
     "name": "object_id",
     "default": null,
+    "required": false
+   }
+  ],
+  "mutates": true
+ },
+ {
+  "name": "import_region_annotations",
+  "id": "IO-05b",
+  "layer": "interop",
+  "group": "import",
+  "dispatch": "sdk",
+  "description": "Read back region annotations written by export_region_annotations.",
+  "params": [
+   {
+    "name": "path",
+    "default": null,
+    "required": true
+   },
+   {
+    "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "rename_existing",
+    "default": false,
     "required": false
    }
   ],
@@ -5735,7 +6041,7 @@
    },
    {
     "name": "threshold",
-    "default": 0.000001,
+    "default": 1e-06,
     "required": false
    },
    {
@@ -6104,7 +6410,7 @@
    {
     "name": "source",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
@@ -6114,6 +6420,16 @@
    {
     "name": "max_nodes",
     "default": 200000,
+    "required": false
+   },
+   {
+    "name": "point",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "index",
+    "default": null,
     "required": false
    }
   ],
@@ -6343,7 +6659,17 @@
    {
     "name": "action_id",
     "default": null,
-    "required": true
+    "required": false
+   },
+   {
+    "name": "action",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "index",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": false
@@ -6355,6 +6681,16 @@
   "group": "history",
   "dispatch": "sdk",
   "description": "Undo the last action.",
+  "params": [],
+  "mutates": false
+ },
+ {
+  "name": "restore_previous",
+  "id": "HC-20",
+  "layer": "history",
+  "group": "history",
+  "dispatch": "sdk",
+  "description": "Undo a restore_checkpoint: the state it replaced.",
   "params": [],
   "mutates": false
  },
@@ -6592,6 +6928,22 @@
    },
    {
     "name": "checks",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "reset_operation_budget",
+  "id": "HC-19",
+  "layer": "safety",
+  "group": "control",
+  "dispatch": "sdk",
+  "description": "A fresh operation budget: forget the spend, un-stop the run.",
+  "params": [
+   {
+    "name": "budget",
     "default": null,
     "required": false
    }

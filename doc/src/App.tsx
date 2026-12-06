@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { APP_VERSION } from 'virtual:app-version'
 import { LAYERS, layerCounts, totalTools } from './lib/catalog'
 import { FADE, SPRING_SOFT, useReducedMotionQuery } from './lib/motion'
 import { routeOf, to, useLocation } from './lib/router'
 import { PAGES, pageIndex, pageTitle } from './lib/site'
-import { useDirection, useNavPill, useSwipe } from './lib/hooks'
+import { useDirection, useNavPill, useScrolled, useSwipe } from './lib/hooks'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { SearchPalette } from './components/SearchPalette'
@@ -19,6 +20,7 @@ import { Concepts } from './pages/Concepts'
 import { PluginsPage } from './pages/Plugins'
 import { BlenderPage } from './pages/Blender'
 import { PhaseTwoPage } from './pages/PhaseTwo'
+import { Reliability } from './pages/Reliability'
 import { useI18n } from './i18n'
 
 const START = PAGES.filter((p) => p.group === 'start')
@@ -56,6 +58,7 @@ export default function App() {
   const shellRef = useRef<HTMLDivElement>(null)
   const title = t(pageTitle(path))
   const dir = useDirection()
+  const scrolled = useScrolled()
   const { drag: swipe, handlers: swipeHandlers } = useSwipe()
 
   // navigating from the sheet closes it; the new page is what they asked for
@@ -137,6 +140,7 @@ export default function App() {
             pageTitle={title}
             onSearch={() => setSearchOpen(true)}
             onMenu={() => setNavOpen(true)}
+            scrolled={scrolled}
           />
           <div className={path === '/tools' ? 'content content--wide' : 'content'}>
             <AnimatePresence mode="wait" initial={false} custom={dir}>
@@ -144,6 +148,7 @@ export default function App() {
                 key={`${path}:${lang}`}
                 id="main-start"
                 className="page"
+                data-scrolled={scrolled}
                 tabIndex={-1}
                 // the page follows the finger while a swipe is in progress, so the
                 // gesture is 1:1 instead of only landing at the end
@@ -217,6 +222,8 @@ function Page({ path }: { path: string }) {
       return <BlenderPage />
     case '/phase-2':
       return <PhaseTwoPage />
+    case '/reliability':
+      return <Reliability />
     default: {
       const dl = LAYERS.find((l) => l.href === path)
       return dl ? <ModulePage layer={dl} /> : <Overview />
@@ -274,7 +281,7 @@ function Sidebar({ path }: { path: string }) {
       </nav>
       <div className="sidebar__foot">
         <span>{t('{n} tools', { n: totalTools })}</span>
-        <span>{t('v{version}', { version: '0.1.0' })}</span>
+        <span>{t('v{version}', { version: APP_VERSION })}</span>
       </div>
     </aside>
   )
