@@ -236,20 +236,44 @@ class DiffEngine:
         """Region set changes: added, removed, resized (masks compared by overlap)."""
         a_ref = self._resolve(before)
         b = self._resolve(after) if after is not None else self.session.get()
-        snap_regions = None
+        # A side that names an object is that object; a checkpoint resolves to
+        # a ("checkpoint", name) marker and carries every object, so it stands
+        # for whichever object the other side (or the session) names.
+        active = self.session.active_object or self.session.get().name
+        if isinstance(a_ref, tuple) and isinstance(b, tuple):
+            a_name = b_name = active
+        elif isinstance(a_ref, tuple):
+            a_name = b_name = b.name
+        elif isinstance(b, tuple):
+            a_name = b_name = a_ref.name
+        else:
+            a_name, b_name = a_ref.name, b.name
+        if a_name != b_name:
+            raise GSBlenderError(f"cannot compare regions of {a_name!r} with {b_name!r}", code="bad_argument")
+        # a checkpoint holds every object's region set under its own "_regions"
+        # key; the after side that is also a checkpoint comes from its snapshot,
+        # not from the live set (which may have moved on)
+        snap_b = None
+        if isinstance(b, tuple):
+            snap_b = self.session.actions.checkpoints[b[1]].get("_regions", {}).get(b_name)
         if isinstance(a_ref, tuple):
-            snap = self.session.actions.checkpoints[a_ref[1]]
-            snap_regions = snap.get("_regions", {}).get(b.name)
-        regs_a = snap_regions or (self.session.regions.get(b.name).to_dict()
-                                  if self.session.regions.get(b.name) else {})
-        regs_b = self.session.regions.get(b.name).to_dict() if self.session.regions.get(b.name) else {}
+            snap_regions = self.session.actions.checkpoints[a_ref[1]].get("_regions", {}).get(a_name)
+        else:
+            live = self.session.regions.get(a_name)
+            snap_regions = live.to_dict() if live else {}
+        live_b = self.session.regions.get(b_name)
+        regs_a = snap_regions
+        regs_b = snap_b if snap_b is not None else (live_b.to_dict() if live_b else {})
+        # both sides are masks over the same object's rows
+        n_rows = int(self.session.objects[b_name].count)
 
         def masks(d):
             out = {}
             for space in ("material", "component"):
                 for name, v in (d.get(space) or {}).items():
                     m = v.get("mask")
-                    out[name] = np.zeros(b.count, dtype=bool) if m is None else                         np.isin(np.arange(b.count), np.asarray(m))
+                    out[name] = (np.zeros(n_rows, dtype=bool) if m is None
+                                 else np.isin(np.arange(n_rows), np.asarray(m)))
             return out
 
         ma, mb = masks(regs_a), masks(regs_b)
@@ -264,7 +288,7 @@ class DiffEngine:
             if overlap < 0.999 or int(ma[name].sum()) != int(mb[name].sum()):
                 changed.append({"region": name, "overlap": round(overlap, 4),
                                 "count_before": int(ma[name].sum()), "count_after": int(mb[name].sum())})
-        return {"before": str(before), "after": b.name, "added": added, "removed": removed,
+        return {"before": str(before), "after": b_name, "added": added, "removed": removed,
                 "unchanged": len(common) - len(changed), "changed": changed}
 
     def _region_names(self, regset) -> set:

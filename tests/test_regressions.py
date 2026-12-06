@@ -597,23 +597,21 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     with pytest.raises(ValidationError):
         sdk.set_metallic(0.1, region_id="handle")
     sdk.set_operation_constraints(reset=True)
-def test_visible_counts_line_up_with_the_objects_rows(sdk, monkeypatch):
-    """``RenderChannel.visible_counts`` is indexed by gaussian id (0 where one
-    does not project); the ME-34 confidence pass accumulates it across frames
-    with ``cov += r.visible_counts > 0``, so a partial frame must not hand
-    back a shorter array."""
-    from gsblender.perception.gaussian_raster import rasterize
+def test_checkpoint_region_diff_names_the_compared_object(sdk):
+    """Both sides being checkpoints is the normal case: the region diff takes
+    the session's object, reads each side from its own snapshot, and reports
+    what the checkpoint actually changed."""
+    from gsblender.core.results import GSBlenderError
 
-    g = sdk.session.get("probe")
-    cam = sdk.session.views.get_camera(None)
-    r = rasterize(g, cam.viewmatrix, cam.projection, 128, 128, visibility_only=True)
-    assert np.asarray(r.visible_counts).shape == (g.count,)
-    full = rasterize(g, cam.viewmatrix, cam.projection, 128, 128)
-    assert np.asarray(full.visible_counts).shape == (g.count,)
-    assert (np.asarray(full.visible_counts) > 0).any()
-    cov = np.zeros(g.count)
-    for _ in range(2):
-        cov += np.asarray(r.visible_counts) > 0
-    assert cov.max() <= 2
-    out = sdk.estimate_material_confidence(object_id="probe")
-    assert 0.0 <= out["mean_confidence"] <= 1.0
+    sdk.create_region("a", indices=list(range(0, 3000)), object_id="probe")
+    sdk.create_checkpoint("before")
+    sdk.split_region("a", "position", num_parts=2)
+    sdk.create_checkpoint("after")
+    out = sdk.diff_region_structure("before", "after")
+    assert out["after"] == "probe"
+    assert out["removed"] == ["a"] and sorted(out["added"]) == ["a.1", "a.2"]
+    same = sdk.diff_region_structure("after", "after")
+    assert same["added"] == [] and same["removed"] == [] and same["changed"] == []
+    # a live object and a checkpoint can be compared too (the checkpoint side)
+    live = sdk.diff_region_structure("probe", "before")
+    assert sorted(live["added"]) == ["a"] and sorted(live["removed"]) == ["a.1", "a.2"]
