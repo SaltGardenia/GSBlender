@@ -248,8 +248,12 @@ class DiffEngine:
             a_name = b_name = a_ref.name
         else:
             a_name, b_name = a_ref.name, b.name
-        if a_name != b_name:
-            raise GSBlenderError(f"cannot compare regions of {a_name!r} with {b_name!r}", code="bad_argument")
+        # (a region mask is keyed by row, and the row count is shared: an
+        # import of the same asset is the same rows, so the region sets of two
+        # names compare like two versions of one asset.  A mismatch is a
+        # warning on the result, not a refusal: a re-import under another name
+        # is the normal way to diff a delivered file against the session)
+        cross_object = a_name != b_name
         # a checkpoint holds every object's region set under its own "_regions"
         # key; the after side that is also a checkpoint comes from its snapshot,
         # not from the live set (which may have moved on)
@@ -266,6 +270,8 @@ class DiffEngine:
         regs_b = snap_b if snap_b is not None else (live_b.to_dict() if live_b else {})
         # both sides are masks over the same object's rows
         n_rows = int(self.session.objects[b_name].count)
+        if a_name in self.session.objects:
+            n_rows = min(n_rows, int(self.session.objects[a_name].count))
 
         def masks(d):
             out = {}
@@ -288,8 +294,12 @@ class DiffEngine:
             if overlap < 0.999 or int(ma[name].sum()) != int(mb[name].sum()):
                 changed.append({"region": name, "overlap": round(overlap, 4),
                                 "count_before": int(ma[name].sum()), "count_after": int(mb[name].sum())})
-        return {"before": str(before), "after": b_name, "added": added, "removed": removed,
-                "unchanged": len(common) - len(changed), "changed": changed}
+        out = {"before": str(before), "after": b_name, "added": added, "removed": removed,
+               "unchanged": len(common) - len(changed), "changed": changed}
+        if cross_object:
+            out["warning"] = (f"region sets of {a_name!r} and {b_name!r} are compared row by row; "
+                              f"the masks line up only when the rows correspond")
+        return out
 
     def _region_names(self, regset) -> set:
         if regset is None:
