@@ -1562,3 +1562,28 @@ def test_an_exported_asset_carries_its_regions_back_in(sdk):
     info = sdk.get_region_info("body", object_id="again")
     assert info["count"] == 1200
     assert sdk.get_region_info("handle", object_id="again")["kind"] == "component"
+
+def test_jd04_sees_a_half_flipped_normal_field(sdk):
+    """JD-04 averaged the dot products over neighbours: on a field where every
+    other normal is flipped the mean cancels to ~0 and the diagnosis reported
+    no conflict while GE-16 measured 0.36."""
+    sdk.create_region("body", indices=list(range(0, 6000)), object_id="probe")
+    sdk.estimate_surface_normal(object_id="probe")
+    g = sdk.session.get("probe")
+    n = g.normal.copy()
+    n[0:6000:2] *= -1
+    g.normal = n
+    out = sdk.diagnose_normal_material_conflict(region_id="body", object_id="probe")
+    assert out["normal_disagreement"] > 0.2 and out["conflict"], out
+
+def test_a_region_edit_over_protected_rows_does_not_raise_a_false_postcondition(sdk):
+    """SF-07 read only ``details["indices"]`` and ignored
+    ``_indices_by_object``: a transform of one region was reported as having
+    written the protected region next to it."""
+    sdk.create_region("A", indices=list(range(0, 1000)), object_id="probe")
+    sdk.create_region("B", indices=list(range(1000, 2000)), object_id="probe")
+    sdk.set_protected_regions(["A"])
+    sdk.transform_region("B", translation=[0.01, 0, 0], object_id="probe")
+    out = sdk.verify_postconditions("transform_region")
+    assert out["ok"], out["checks"]
+    assert "violation" not in out["checks"]["protected:A"]

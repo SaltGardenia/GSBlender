@@ -526,6 +526,13 @@ class SurfaceEngine(_ComponentParts):
         """
         if g.representation == "2DGS" and g.disk_normal is not None:
             return normalize(np.asarray(g.disk_normal, dtype=np.float64))
+        stored = getattr(g, "normal", None)
+        if stored is not None and stored.shape == (g.count, 3) and np.isfinite(stored).all() \
+                and float(np.abs(stored).sum(1).min()) > 1e-6:
+            # an estimated field is what the user sees; fitting PCA over it
+            # would hide a flipped normal and make every check that reads
+            # normals (JD-04, orientation repair) agree with itself only
+            return normalize(stored.astype(np.float64))
         key = (g.name, g.count, self.session.version)
         hit = self._normals_cache.get(key)
         if hit is not None:
