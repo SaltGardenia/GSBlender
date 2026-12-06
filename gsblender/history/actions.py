@@ -188,6 +188,9 @@ class ActionLog:
         self.undo_stack: List[OpRecord] = []
         self.redo_stack: List[OpRecord] = []
         self.checkpoints: Dict[str, Dict[str, Any]] = {}
+        #: the state the last ``restore_checkpoint`` replaced, while it is
+        #: still undoable (``undo_action`` -> ``restore_previous``)
+        self.selected: Optional[Dict[str, Any]] = None
 
     # ----------------------------------------------------------- recording
     def new_id(self) -> str:
@@ -369,6 +372,8 @@ class ActionLog:
 
     # HC-03
     def undo_action(self) -> Dict[str, Any]:
+        if not self.undo_stack and self.selected:
+            return self.restore_previous()
         if not self.undo_stack:
             raise GSBlenderError("nothing to undo", code="empty_history")
         rec = self.undo_stack.pop()
@@ -437,6 +442,14 @@ class ActionLog:
         if name not in self.checkpoints:
             raise GSBlenderError(f"checkpoint {name!r} not found", code="not_found")
         snap = self.checkpoints[name]
+        # the state this restore replaces: the fields as they are now, so
+        # ``undo_action`` right after it can put them back
+        objs = [oid for oid in snap if not str(oid).startswith("_") and oid in self.session.objects]
+        replaced = {"name": name, "index": int(snap.get("_action_count", 0)),
+                    "fields": {oid: {f: _field(self.session.objects[oid], f) for f in SNAPSHOT_FIELDS}
+                               for oid in objs},
+                    "deleted": {oid: np.array(self.session.objects[oid].deleted) for oid in objs},
+                    "regions": {k: rs.to_dict() for k, rs in self.session.regions.items()}}
         for oid, fields in snap.items():
             if oid.startswith("_"):
                 continue
@@ -453,8 +466,49 @@ class ActionLog:
         self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in snap["_regions"].items()}
         if hasattr(self.session, "selection"):
             self.session.selection.reset()
+        # the actions the checkpoint already covers are no longer undoable: a
+        # later undo steps back over this restore instead of replaying one
+        undone = sum(1 for rec in self.undo_stack if rec.accepted)
+        for rec in self.undo_stack:
+            rec.accepted = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.selected = replaced
         self.session._bump()
-        return {"restored": name, "state_version": self.session.version}
+        return {"restored": name, "state_version": self.session.version, "steps_undone": undone}
+
+    def restore_previous(self) -> Dict[str, Any]:
+        """The undo of ``restore_checkpoint``: the state the checkpoint replaced.
+
+        That state is the tail of ``records`` (what was accepted after the
+        checkpoint count); their ``after`` maps are re-applied from the oldest
+        up, then the replaced fields, tombstones and region sets go back.
+        """
+        sel = self.selected
+        if not sel:
+            raise GSBlenderError("nothing to undo: no checkpoint was restored", code="empty_history")
+        for rec in self.records[sel["index"]:]:
+            if rec.accepted:
+                self._apply(rec, use_before=False)
+        for oid, fields in sel["fields"].items():
+            g = self.session.objects.get(oid)
+            if g is None:
+                continue
+            for f, v in fields.items():
+                if v is not None:
+                    _set_field(g, f, np.array(v))
+        for oid, deleted in sel["deleted"].items():
+            g = self.session.objects.get(oid)
+            if g is not None:
+                g.deleted = np.array(deleted)
+        from gsblender.selection.regions import RegionSet
+
+        self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in sel["regions"].items()}
+        if hasattr(self.session, "selection"):
+            self.session.selection.reset()
+        self.selected = None
+        self.session._bump()
+        return {"restored": "before", "checkpoint": sel["name"], "state_version": self.session.version}
 
     # HC-08
     def compare_checkpoints(self, a: str, b: str) -> Dict[str, Any]:

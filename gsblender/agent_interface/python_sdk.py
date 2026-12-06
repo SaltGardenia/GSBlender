@@ -563,6 +563,7 @@ class GSBlender:
     def get_operation_detail(self, action_id): return self.session.actions.get_operation_detail(action_id)
     def undo_action(self): return self.session.actions.undo_action()
     def redo_action(self): return self.session.actions.redo_action()
+    def restore_previous(self): return self.session.actions.restore_previous()
     def rollback_iteration(self, iteration): return self.session.actions.rollback_iteration(iteration)
     def create_checkpoint(self, name=None): return self.session.actions.create_checkpoint(name)
     def restore_checkpoint(self, name): return self.session.actions.restore_checkpoint(name)
@@ -1200,6 +1201,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "get_operation_history": _spec("HC-01", "history", "history", "sdk", "List recorded operations."),
     "get_operation_detail": _spec("HC-02", "history", "history", "sdk", "Details of one operation."),
     "undo_action": _spec("HC-03", "history", "history", "sdk", "Undo the last action."),
+    "restore_previous": _spec("HC-20", "history", "history", "sdk", "Undo a restore_checkpoint: the state it replaced."),
     "redo_action": _spec("HC-04", "history", "history", "sdk", "Redo the last undone action."),
     "rollback_iteration": _spec("HC-05", "history", "history", "sdk", "Rollback to an iteration."),
     "create_checkpoint": _spec("HC-06", "history", "checkpoint", "sdk", "Snapshot the current state."),

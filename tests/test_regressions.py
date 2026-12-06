@@ -1032,3 +1032,46 @@ def test_a_region_read_answers_over_the_rows_it_finds(sdk):
     assert sdk.get_region_info("b", object_id="probe")["count"] == 5
     assert sdk.get_region_info("b", object_id="probe")["count"] == 5
     assert len(rb.mask) == 5
+
+def test_undo_after_a_restore_goes_back_to_the_state_it_replaced(sdk):
+    """``restore_checkpoint`` left the history untouched: the next undo
+    re-applied a step the checkpoint had already written over and did nothing.
+    The restore is a step now: until the next edit, an undo puts back the
+    state the checkpoint replaced, and older steps stay written over."""
+    sdk.create_region("top", indices=list(range(0, 100)), object_id="probe")
+    for i in range(3):
+        sdk.set_roughness(0.2 + 0.1 * i)
+    sdk.create_checkpoint("cp1")
+    sdk.set_roughness(0.9)
+    sdk.set_metallic(0.5)
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    sdk.execute_action("delete_gaussians", {"object_id": "probe", "indices": [5, 6]}, approval=token)
+    g = sdk.session.get("probe")
+    rough, deleted = float(g.roughness.mean()), int(g.deleted.sum())
+    out = sdk.restore_checkpoint("cp1")
+    assert out["steps_undone"] >= 3
+    assert abs(float(g.roughness.mean()) - 0.4) < 1e-4 and int(g.deleted.sum()) == 0
+    assert sdk.undo_action()["restored"] == "before"
+    assert abs(float(g.roughness.mean()) - rough) < 1e-4
+    assert int(g.deleted.sum()) == deleted
+    assert abs(float(g.metallic.mean()) - 0.5) < 1e-4
+    assert [r["name"] for r in sdk.list_regions(object_id="probe")["regions"]] == ["top"]
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.undo_action()
+    assert excinfo.value.code == "empty_history"
+
+
+def test_an_edit_after_a_restore_is_undone_back_to_the_checkpoint(sdk):
+    """Edits after a restore undo like any edit; the restore itself stays the
+    step beneath them until an edit follows it."""
+    sdk.set_roughness(0.2)
+    sdk.create_checkpoint("cp1")
+    sdk.set_roughness(0.9)
+    sdk.restore_checkpoint("cp1")
+    sdk.set_roughness(0.1)
+    sdk.undo_action()
+    g = sdk.session.get("probe")
+    assert abs(float(g.roughness.mean()) - 0.2) < 1e-4
+    out = sdk.undo_action()
+    assert out.get("checkpoint") == "cp1"
+    assert abs(float(g.roughness.mean()) - 0.9) < 1e-4
