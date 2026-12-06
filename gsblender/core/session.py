@@ -242,7 +242,19 @@ class Session:
     def get(self, object_id: Optional[str] = None) -> GaussianObject:
         name = object_id or self.active_object
         if name is None or name not in self.objects:
-            raise TargetNotFound(f"gaussian object {name!r} not found", code="not_found")
+            if not self.objects:
+                # the first call of a session: say what to do about it, not
+                # which object is missing
+                raise TargetNotFound(
+                    "no gaussian object in the session; load one with load_asset(path) "
+                    "(or import_gaussian_asset) and it becomes the active object",
+                    code="not_found")
+            if object_id is None:
+                raise TargetNotFound(
+                    f"no active object (the session holds {sorted(self.objects)!r}); "
+                    f"name one with object_id= or call focus_object(name)", code="not_found")
+            raise TargetNotFound(f"gaussian object {name!r} not found; the session holds "
+                                 f"{sorted(self.objects)!r}", code="not_found")
         return self.objects[name]
 
     def _bump(self) -> None:
