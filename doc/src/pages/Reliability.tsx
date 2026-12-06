@@ -115,7 +115,7 @@ sdk.get_material_uncertainty()["writers"]
     tools: 'tool_catalogue · execute_action · reset_operation_budget',
     body: 'execute_action, the HTTP API and MCP resolve a tool by name through the catalogue. A method that existed but had no catalogue entry could not be called through any of them; a test now keeps the two lists equal in both directions.',
     code: `sdk.execute_action("reset_operation_budget", {"budget": 3})
-len(sdk.tool_catalogue()["tools"])               # 262, same as the SDK`,
+len(sdk.tool_catalogue()["tools"])               # 278, same as the SDK`,
   },
   {
     id: 'control',

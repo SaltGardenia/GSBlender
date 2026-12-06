@@ -655,6 +655,40 @@ class GSBlender:
     def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
+    # ------------------------------------------------- deliverables (DL)
+    def publish_deliverable(self, name, payload=None, kind="data", path=None, object_id=None, required=None):
+        """DL-01: register a named result (or a file) of this run."""
+        return self.session.deliverables.publish_deliverable(name, payload, kind=kind, path=path,
+                                                             object_id=object_id, required=required)
+
+    def render_deliverable(self, name, camera=None, lighting=None, object_id=None, save_png=True):
+        """DL-02: render the view and register the image under ``name``."""
+        return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
+                                                            object_id=object_id, save_png=save_png)
+
+    def build_report(self, object_id=None, diagnosis=None, repairs=None, remaining=None, extra=None, name="report"):
+        """DL-03: assemble diagnosis / repairs / remaining from the session and register it."""
+        return self.session.deliverables.build_report(object_id, diagnosis=diagnosis, repairs=repairs,
+                                                      remaining=remaining, extra=extra, name=name)
+
+    def deliverable_checklist(self, required=None, object_id=None):
+        """DL-04: which required names are registered and what they still miss."""
+        return self.session.deliverables.deliverable_checklist(list(required or []), object_id)
+
+    def finish_task(self, deliverables=None, required=None, report=None, object_id=None):
+        """DL-05: write every deliverable of the run and report what is missing."""
+        return self.session.deliverables.finish_task(deliverables, required=required, report=report,
+                                                     object_id=object_id)
+
+    def list_deliverables(self, object_id=None):
+        """DL-06: the deliverables registered so far."""
+        return self.session.deliverables.list_deliverables(object_id)
+
+    def render_rgb_deliverable(self, name, camera=None, lighting=None, object_id=None):
+        """CO-26: ``render_rgb`` with a name — the image is a deliverable."""
+        return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
+                                                            object_id=object_id)
+
     def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
         "3DGS"); a bare object name passed first is read as the object, since
@@ -898,6 +932,51 @@ class GSBlender:
 
     def detect_surface_gaps(self, object_id=None, radius_factor=2.5, limit=64):
         return self.session.surface.detect_surface_gaps(object_id, radius_factor, limit)
+
+    # ------------------------------------------ components (GB-09 .. GB-17)
+    def decompose_components(self, object_id=None, names=None, min_size=96, crease_deg=53.0, texture=True,
+                             write_regions=True, extra_seeds=None, scale_mode="auto"):
+        """GB-09: split an object into named components from geometry alone."""
+        return self.session.surface.decompose_components(
+            object_id, names=names, min_size=min_size, crease_deg=crease_deg, texture=texture,
+            write_regions=write_regions, extra_seeds=extra_seeds, scale_mode=scale_mode)
+
+    def create_component(self, name, indices=None, object_id=None, pivot=None, axis=None, quarter=None,
+                         description=""):
+        """GB-10: define a component from a selection or indices."""
+        return self.session.surface.create_component(name, indices, object_id, pivot, axis, quarter, description)
+
+    def set_component_hierarchy(self, edges=None, object_id=None, parent=None, children=None):
+        """GB-11: parent/child edges, e.g. ``[["seat", "back"], ...]`` (or ``parent=`` + ``children=``)."""
+        if edges is None:
+            edges = [[parent, c] for c in (children or [])]
+        return self.session.surface.set_component_hierarchy(edges, object_id)
+
+    def estimate_component_pivots(self, object_id=None, mode="auto", overrides=None):
+        """GB-12: a pivot and a main axis per component."""
+        return self.session.surface.estimate_component_pivots(object_id, mode, overrides)
+
+    def detect_assembly_connections(self, object_id=None, max_gap=None, samples=3000):
+        """GB-13: how touching components are attached."""
+        return self.session.surface.detect_assembly_connections(object_id, max_gap, samples)
+
+    def plan_disassembly(self, object_id=None, base_hint=None):
+        """GB-14: removal order and explode offsets."""
+        return self.session.surface.plan_disassembly(object_id, base_hint)
+
+    def transform_component(self, name, translation=None, rotation_deg=None, pivot=None, object_id=None,
+                            with_children=True, reset=False):
+        """GB-15: rigid transform about a component pivot (children follow)."""
+        return self.session.surface.transform_component(name, translation, rotation_deg, pivot, object_id,
+                                                        with_children, reset)
+
+    def export_hierarchy(self, object_id=None):
+        """GB-16: components, hierarchy, pivots, axes and connections as one dict."""
+        return self.session.surface.export_hierarchy(object_id)
+
+    def list_components(self, object_id=None):
+        """GB-17: every component with size, bounds, pivot and parent."""
+        return self.session.surface.list_components(object_id)
 
     # ------------------------------------------------------- identity (#1)
     def get_gaussian_identity(self, indices=None, object_id=None):
@@ -1212,6 +1291,30 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "trace_surface_path": _spec("GB-06", "surface", "graph", "sdk", "Shortest path between two gaussians along the surface."),
     "get_surface_geodesic_distance": _spec("GB-07", "surface", "graph", "sdk", "Geodesic distance from one gaussian across the surface."),
     "detect_surface_gaps": _spec("GB-08", "surface", "graph", "sdk", "Holes and cracks: isolated or sparse surface neighbourhoods."),
+    # Components (decompose, hierarchy, pivots, assembly)
+    "decompose_components": _spec("GB-09", "surface", "component", "sdk",
+                                  "Split an object into named components from geometry (surface, creases, flat faces)."),
+    "create_component": _spec("GB-10", "surface", "component", "sdk", "Define a component from a selection or indices."),
+    "set_component_hierarchy": _spec("GB-11", "surface", "component", "sdk", "Parent/child edges between components."),
+    "estimate_component_pivots": _spec("GB-12", "surface", "component", "sdk", "A pivot and a main axis per component."),
+    "detect_assembly_connections": _spec("GB-13", "surface", "component", "sdk",
+                                         "How touching components are attached (thread, screw, slide, press fit, snap)."),
+    "plan_disassembly": _spec("GB-14", "surface", "component", "sdk", "Removal order and explode offsets."),
+    "transform_component": _spec("GB-15", "surface", "component", "sdk", "Rigid transform about a component pivot; children follow.",
+                                 mutates=True),
+    "export_hierarchy": _spec("GB-16", "surface", "component", "sdk", "Components, hierarchy, pivots, axes and connections."),
+    "list_components": _spec("GB-17", "surface", "component", "sdk", "Every component with size, bounds, pivot and parent."),
+    # Deliverables
+    "publish_deliverable": _spec("DL-01", "deliverables", "deliver", "sdk", "Register a named result (or file) of this run."),
+    "render_deliverable": _spec("DL-02", "deliverables", "deliver", "sdk", "Render the view and register the image under a name."),
+    "build_report": _spec("DL-03", "deliverables", "deliver", "sdk",
+                          "Assemble diagnosis / repairs / remaining and register the report."),
+    "deliverable_checklist": _spec("DL-04", "deliverables", "deliver", "sdk",
+                                   "Which required names are registered and what they still miss."),
+    "finish_task": _spec("DL-05", "deliverables", "deliver", "sdk", "Write every deliverable of the run; report what is missing.",
+                         default_required=None),
+    "list_deliverables": _spec("DL-06", "deliverables", "deliver", "sdk", "The deliverables registered so far."),
+    "render_rgb_deliverable": _spec("CO-26", "perception", "render", "sdk", "RGB of the current view, kept as a named deliverable."),
     # Identity tracking (plan 2, #1)
     "get_gaussian_identity": _spec("ID-01", "identity", "identity", "sdk", "Stable id, lineage links and state of a few gaussians."),
     "track_gaussian_lineage": _spec("ID-02", "identity", "identity", "sdk", "Walk origin / merge / split links around a gaussian."),
