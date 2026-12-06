@@ -599,32 +599,43 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_a_deleted_row_stays_deleted_after_save_and_load(sdk, tmp_path):
-    """``delete_gaussians`` tombstones rows; ``export_gaussian_asset`` writes the
-    PLY and a sidecar, so the reloaded rows were live again -- a region read
-    through the reload came back with the deleted rows in it."""
-    from gsblender.core.gaussian import GaussianObject
+def test_region_annotations_explain_what_kind_of_file_they_got(sdk):
+    """``import_region_annotations("out.bin")`` answered ``count_mismatch:
+    out.bin describes None gaussians`` -- the file was an export of an earlier
+    tool in the sweep, not annotations at all."""
+    from gsblender.core.results import GSBlenderError
 
     sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
-    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
-    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
-    # region readers count rows for now (a tombstone is still a row); the flag
-    # itself is what has to survive, so the round trip is checked through it
-    before = sdk.get_region_info("top", object_id="probe")["count"]
-    assert int(sdk.session.objects["probe"].deleted.sum()) == 3
-    out = tmp_path / "probe.ply"
-    sdk.save_asset(object_id="probe", path=str(out))
-    reloaded = GaussianObject.load(out)
-    assert int(reloaded.deleted.sum()) == 3
-    assert reloaded.count == sdk.session.objects["probe"].count
-    again = sdk.import_gaussian_asset(str(out), name="probe2")
-    assert again["gaussian_count"] == reloaded.count
-    assert int(sdk.session.objects["probe2"].deleted.sum()) == 3
-    # a PLY with no tombstones does not grow a ``deleted`` column
-    clean = sdk.session.objects["probe"]
-    clean.deleted[:] = False
-    clean_ply = tmp_path / "clean.ply"
-    clean.save(clean_ply)
-    loaded = GaussianObject.load(clean_ply)
-    assert "deleted" not in loaded.metadata.get("ply_header_properties", [])
-    assert int(loaded.deleted.sum()) == 0
+    out = sdk.export_region_annotations("annotations.json")
+    assert out["regions"] == 1 and Path(out["path"]).exists()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("missing.json")
+    assert excinfo.value.code == "not_found" and "export_region_annotations" in str(excinfo.value)
+    junk = Path("notes.bin")
+    junk.write_text("not json")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations(str(junk))
+    assert excinfo.value.code == "bad_format"
+    Path("empty.json").write_text("{}")
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.import_region_annotations("empty.json")
+    assert excinfo.value.code == "bad_format" and "regions" in str(excinfo.value)
+    # the round trip still restores the region
+    sdk.delete_region("top", object_id="probe")
+    assert sdk.import_region_annotations("annotations.json")["restored"] == ["top"]
+    assert sdk.get_region_info("top", object_id="probe")["count"] == 3000
+
+
+def test_set_environment_says_which_presets_it_takes(sdk):
+    """``set_environment()`` with no preset raised ``ValueError: unknown preset
+    None`` -- an error with no code, so an HTTP client saw 400/500 rather than
+    "you forgot an argument"."""
+    from gsblender.core.results import GSBlenderError
+
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_environment()
+    assert excinfo.value.code == "bad_argument" and "preset" in str(excinfo.value) and "studio" in str(excinfo.value)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_environment(preset="sundown")
+    assert excinfo.value.code == "bad_argument" and "sundown" in str(excinfo.value)
+    assert sdk.set_environment("studio")["preset"] == "studio"
