@@ -58,3 +58,16 @@ def test_bounds_selection_does_not_mistake_add_for_center(sdk):
     assert out["selected"] == out["total"]
     out = sdk.select_gaussians_by_bounds(center=(0.0, 0.0, 0.0), radius=1.0)
     assert 0 < out["selected"] <= out["total"]
+# ------------------------------------------------- acceptance: grounding
+def test_pixel_grounding_says_where_the_object_is(sdk):
+    from gsblender.core.results import GSBlenderError
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.ground_pixel_to_gaussian(1, 1, object_id="probe")
+    assert "covers x" in str(excinfo.value)
+def test_pixel_bbox_space_is_fixed_before_the_box_is_read(sdk):
+    """``bbox_space="pixel"`` is the camera branch in the call, not only in the
+    description the result prints."""
+    cam = sdk.session.views.get_camera(None)
+    box = [0, 0, cam.width - 1, cam.height - 1]
+    out = sdk.ground_multimodal_query(bbox=box, bbox_space="pixel", object_id="probe", name="mm")
+    assert out["gaussians"] > 0
