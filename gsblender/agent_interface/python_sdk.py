@@ -620,6 +620,17 @@ class GSBlender:
     def resume_task(self): return self.session.control.resume_task()
     def stop_task(self): return self.session.control.stop_task()
     def set_iteration_limit(self, limit=None): return self.session.control.set_iteration_limit(limit)
+    def begin_iteration(self, note=None):
+        """HC-21: start a new iteration, so ``rollback_iteration`` and the limit mean something.
+
+        Action records carry the iteration current when they ran, and nothing
+        but this call (and the production pipeline) advances it; call it
+        between passes of an edit loop.  ``note`` is kept with the iteration.
+        """
+        self.session.control.begin()
+        if note:
+            self.session.control.note("iteration", {"note": str(note)})
+        return self.session.control.get_task_status()
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
     def reset_operation_budget(self, budget=None):
         """A fresh allowance for a run: forget the spend, and let a stopped task
@@ -1556,6 +1567,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "execute_action": _spec("HC-17", "history", "control", "sdk", "Run an action transactionally."),
     "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
     "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
+    "begin_iteration": _spec("HC-21", "history", "control", "sdk", "Start an iteration (rollback_iteration / set_iteration_limit act on it)."),
 }
 
 TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}

@@ -213,7 +213,11 @@ class TaskControl:
         checks = checks or {}
         passed = rec.verified if rec.verified is not None else all(checks.values())
         return {
+            # without an id the answer is about the last action; name that one
+            # explicitly so "verified" is not read as a verdict on a caller's
+            # own, later edit (which has its own action_id)
             "action_id": rec.action_id,
+            "action_id_given": bool(action_id),
             "action": rec.action,
             "verified": bool(passed),
             "user_checks": checks,
