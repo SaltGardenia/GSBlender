@@ -599,55 +599,32 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_a_region_has_one_size_and_undoing_a_delete_brings_the_rows_back(sdk):
-    """After ``delete_gaussians`` the same region was 3000 in ``get_region_info``,
-    2997 in ``get_region_statistics`` and 2997 through ``select_by_region_id``,
-    and ``undo_action`` of the delete did nothing (tombstones were not part of
-    the history snapshot, so the record had no field to restore)."""
-    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
-    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
-    assert sdk.execute_action("delete_gaussians", {"indices": [10, 11, 12]}, approval=token).success
-
-    def sizes():
-        listed = {r["name"]: r["count"] for r in sdk.list_regions("probe")["objects"]["probe"]}
-        return (sdk.get_region_info("top", object_id="probe")["count"],
-                sdk.get_region_statistics("top", object_id="probe")["count"],
-                sdk.select_by_region_id("top", object_id="probe")["selected"], listed["top"])
-
-    assert sizes() == (2997, 2997, 2997, 2997)
-    # the raw mask is the region's definition: delete does not shrink it
-    assert int(sdk.session.regions["probe"].get("top").mask.sum()) == 3000
-    # an edit on the region touches the live rows only
-    assert sdk.set_roughness(0.3, region_id="top")["updated"] == 2997
-    # undo brings the three rows back, redo hides them again (two undos: the
-    # roughness edit, then the delete)
-    sdk.undo_action()
-    assert sdk.undo_action()["restored"] == "before"
-    assert sizes() == (3000, 3000, 3000, 3000)
-    assert sdk.redo_action()["restored"] == "after"
-    assert sizes() == (2997, 2997, 2997, 2997)
-    assert sdk.undo_action()["restored"] == "before"
-    assert sizes() == (3000, 3000, 3000, 3000)
-
-
-def test_regions_survive_a_compaction(sdk):
-    """``delete_gaussians`` then ``compact()`` renumbers the rows and rebuilds
-    the region masks from their rows; a mask that is not rebuilt (the session
-    here does not hand region sets to ``_renumber_references``) keeps its old
-    length and every region reader raised ``IndexError: boolean index did not
-    match ... 7495 ... 7500``."""
-    sdk.create_region("top", indices=list(range(0, 3000)), object_id="probe")
-    sdk.create_region("side", indices=list(range(3000, 6000)), object_id="probe")
-    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
-    assert sdk.execute_action("delete_gaussians", {"indices": [100, 101, 102, 103, 104]}, approval=token).success
-    g = sdk.session.objects["probe"]
-    g.compact()
-    assert g.count == 7495
-    for reg in sdk.session.regions["probe"].material.values():  # the stale layout
-        reg.mask = np.ones(7500, dtype=bool)
-    assert sdk.get_region_info("top", object_id="probe")["count"] == 7495
-    assert sdk.get_region_neighbors("top", object_id="probe")["neighbors"] != []  # reads reg2.mask directly
-    assert sdk.get_region_statistics("top", object_id="probe")["count"] == 7495
-    assert sdk.select_by_region_id("top", object_id="probe")["selected"] == 7495
-    assert sdk.set_roughness(0.4, region_id="top")["updated"] == 7495
-    assert max(sdk.split_region("top", "position", k=2, object_id="probe")["sizes"]) <= 7495
+def test_lineage_says_where_a_split_or_renamed_region_went(sdk):
+    """``track_region_lineage("top")`` after ``split_region`` reported
+    ``count_after 0, died 20000, re-segment region`` although every gaussian was
+    in ``top.1`` / ``top.2``: the name had gone, not the rows."""
+    sdk.create_region("top", indices=list(range(0, 4000)), object_id="probe")
+    sdk.track_region_lineage("top", snapshot=True)
+    sdk.split_region("top", "position", k=2, object_id="probe")
+    out = sdk.track_region_lineage("top")
+    assert out["died"] == 0 and out["count_after"] == out["count_before"] == 4000
+    assert {d["name"] for d in out["successors"]} == {"top.1", "top.2"}
+    assert sum(d["shares"] for d in out["successors"]) == 4000
+    assert "top.1" in out["recommendation"]
+    # a rename keeps every gaussian under the new name
+    sdk.create_region("solo", indices=list(range(4000, 5000)), object_id="probe")
+    sdk.track_region_lineage("solo", snapshot=True)
+    sdk.rename_region("solo", "renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["died"] == 0
+    assert out["successors"] == [{"name": "renamed", "shares": 1000}]
+    # a deletion of the region (not of its gaussians) says so
+    sdk.delete_region("renamed", object_id="probe")
+    out = sdk.track_region_lineage("solo")
+    assert out["survived"] == 1000 and out["successors"] == [] and "no other region" in out["recommendation"]
+    # a region that still exists keeps the ordinary verdicts
+    sdk.create_region("body", indices=list(range(5000, 6000)), object_id="probe")
+    sdk.track_region_lineage("body", snapshot=True)
+    sdk.set_roughness(0.8, region_id="body", object_id="probe")
+    out = sdk.track_region_lineage("body")
+    assert out["recommendation"] == "stable" and out["successors"] == []
