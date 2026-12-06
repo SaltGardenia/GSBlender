@@ -2365,7 +2365,7 @@
    },
    {
     "name": "max_angle_deg",
-    "default": 60,
+    "default": 60.0,
     "required": false
    },
    {
@@ -3078,7 +3078,7 @@
    },
    {
     "name": "max_scale_ratio",
-    "default": 600,
+    "default": 600.0,
     "required": false
    },
    {
