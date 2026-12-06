@@ -1515,7 +1515,7 @@
    {
     "name": "names",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "new_name",
@@ -1524,6 +1524,16 @@
    },
    {
     "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_ids",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "region_id",
     "default": null,
     "required": false
    }
@@ -1598,15 +1608,25 @@
    {
     "name": "region_id",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "new_name",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "old_id",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "new_id",
     "default": null,
     "required": false
    }
@@ -5899,22 +5919,6 @@
   "mutates": true
  },
  {
-  "name": "reset_operation_budget",
-  "id": "HC-19",
-  "layer": "safety",
-  "group": "control",
-  "dispatch": "sdk",
-  "description": "A fresh operation budget: forget the spend, un-stop the run.",
-  "params": [
-   {
-    "name": "budget",
-    "default": null,
-    "required": false
-   }
-  ],
-  "mutates": false
- },
- {
   "name": "set_operation_constraints",
   "id": "SF-05",
   "layer": "safety",
@@ -6037,7 +6041,7 @@
    },
    {
     "name": "threshold",
-    "default": 0.000001,
+    "default": 1e-06,
     "required": false
    },
    {
@@ -6406,7 +6410,7 @@
    {
     "name": "source",
     "default": null,
-    "required": true
+    "required": false
    },
    {
     "name": "object_id",
@@ -6416,6 +6420,16 @@
    {
     "name": "max_nodes",
     "default": 200000,
+    "required": false
+   },
+   {
+    "name": "point",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "index",
+    "default": null,
     "required": false
    }
   ],
@@ -6645,7 +6659,17 @@
    {
     "name": "action_id",
     "default": null,
-    "required": true
+    "required": false
+   },
+   {
+    "name": "action",
+    "default": null,
+    "required": false
+   },
+   {
+    "name": "index",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": false
@@ -6657,6 +6681,16 @@
   "group": "history",
   "dispatch": "sdk",
   "description": "Undo the last action.",
+  "params": [],
+  "mutates": false
+ },
+ {
+  "name": "restore_previous",
+  "id": "HC-20",
+  "layer": "history",
+  "group": "history",
+  "dispatch": "sdk",
+  "description": "Undo a restore_checkpoint: the state it replaced.",
   "params": [],
   "mutates": false
  },
@@ -6894,6 +6928,22 @@
    },
    {
     "name": "checks",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "reset_operation_budget",
+  "id": "HC-19",
+  "layer": "safety",
+  "group": "control",
+  "dispatch": "sdk",
+  "description": "A fresh operation budget: forget the spend, un-stop the run.",
+  "params": [
+   {
+    "name": "budget",
     "default": null,
     "required": false
    }

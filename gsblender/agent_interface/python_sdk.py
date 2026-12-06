@@ -1239,6 +1239,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "validate_action": _spec("HC-16", "history", "control", "sdk", "Dry validation of an action."),
     "execute_action": _spec("HC-17", "history", "control", "sdk", "Run an action transactionally."),
     "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
+    "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
 }
 
 TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}
