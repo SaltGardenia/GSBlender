@@ -80,6 +80,7 @@ class GeometryEngine:
         # a destructive edit may arrive under an approval handed down by
         # ``execute_action``; nested edits inherit it (``running_approved``),
         # which is only true while *another* edit is on the stack
+        self.session.control.gate_edit(action, object_id or self.session.active_object)
         token = self._pending_token(action)
         # no outer call handed one down: if this tool itself was granted one it
         # stands on it; only a token that exists is spent

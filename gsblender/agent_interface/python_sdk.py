@@ -553,6 +553,10 @@ class GSBlender:
     def stop_task(self): return self.session.control.stop_task()
     def set_iteration_limit(self, limit=None): return self.session.control.set_iteration_limit(limit)
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
+    def reset_operation_budget(self, budget=None):
+        """A fresh allowance for a run: forget the spend, and let a stopped task
+        edit again.  ``set_operation_budget`` only sets the total."""
+        return self.session.control.reset_budget(budget)
     def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
 
     def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None,
@@ -1143,6 +1147,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "estimate_action_impact": _spec("SF-02", "safety", "preview", "sdk", "Predicted reach and risk score of a call."),
     "validate_action_scope": _spec("SF-03", "safety", "scope", "sdk", "Is the action confined to the declared scope?"),
     "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk", "Make regions (or an object) immutable.", mutates=True),
+    "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
     "set_operation_constraints": _spec("SF-05", "safety", "scope", "sdk", "Limits enforced on every mutating call.", mutates=True),
     "request_action_approval": _spec("SF-06", "safety", "approval", "sdk", "Request / grant a one-shot approval token."),
     "verify_postconditions": _spec("SF-07", "safety", "verify", "sdk", "Re-check the committed state after an action."),

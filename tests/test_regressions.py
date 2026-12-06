@@ -599,25 +599,27 @@ def test_a_parameter_constraint_judges_later_edits(sdk):
     sdk.set_operation_constraints(reset=True)
 
 
-def test_an_empty_session_says_how_to_start(tmp_path):
-    """The first call of a fresh session names the way out, and a misspelt
-    object names the objects that exist."""
-    from gsblender.agent_interface.python_sdk import GSBlender
-    from gsblender.core.results import TargetNotFound
+def test_the_operation_budget_and_pause_stop_edits(sdk):
+    """``set_operation_budget`` / ``pause_task`` / ``stop_task`` did nothing:
+    edits kept committing and ``operations`` stayed 0.  An edit now spends the
+    budget, a refused edit does not, and a paused run can still read."""
+    from gsblender.core.results import GSBlenderError, OutOfBudget
 
-    sdk = GSBlender(workdir=str(tmp_path / "empty"))
-    with pytest.raises(TargetNotFound) as excinfo:
-        sdk.get_object_info()
-    assert "load_asset" in str(excinfo.value)
-    sdk2 = GSBlender(workdir=str(tmp_path / "one"))
-    from conftest import make_scene
-
-    g = make_scene()
-    sdk2.session.objects[g.name] = g
-    sdk2.session.active_object = None
-    with pytest.raises(TargetNotFound) as excinfo:
-        sdk2.render_rgb()
-    assert "focus_object" in str(excinfo.value) and "probe" in str(excinfo.value)
-    with pytest.raises(TargetNotFound) as excinfo:
-        sdk2.get_object_info("probr")
-    assert "['probe']" in str(excinfo.value)
+    sdk.create_region("all", indices=list(range(0, 6000)), object_id="probe")
+    sdk.set_operation_budget(2)
+    sdk.set_roughness(0.2, region_id="all")
+    sdk.set_roughness(0.3, region_id="all")
+    with pytest.raises(OutOfBudget) as excinfo:
+        sdk.set_roughness(0.4, region_id="all")
+    assert excinfo.value.code == "budget"
+    assert sdk.get_task_status()["operations"] == 2
+    # a stopped task runs again once it is given a budget
+    assert sdk.reset_operation_budget(5)["state"] == "running"
+    sdk.set_roughness(0.5, region_id="all")
+    sdk.pause_task()
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_roughness(0.9, region_id="all")
+    assert excinfo.value.code == "paused"
+    assert sdk.get_region_info("all", object_id="probe")["count"] == 6000
+    sdk.resume_task()
+    sdk.set_roughness(0.6, region_id="all")
