@@ -42,13 +42,12 @@ gsblender tools --layer material   # list the 35 material tools`}
 
 sdk = GSBlender(workdir="runs/demo")
 sdk.load_asset("data/3DGS/kettle_iter30000.ply", name="kettle")
-sdk.focus_object()
+sdk.focus_object()                   # frames it and makes it the active object
 print(sdk.render_rgb()["files"])     # RGB + EXR under runs/demo/<session>/views`}
       />
       <p>
-        <code className="inline">focus_object()</code>{' '}
         {t(
-          'frames the whole object; the session keeps the camera so every later render uses the same pose until you move it.',
+          'focus_object frames the whole object and makes it the active one, so a later call that leaves object_id out edits the asset you just looked at (list_objects says which). The session keeps the camera, so every later render uses the same pose until you move it.',
         )}
       </p>
 
@@ -59,7 +58,8 @@ print(sdk.render_rgb()["files"])     # RGB + EXR under runs/demo/<session>/views
         code={`print(sdk.get_view_coverage()["coverage_ratio"])   # how much surface is seen
 sdk.render_gaussian_id()                            # integer ID map
 hit = sdk.inspect_pixel(256, 128)                   # pixel -> gaussian
-sdk.adaptive_view_sampling(max_views=12)            # fill the unseen parts`}
+sdk.adaptive_view_sampling(max_views=12)            # fill the unseen parts
+sdk.generate_orbit_views(num_views=8, resolution=256)   # 256 x 256 cameras`}
       />
       <p>
         {t(

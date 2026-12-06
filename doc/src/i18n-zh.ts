@@ -170,7 +170,7 @@ export const zh: Record<string, string> = {
   'A region readout counts the rows that are alive. Deleting three gaussians out of a 3000-row region makes it 2997 everywhere — the info, the statistics, the list and the selection — while the stored mask keeps all 3000 rows, because a deletion does not change what the region is.':
     '区域读数只数还活着的行。3000 行的区域删掉 3 个高斯后，信息、统计、列表和选择四处都变成 2997；存储的掩膜仍保留全部 3000 行，因为删除并不改变区域的定义。',
   'Every row layout reads': '任何行布局都能读',
-  'Rows are renumbered by a compaction, appended by a duplication and cropped by a save. A region mask written for an older layout is laid over the object’s current rows before it is indexed, so no reader raises IndexError after a structural edit.':
+  'Rows are renumbered by a compaction, appended by a duplication and cropped by a save. A region mask written for an older layout is laid over the object’s current rows before it is indexed — on every read, never written back — so no reader raises IndexError after a structural edit and no read changes what the region is.':
     '压缩会重排行，复制会追加行，保存会裁剪行。旧布局写下的区域掩膜在索引之前先铺到物体当前的行数上，所以结构编辑之后没有读数会抛 IndexError。',
   'A region keeps its history': '区域保留它的来历',
   'After a split or a rename the old name is gone but the gaussians are not. Lineage matches the snapshot by stable id and reports where they went instead of calling them dead.':
@@ -182,6 +182,30 @@ export const zh: Record<string, string> = {
   'A budget of N allows exactly N edits; the N+1-th is refused with code budget. A paused run refuses edits but still answers reads. reset_operation_budget gives a stopped run a new budget and puts it back to running.':
     '预算为 N 就恰好允许 N 次编辑，第 N+1 次以 code budget 拒绝。暂停的任务拒绝编辑但仍回答读数；reset_operation_budget 给停止的任务新的预算并恢复运行。',
   'Errors say what to do': '报错说清下一步',
+  // rounds 10: the contracts the sweep and the workflow scenarios added --
+  'round 4': '第 4 轮',
+  'round 5': '第 5 轮',
+  'round 6': '第 6 轮',
+  'round 9': '第 9 轮',
+  'round 10': '第 10 轮',
+  'Focusing an object makes it the one you edit': '对准哪个对象，之后的编辑就改哪个',
+  'With two assets open, focusing one and then editing without naming an object edited whichever asset was loaded first. Focusing now makes its object the active one, the result names it, and list_objects says which one that is.':
+    '同时开着两个资产时，对准其中一个再不带对象名地编辑，改的是最先载入的那个。现在对准即设为活动对象，返回值带上对象名，list_objects 也说明哪个是活动的。',
+  'A resolution is a size, however it is written': '分辨率就是尺寸，怎么写都行',
+  'One number means a square, (w, h) is kept, and a string from a JSON client is parsed: "256", "256x256", "256,256". The camera generators and the region close-up read it the same way, so a plan that asks for 256 gets 256.':
+    '一个数表示正方形，(w, h) 原样使用，JSON 客户端传来的字符串也会解析："256"、"256x256"、"256,256"。相机生成器和区域特写用同一个规则，要 256 就是 256。',
+  'A checkpoint restore is a step you can undo': '恢复检查点是可以撤销的一步',
+  'Undoing right after restoring a checkpoint used to replay a step the checkpoint had already written over — nothing changed. The restore is now the last step: an undo puts back the state it replaced, and later edits undo back to the checkpoint first.':
+    '恢复检查点之后马上撤销，原先会重放一个已被检查点覆盖的步骤——什么都没变。现在恢复就是历史里的最后一步：撤销回到它替换掉的状态，之后再做编辑则先撤销回检查点。',
+  'A region can be put back to what it was': '区域能退回到原来的值',
+  'The undo point of a region edit is the value the region had before it. The estimators write regions too and now record that value like the editing tools, so "estimate, dislike it, put it back" works for an estimated region as well.':
+    '区域编辑的撤销点是区域编辑前的值。估计器也会写区域，现在和编辑类工具一样记录这个值，所以"估计→不满意→退回"对估计出来的区域同样成立。',
+  'An answer names the tool that changes it': '回答会指出能改变它的工具',
+  'No confidence yet is an answer, not an error — and it names the two tools that record one. The estimate_* tools do not, so a plan that followed the old hint ran estimate_roughness and got the same answer again.':
+    '还没有置信度是一个回答而不是错误——并且会点名两个会写入置信度的工具。estimate_* 并不写，照旧提示跑 estimate_roughness 只会得到同一个回答。',
+  'The catalogue and the SDK are the same list': '目录和 SDK 是同一份清单',
+  'execute_action, the HTTP API and MCP resolve a tool by name through the catalogue. A method that existed but had no catalogue entry could not be called through any of them; a test now keeps the two lists equal in both directions.':
+    'execute_action、HTTP API 和 MCP 都通过目录按名字解析工具。方法存在但目录里没有条目，这些入口就都调不到；现在有测试保证两边双向一致。',
   'The first call of a fresh session names the way out, a missing active object names the objects that exist, and a misspelt name lists the ones that do.':
     '新会话的第一次调用会说明怎么开始；缺少活动对象时会列出已有的对象；名字拼错时会列出存在的名字。',
   'The HTTP API is part of the contract': 'HTTP API 也是契约的一部分',
@@ -193,6 +217,8 @@ export const zh: Record<string, string> = {
   'unknown object / region / checkpoint or unknown tool': '对象 / 区域 / 检查点或工具名不存在',
   'paused, budget spent, nothing to undo or redo': '已暂停、预算用尽、没有可撤销或重做的步骤',
   'The same tools, grouped by layer, are in the': '同样的工具按层分组在',
+  'focus_object frames the whole object and makes it the active one, so a later call that leaves object_id out edits the asset you just looked at (list_objects says which). The session keeps the camera, so every later render uses the same pose until you move it.':
+    'focus_object 框住整个对象并把它设为活动对象，之后不带 object_id 的调用改的就是刚看过的资产（list_objects 会说明是哪个）。会话保留相机，后续渲染沿用它，直到你移动相机。',
 
   ', and the reasoning layers are described in': '，推理相关分层见',
   'Body carries': '响应体包含',
