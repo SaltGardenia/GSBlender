@@ -51,10 +51,13 @@ export function TopBar({
     if (!nav) return
     const measure = () => {
       const targetPath = preview ?? resting
+      // the items' hrefs carry the site base (`/GSBlender/quickstart` on Pages),
+      // the route here does not: compare in the served form, or nothing matches
+      const targetHref = targetPath ? withBase(targetPath) : null
       let hit: HTMLElement | null = null
-      if (targetPath) {
+      if (targetHref) {
         for (const el of nav.querySelectorAll<HTMLElement>('.navcaps__item')) {
-          if (el.getAttribute('href') === targetPath) {
+          if (el.getAttribute('href') === targetHref) {
             hit = el
             break
           }
