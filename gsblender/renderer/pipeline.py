@@ -18,6 +18,7 @@ the toolkit API.
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import Any, Dict, Optional, Sequence
 
@@ -67,20 +68,24 @@ def prefilter_environment(env, rotation_deg: float = 0.0) -> Dict[str, np.ndarra
 
 
 def ambient_radiance(points: np.ndarray, normals: np.ndarray, env_maps: Dict[str, np.ndarray],
-                     intensity: float = 1.0) -> np.ndarray:
-    """Cosine-weighted diffuse irradiance approximation (N, 3)."""
+                     intensity: float = 1.0, samples: int = 4) -> np.ndarray:
+    """Cosine-weighted diffuse irradiance approximation (N, 3).
+
+    ``samples`` is the number of directions around the normal: 4 is the cheap
+    lobe, more samples average a smoother irradiance (PR-08's dial).
+    """
     n = normalize(normals)
     # tangent frame
     helper = np.where(np.abs(n[:, 2:3]) < 0.9, np.array([[0.0, 0.0, 1.0]]), np.array([[0.0, 1.0, 0.0]]))
     t1 = normalize(np.cross(n, helper))
     t2 = np.cross(n, t1)
-    # 4 directions around the normal (cheap cosine lobe)
+    count = max(1, int(samples))
     out = np.zeros((len(points), 3))
-    for a in (0.0, np.pi / 2, np.pi, 3 * np.pi / 2):
+    for a in np.linspace(0.0, 2 * np.pi, count, endpoint=False):
         d = normalize(n * 0.9 + (t1 * np.cos(a) + t2 * np.sin(a)) * 0.62)
         u, v = _dir_to_uv(d)
         out += _sample_equirect(env_maps["diffuse"], u, v)
-    return out / 4.0 * float(intensity)
+    return out / float(count) * float(intensity)
 
 
 def mirror_reflection(normals: np.ndarray, wo: np.ndarray) -> np.ndarray:
@@ -130,7 +135,7 @@ def shade_gbuffer(
         comp = brdf.components(wi, wo, nrm, albedo, rough, metal)
         direct += comp["total"] * radiance
     # --------------------------------------------------------- environment
-    amb = ambient_radiance(pos, nrm, env_maps, intensity=1.0)
+    amb = ambient_radiance(pos, nrm, env_maps, intensity=1.0, samples=max(4, int(samples)))
     # irradiance already includes intensity once sampled -> scale here
     amb = amb * intensity
     ndotv = np.clip(np.sum(nrm * wo, axis=1), 0, 1)
@@ -199,7 +204,7 @@ def build_gbuffer(session, camera: Camera, object_id: Optional[str] = None,
     w, h = int(camera.width), int(camera.height)
     vm, pm = camera.viewmatrix, camera.projection
     rgb = rasterize(g, vm, pm, w, h, radius_sigma=radius_sigma)
-    nrm = rasterize(g, vm, pm, w, h, colors=g.ensure_normal().astype(np.float64), radius_sigma=radius_sigma)
+    nrm = rasterize(g, vm, pm, w, h, colors=np.asarray(g.ensure_normal(), dtype=np.float64), radius_sigma=radius_sigma)
     mat = g.material
     alb = rasterize(g, vm, pm, w, h, colors=mat.albedo.astype(np.float64), radius_sigma=radius_sigma)
     rough = rasterize(g, vm, pm, w, h, colors=np.repeat(mat.roughness[:, None].astype(np.float64), 3, 1), radius_sigma=radius_sigma)
@@ -267,6 +272,33 @@ def _rounded(a: np.ndarray) -> Any:
     return a
 
 
+#: PR-07: a quality level is gaussian density and splat size, the two dials
+#: the raster path actually has (there is no path tracer to take samples).
+QUALITY_LEVELS = {"draft": 0.6, "medium": 1.0, "high": 1.4}
+
+
+def _decimate(g, density: float):
+    """A view of ``g`` with ``density`` of its live rows (a quality knob)."""
+    rows = np.nonzero(~g.deleted)[0]
+    keep = rows[:: max(1, int(round(1.0 / max(density, 1e-3))))] if density < 1.0 else rows
+    if len(keep) == len(rows):
+        return g
+    thin = copy.copy(g)          # shares every array, only the rows change
+    thin.position = g.position[keep]
+    thin.rotation = g.rotation[keep]
+    thin.scale = g.scale[keep]
+    thin.opacity = g.opacity[keep]
+    thin.sh_dc = g.sh_dc[keep]
+    thin.sh_rest = g.sh_rest[keep] if getattr(g, "sh_rest", None) is not None else None
+    thin._albedo = np.asarray(g.albedo)[keep]
+    thin._roughness = np.asarray(g.roughness)[keep]
+    thin._metallic = np.asarray(g.metallic)[keep]
+    thin.normal = None if getattr(g, "normal", None) is None else np.asarray(g.normal)[keep]
+    thin.deleted = np.zeros(len(keep), dtype=bool)
+    thin.covariance_scale = np.ones(len(keep), dtype=np.float64)
+    return thin
+
+
 def render_physical(session, camera: Camera, object_id: Optional[str] = None, *,
                     channels: Optional[Sequence[str]] = None,
                     mode: str = AOVMode.FULL,
@@ -277,12 +309,25 @@ def render_physical(session, camera: Camera, object_id: Optional[str] = None, *,
                     radius_sigma: float = 2.5) -> Observation:
     t0 = time.time()
     channels = list(channels or ("rgb",))
+    renderer = session.renderer()
+    quality = getattr(renderer, "quality", "medium")
+    density = QUALITY_LEVELS.get(str(quality).lower(), 1.0)
+    if density < 1.0 and object_id is not None:
+        from gsblender.core.gaussian import GaussianObject
+
+        g = object_id if isinstance(object_id, GaussianObject) else session.get(object_id)
+        object_id = _decimate(g, density)
+    radius_sigma = float(radius_sigma) * (0.85 if density > 1.0 else 1.0)
+    name_of = object_id.name if hasattr(object_id, "name") else (
+        session.get(object_id).name if object_id is not None else session.get().name)
     gb = build_gbuffer(session, camera, object_id, radius_sigma=radius_sigma)
     env = session.environment.env
-    env_maps = prefilter_environment(env, env.rotation_deg)
     adapter = get_brdf(brdf)
     if samples is None:
-        samples = session.renderer().samples if hasattr(session.renderer(), "samples") else 1
+        samples = int(getattr(renderer, "samples", 1) or 1)
+    env_maps = prefilter_environment(env, env.rotation_deg)
+    renderer.last_stats = {"camera": getattr(camera, "name", None), "samples": int(samples),
+                           "quality": quality, "density": density, "seconds": 0.0}
     shaded = shade_gbuffer(gb, camera, env_maps, env, adapter, mode=mode, reflection=reflection, samples=int(samples))
     maps: Dict[str, np.ndarray] = {}
     for ch in channels:
@@ -307,8 +352,9 @@ def render_physical(session, camera: Camera, object_id: Optional[str] = None, *,
         else:
             raise GSBlenderError(f"unknown channel {ch!r}", code="bad_channel")
     stats = {
-        "object": session.get(object_id).name,
+        "object": name_of,
         "mode": mode,
+        "quality": quality,
         "brdf": adapter.name,
         "environment": env.name,
         "samples": int(samples),
@@ -354,16 +400,30 @@ class IRGSAdapter:
 
     # PR-21
     def set_brdf_parameters(self, brdf: Optional[str] = None, **params) -> Dict[str, Any]:
+        from gsblender.renderer.brdf.ggx import ADAPTERS
+
         if brdf:
+            if brdf not in ADAPTERS:
+                raise GSBlenderError(f"unknown BRDF adapter {brdf!r}; available: {sorted(ADAPTERS)}",
+                                     code="bad_argument")
             # keep the adapter only when the parameters are valid for it: a
             # failed swap must not leave the renderer without a BRDF
             try:
-                self.brdf = get_brdf(brdf, **params)
+                adapter = get_brdf(brdf, **params)
             except TypeError as exc:
                 raise GSBlenderError(
                     f"BRDF {brdf!r} does not accept {sorted(params)}; "
-                    f"supported adapters: metallic_ggx (no constructor parameters)", code="bad_params") from exc
-        return self.brdf.describe()
+                    f"supported adapters: {sorted(ADAPTERS)} (no constructor parameters)", code="bad_params") from exc
+            self.brdf = adapter   # the swap reported used to never happen
+        elif params:
+            try:
+                self.brdf = get_brdf(self.brdf.name, **params)
+            except TypeError as exc:
+                raise GSBlenderError(f"BRDF {self.brdf.name!r} does not accept {sorted(params)}",
+                                     code="bad_params") from exc
+        out = self.brdf.describe()
+        out["brdf"] = self.brdf.name
+        return out
 
     # PR-22
     def trace_gaussian_rays(self, camera: Camera, object_id: Optional[str] = None,
@@ -456,6 +516,7 @@ class RenderPipeline:
         else:
             obs = render_physical(self.session, cam, object_id, channels=channels, mode=mode,
                                   samples=self._renderer().samples)
+        self.session._renders = int(getattr(self.session, "_renders", 0)) + 1
         if save:
             self.session.perception.save_observation(obs, prefix=prefix or cam.name)
         return obs
@@ -520,8 +581,7 @@ class RenderPipeline:
         """PR-05: high resolution close-up of a region."""
         from gsblender.perception.camera_manager import _resolution
 
-        cam_info = self.session.views.cameras.focus_region(region_id, object_id)
-        cam = self.session.views.get_camera(cam_info["camera_id"])
+        cam = self.session.views.cameras.focus_region(region_id, object_id)
         cam.width, cam.height = _resolution(resolution, (cam.width, cam.height))
         cam.zoom(distance_scale, cam.target)
         obs = self.render(cam, object_id, channels=channels, save=save, prefix=f"closeup_{region_id}")
@@ -555,6 +615,10 @@ class RenderPipeline:
         """PR-09."""
         r = self._renderer()
         out = r.statistics()
-        out["views_rendered"] = sum(int(g.metadata.get("captured_view_count", 0)) for g in self.session.objects.values())
+        # every render the session made (a view capture, a deliverable, a
+        # physical render) counts, not only the views kept on an object
+        out["views_rendered"] = int(getattr(self.session, "_renders", 0))
+        out["captured_views"] = sum(int(g.metadata.get("captured_view_count", 0))
+                                    for g in self.session.objects.values())
         out["environment"] = self.session.environment.env.name
         return out

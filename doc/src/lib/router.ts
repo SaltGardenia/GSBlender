@@ -5,7 +5,8 @@ export const BASE = import.meta.env.BASE_URL
 /** A served pathname reduced to the route the app routes on. */
 export const routeOf = (pathname: string) =>
   pathname.startsWith(BASE) ? pathname.slice(BASE.length - 1) : pathname
-const withBase = (route: string) => BASE.replace(/\/+$/, '') + route
+/** A route as the browser should see it (`/` becomes `/GSBlender/` on Pages). */
+export const withBase = (route: string) => BASE.replace(/\/+$/, '') + route
 
 /** Dependency-free history router: pushState + a synthetic popstate. */
 export function useLocation(): string {

@@ -146,7 +146,24 @@ class ViewGenerator:
         exceeds ``visibility_threshold``.
         """
         g = self.session.get(object_id)
-        cams = cameras or list(self.session.cameras.values())
+        # ``cameras`` takes Camera objects, camera names/ids, or a bare name
+        # (the agent's usual way to ask "this camera only"); a single string
+        # used to be iterated character by character
+        if isinstance(cameras, (str, Camera)):
+            cameras = [cameras]
+        resolved = []
+        for entry in (cameras or []):
+            if isinstance(entry, Camera):
+                resolved.append(entry)
+            elif hasattr(entry, "name") and not isinstance(entry, str):
+                resolved.append(entry)
+            else:
+                try:
+                    resolved.append(self.session.views.cameras.get(entry))
+                except Exception as exc:   # the manager raises a bare KeyError
+                    raise GSBlenderError(f"camera {entry!r} not found; the session holds "
+                                         f"{sorted(self.session.cameras)}", code="not_found") from exc
+        cams = resolved or list(self.session.cameras.values())
         if not cams:
             cams = [self.get_camera()]
         res = int(resolution or self.analysis_resolution)

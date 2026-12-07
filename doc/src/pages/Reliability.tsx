@@ -115,7 +115,7 @@ sdk.get_material_uncertainty()["writers"]
     tools: 'tool_catalogue · execute_action · reset_operation_budget',
     body: 'execute_action, the HTTP API and MCP resolve a tool by name through the catalogue. A method that existed but had no catalogue entry could not be called through any of them; a test now keeps the two lists equal in both directions.',
     code: `sdk.execute_action("reset_operation_budget", {"budget": 3})
-len(sdk.tool_catalogue()["tools"])               # 306, same as the SDK`,
+len(sdk.tool_catalogue()["tools"])               # 311, same as the SDK`,
   },
   {
     id: 'control',
@@ -142,20 +142,21 @@ sdk.get_object_info("probr")
   },
 ] as const
 
-export function Reliability() {
+/**
+ * The contracts' substance, without the page chrome: the Overview embeds this
+ * body, so the section order lives in the body and no heading id is claimed
+ * twice.
+ */
+export function ReliabilityBody() {
   const { t } = useI18n()
 
   return (
     <>
-      <header className="page-head">
-        <span className="eyebrow">{t('Reliability')}</span>
-        <h1 className="display">{t('Every round of end-to-end testing leaves a contract behind.')}</h1>
-        <p className="lede">
-          {t(
-            'The suite is run against real reconstructions, not just fixtures. What it broke is listed here with the behaviour that now holds — each entry is pinned by a regression test, so the answer cannot quietly drift.',
-          )}
-        </p>
-      </header>
+      <p>
+        {t(
+          'The suite is run against real reconstructions, not just fixtures. What it broke is listed here with the behaviour that now holds — each entry is pinned by a regression test, so the answer cannot quietly drift.',
+        )}
+      </p>
 
       <H2 id="contracts">{t('The contracts')}</H2>
       {CONTRACTS.map((c) => (
@@ -208,11 +209,7 @@ POST /tools/delete_gaussians/dry_run -d '{"indices": [0, 1]}'   # classify + imp
         <a className="link" {...to('/tools')}>
           {t('tool reference')}
         </a>
-        {t(', and the reasoning layers are described in')}{' '}
-        <a className="link" {...to('/phase-2')}>
-          {t('Reasoning')}
-        </a>
-        {t('.')}
+        {t(', including the reasoning, diagnostic and delivery layers that used to have their own page.')}
       </p>
     </>
   )

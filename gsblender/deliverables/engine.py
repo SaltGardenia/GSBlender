@@ -65,7 +65,11 @@ class DeliverableEngine:
         prev = board.items.get(name)
         board.items[name] = {"name": name, "kind": kind, "payload": payload,
                              "replaced": prev is not None}
-        self.session.actions.commit("publish_deliverable", name, {"kind": kind}, {})
+        # registering a deliverable changes no gaussian: pushing it on the undo
+        # stack made the first undo after a tool a no-op (the last edit stayed
+        # in place and only the second undo returned the asset), and a pipeline
+        # recording a deliverable per stage would bury real edits under them
+        self.session.actions.record_external("publish_deliverable", name, {"kind": kind})
         return board.items[name]
 
     # ------------------------------------------------------------ DL-01
@@ -108,30 +112,49 @@ class DeliverableEngine:
                            lighting: Optional[Dict[str, Any]] = None, object_id: Optional[str] = None,
                            save_png: bool = True) -> Dict[str, Any]:
         """Render the current view (or ``camera``) and register the image under ``name``."""
+        # ``camera`` is a registered camera's name/id (a CO-01..CO-08 camera or a
+        # probe camera) or a {"position", "target", "up"} pose; anything else is
+        # an error, not a silently ignored argument
+        cam = None
         if camera is not None:
-            if isinstance(camera, str) and camera in getattr(self.session.views, "cameras", {}):
-                self.session.views.use_camera(camera, object_id) if hasattr(self.session.views, "use_camera") else None
-            elif isinstance(camera, dict):
+            if isinstance(camera, dict):
                 pos, tgt = camera.get("position"), camera.get("target")
-                if pos is not None and tgt is not None:
-                    self.session.views.cameras.set_camera_pose(pos, tgt, camera.get("up"), object_id=object_id)
-        if lighting is not None and hasattr(self.session, "environment"):
-            try:
-                self.session.environment.set_environment(lighting) if isinstance(lighting, (str, dict)) else None
-            except Exception:  # a lighting dict the environment manager does not know is kept in the record
-                pass
-        cam = self.session.views.get_camera(object_id=object_id) if _accepts_object(self.session.views.get_camera) \
-            else self.session.views.get_camera()
-        obs = self.session.perception.render(cam, object_id, channels=("rgb",), save=False)
-        image = None
-        if obs is None:
-            out = self.perception_render(object_id)
-            image = out.get("image")
-            obs_info = out.get("files")
-        else:
-            image = getattr(obs, "rgb", None)
-            obs_info = getattr(obs, "files", None)
+                if pos is None or tgt is None:
+                    raise GSBlenderError("camera as a dict needs 'position' and 'target'", code="bad_argument")
+                cam = self.session.views.cameras.get()
+                cam.set_pose(pos, tgt, camera.get("up"))
+            else:
+                try:
+                    cam = self.session.views.cameras.get(camera)
+                except KeyError as exc:
+                    names = sorted(self.session.views.cameras.cameras)
+                    raise GSBlenderError(f"camera {camera!r} not found; the session holds {names} "
+                                         "(CO-27 lists them, CO-08 saves one, or pass a pose dict)",
+                                         code="not_found") from exc
+        if cam is None:
+            cam = self.session.views.get_camera(object_id=object_id) if _accepts_object(self.session.views.get_camera) \
+                else self.session.views.get_camera()
+        # the environment object itself, not its report: a preset rebuilt from
+        # ``describe()`` comes back at the default HDRI resolution (48/96 vs
+        # 64/128) and the render would not be the only thing that changed
+        before = self.session.environment.env if (
+            lighting is not None and hasattr(self.session, "environment")) else None
         board = self._board(object_id)
+        try:
+            if before is not None:
+                self.session.environment.set_environment(lighting)
+            obs = self.session.perception.render(cam, object_id, channels=("rgb",), save=False)
+            image = None
+            if obs is None:
+                out = self.perception_render(object_id)
+                image = out.get("image")
+                obs_info = out.get("files")
+            else:
+                image = getattr(obs, "rgb", None)
+                obs_info = getattr(obs, "files", None)
+        finally:
+            if before is not None:
+                self.session.environment.env = before
         payload: Dict[str, Any] = {"files": obs_info}
         if image is not None:
             img = np.asarray(image, dtype=np.float32)

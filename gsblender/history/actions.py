@@ -71,7 +71,10 @@ def _set_field(obj, name: str, value):
     elif name == "metallic":
         obj.metallic = value
     elif name == "normal":
-        obj.normal = value
+        # an object that had no normal when it was snapshotted has ``None``
+        # in the record: writing ``np.array(None)`` (a 0-d object scalar)
+        # turned every later read into ``too many indices for array``
+        obj.normal = None if value is None else np.asarray(value)
     elif name == "sh_dc":
         obj.sh_dc = value
     elif name == "sh_rest":
@@ -131,6 +134,20 @@ def _brief(v: Any) -> Any:
     return to_jsonable(v)
 
 
+#: per-row arrays that are not edit targets but must travel with the row
+#: count: they are keyed by row, so an undo that restores the rows without
+#: them leaves the object with arrays of different lengths.  ``stable_id``
+#: keeps the rows of a later action addressable; ``_deleted`` is the tombstone
+#: mask (restored as a whole, like the other fields), appended by hand because
+#: ``getattr(g, "_deleted")`` is always ``None``
+ROW_IDENTITY_FIELDS = ("stable_id", "lineage", "_deleted")
+
+
+def _row_identity_fields(g) -> tuple:
+    present = (SNAPSHOT_DELETED,) if SNAPSHOT_DELETED in ROW_IDENTITY_FIELDS else ()
+    return tuple(f for f in ROW_IDENTITY_FIELDS if getattr(g, f, None) is not None) + present
+
+
 def _field_length(g, field: str) -> int:
     if field == SNAPSHOT_DELETED:
         return len(g.deleted)
@@ -157,6 +174,8 @@ class Transaction:
         self._active = True
         for name, g in self.session.objects.items():
             self.snapshots[name] = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
+            for f in _row_identity_fields(g):
+                self.snapshots[name][f] = _field(g, f)
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -195,7 +214,25 @@ class ActionLog:
 
     def snapshot(self, object_ids: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, np.ndarray]]:
         ids = object_ids or list(self.session.objects)
-        return {i: {f: _field(self.session.objects[i], f) for f in SNAPSHOT_FIELDS} for i in ids}
+
+        def snap(g):
+            out = {f: _field(g, f) for f in SNAPSHOT_FIELDS}
+            for f in _row_identity_fields(g):
+                out[f] = _field(g, f)
+            return out
+
+        return {i: snap(self.session.objects[i]) for i in ids}
+
+    def record_external(self, action: str, target: str, details: Dict[str, Any]) -> OpRecord:
+        """Log an action that changed no gaussian (a deliverable, a note).
+
+        It goes to ``records`` for the history view but not to the undo stack:
+        undoing an asset edit must never land on a record with nothing to undo.
+        """
+        rec = OpRecord(action_id=self.new_id(), iteration=self.session.control.iteration,
+                       action=action, target=target, details=details, before={}, after={})
+        self.records.append(rec)
+        return rec
 
     def commit(self, action: str, target: str, details: Dict[str, Any],
                before: Dict[str, Dict[str, np.ndarray]], indices: Optional[np.ndarray] = None,
@@ -217,7 +254,11 @@ class ActionLog:
                 cur = _field(g, f)
                 if np.array_equal(v, cur):
                     continue
-                if indices is not None and len(indices) and cur is not None and v is not None and len(cur) == len(v):
+                # a tombstone mask is one bit per row: it is also "len(cur) ==
+                # len(v)" on an unthinned asset, and slicing it to the edited
+                # rows stored a mask that can never line up again
+                if indices is not None and len(indices) and cur is not None and v is not None \
+                        and len(cur) == len(v) and f != SNAPSHOT_DELETED:
                     idx = np.asarray(indices)
                     bidx[f] = np.array(v[idx])
                     aidx[f] = np.array(cur[idx])
@@ -357,7 +398,15 @@ class ActionLog:
             g = self.session.objects.get(oid)
             if g is None:
                 continue
+            # tombstones are restored whole, never through the edited-row
+            # slice: a mask indexed by rows does not describe a mask
             idx_by_obj = rec.details.get("_indices_by_object", {}).get(oid)
+            if rec.details.get("_whole_fields"):
+                # the record carries whole fields (they belong to no named
+                # region, so undo cannot address its rows): restore them whole
+                idx_by_obj = None
+            if fields.get(SNAPSHOT_DELETED) is not None:
+                idx_by_obj = None
             lengths = want_len.get(oid) or {}
             # a field whose row count changed is restored whole: that is how
             # undoing an append removes the appended rows, and undoing a
@@ -370,6 +419,14 @@ class ActionLog:
             cur_len = len(_field(g, "opacity"))
             for f, v in fields.items():
                 if f in lengths or (IS_SESSION_KEY(f) and f != SNAPSHOT_DELETED):
+                    continue
+                if v is None:
+                    # "the object had none of this field": restore its absence
+                    # (an optional normal is ``None`` until something estimates
+                    # one; ``np.asarray(None)`` is a 0-d object scalar)
+                    if f != SNAPSHOT_DELETED and getattr(g, f, None) is not None:
+                        _set_field(g, f, None)
+                        changed += 1
                     continue
                 v = np.asarray(v)
                 if _field_length(g, f) != cur_len:
@@ -486,6 +543,8 @@ class ActionLog:
                     g.deleted = np.array(v)
                 elif f == "_metadata":
                     g.metadata = dict(v)
+                elif v is None:
+                    _set_field(g, f, None)
                 else:
                     _set_field(g, f, np.array(v))
         from gsblender.selection.regions import RegionSet
@@ -514,6 +573,11 @@ class ActionLog:
         sel = self.selected
         if not sel:
             raise GSBlenderError("nothing to undo: no checkpoint was restored", code="empty_history")
+        # already undone once (the saved copy of ``records`` matches the live
+        # tail): say so instead of reporting a restore that changes nothing
+        if sel.get("restored"):
+            return {"restored": None, "checkpoint": sel["name"], "state_version": self.session.version,
+                    "note": "the undo of this checkpoint restore already ran; nothing changed"}
         for rec in self.records[sel["index"]:]:
             if rec.accepted:
                 self._apply(rec, use_before=False)
@@ -522,8 +586,8 @@ class ActionLog:
             if g is None:
                 continue
             for f, v in fields.items():
-                if v is not None:
-                    _set_field(g, f, np.array(v))
+                # ``None`` is the state (an unevaluated normal), not a "skip"
+                _set_field(g, f, None if v is None else np.array(v))
         for oid, deleted in sel["deleted"].items():
             g = self.session.objects.get(oid)
             if g is not None:
@@ -533,6 +597,11 @@ class ActionLog:
         self.session.regions = {k: RegionSet.from_dict(self.session, k, v) for k, v in sel["regions"].items()}
         if hasattr(self.session, "selection"):
             self.session.selection.reset()
+        # the replaced state has been put back: this is no longer a pending
+        # undo step (an ``undo_action`` with nothing else left is empty
+        # history), and a second ``restore_previous`` says so instead of
+        # re-applying the replaced fields over the user's later work
+        sel["restored"] = True
         self.selected = None
         self.session._bump()
         return {"restored": "before", "checkpoint": sel["name"], "state_version": self.session.version}
@@ -565,12 +634,18 @@ class ActionLog:
         return out
 
     # HC-09
-    def export_operation_log(self, path: Optional[str] = None) -> str:
+    def export_operation_log(self, path: Optional[str] = None, *, full: bool = False) -> str:
+        """HC-09: every recorded operation as JSON.
+
+        ``full=False`` (default) leaves out the before/after row arrays beyond
+        a short sample: a 100k-row mask used to make a 28 MB log, which is
+        neither reviewable nor diffable.  ``full=True`` keeps them.
+        """
         d = self.session.artifact_dir("logs")
         p = Path(path) if path else d / f"operation_log_{len(self.records):04d}.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({
             "session_id": self.session.session_id,
-            "operations": [r.describe(full=False) for r in self.records],
+            "operations": [r.describe(full=full) for r in self.records],
         }, default=str, indent=2), encoding="utf-8")
         return str(p)

@@ -275,6 +275,70 @@ export const zh: Record<string, string> = {
     '图像、材质与重光照指标，始终标注是否有真值。',
   'Transactional edits, undo, checkpoints, budgets and verify-before-commit.':
     '事务化编辑、撤销、检查点、预算，以及提交前验证。',
+  'Back to top': '返回顶部',
+  'Four layers and a strict protocol. Knowing these three ideas — one session, two render paths, three verdicts — is enough to predict what any tool in this library will do.':
+    '四层结构与一套严格的协议。理解这三个概念——一个会话、两条渲染路径、三种判定——就足以预测这个库里任何工具的行为。',
+  ', including the reasoning, diagnostic and delivery layers that used to have their own page.':
+    '，包括原本有独立页面的推理、诊断与交付各层。',
+
+  // ------------------------------------------------------ reasoning layers --
+  // titles are the chapter names; the short forms are the tool rail's labels
+  'Identity & Lineage': '身份与谱系',
+  Identity: '身份',
+  'Surface Graph & Components': '表面图与部件',
+  Surface: '表面',
+  'Asset Diff': '资产差异',
+  Diff: '差异',
+  'Action Safety': '操作安全',
+  Safety: '安全',
+  // short label: "Observe" is already the overview's Observe/Edit/Prove card
+  'Active Observation': '主动观察',
+  Observation: '主动观察',
+  Grounding: '多模态定位',
+  'Joint Diagnosis': '联合诊断',
+  Diagnosis: '诊断',
+  'Material Graph': '材质节点图',
+  Graph: '节点图',
+  'Asset Interop': '资产互通',
+  Interop: '互通',
+  'Scan Quality': '扫描质量',
+  Scan: '扫描',
+  'Quality Audit & Repair': '质量审计与修复',
+  Audit: '审计',
+  Delivery: '交付',
+  Deliverables: '产物',
+  'Production Pipeline': '生产流水线',
+  Pipeline: '流水线',
+
+  // ------------------------------------------------------- reasoning subtitles --
+  'Stable gaussian ids, lineage, matching and stale-selection repair across edits.':
+    '稳定的高斯 id、谱系、匹配，以及编辑后失效选择的修复。',
+  'Adjacency, components, paths and geodesic distance; split an asset into parts.':
+    '邻接、连通分量、路径与测地距离；把资产拆成可操作的部件。',
+  'What changed between two versions: attributes, geometry, materials, structure, renders.':
+    '两个版本之间改了什么：属性、几何、材质、结构与渲染。',
+  'Preview, scope, protected regions, approvals and post-condition checks before a commit.':
+    '提交前的预览、范围约束、保护区域、审批与后置条件检查。',
+  'Uncertainty, coverage and the next best view; plan a sequence instead of hoping.':
+    '不确定性、覆盖度与下一个最佳视角；规划观察序列而不是碰运气。',
+  'Text, image, point and box all resolve to the same region; aliases and ambiguity.':
+    '文本、图像、点与框都落到同一个区域；别名与歧义消解。',
+  'Material, geometry and lighting errors that look alike, ranked by evidence.':
+    '外表相似却成因不同的材质、几何与光照错误，按证据排序。',
+  'A node tree over the gaussians: read, edit, procedural nodes, bake and validate.':
+    '高斯之上的节点树：读取、编辑、程序化节点、烘焙与校验。',
+  'Import, export, convert and check compatibility across PLY, SPLAT and NPZ.':
+    '在 PLY、SPLAT 与 NPZ 之间导入、导出、转换并检查兼容性。',
+  'Classify and repair capture artefacts, assess completeness, fill gaps, optimize density.':
+    '分类并修复采集瑕疵、评估完整度、补洞、优化密度。',
+  'One findings list across geometry, structure, material and lighting, then repair it.':
+    '把几何、结构、材质与光照问题汇成一份清单，再逐项修复。',
+  'Animation, exploding views, scene rigs, platform exports and named versions.':
+    '动画、爆炸视图、场景机位、平台导出与命名版本。',
+  'Register what a run produces, check the checklist and finish the task.':
+    '登记一次运行产出的内容，核对清单并完成任务。',
+  'The whole run under one gated call: diagnose, observe, structure, material, verify, deliver.':
+    '一次带门禁的调用跑完整流程：诊断、观察、结构化、材质、验证、交付。',
 
   // -------------------------------------------------------------- tool groups --
   Scene: '场景',

@@ -33,6 +33,10 @@ export const TOOLS_CN: Record<string, string> = {
   plan_repairs: "按影响面 × 严重度 × 可修复性排优先级，排除保护区域与只能报告的项。",
   execute_repair_plan: "逐步执行修复并重检，修不掉的写入 remaining。",
   render_studio_set: "标准展示组：前 / 后 / 侧 + 细节特写 + 换光照复查一张。",
+  render_studio_presentation: "标准展示组的独立动作入口：前 / 后 / 侧 + 细节特写 + 换光照复查一张，登记为展示交付物。",
+  run_production_pipeline: "Grand Challenge 编排：诊断 → 观测 → 结构 → 材质 → 校验 → 交付六个阶段，每阶段自检并带调用预算，门槛不过时先补救一次、仍不过即停在当前阶段。",
+  optimize_asset: "在轮廓 IoU 与 PSNR 约束下搜索最密保留率（Pareto 点），给出前后渲染对比，可选应用并一次撤销。",
+  match_reference_appearance: "对参考图先匹配视角，再只在允许的区域内求解颜色 / 粗糙度，几何与受保护区域不动，结果一并记录撤销点。",
   // 场景、交付、版本与动画（SC-01/02、EX-01/02、VR-01..03、AN-01..04）
   compose_product_scene: "在命名光照下自动构图渲染 hero / front / back / detail 并登记交付物。",
   render_scene_variants: "同一材质在多种场景光照下各渲染一张，保证材质不漂移。",
@@ -173,6 +177,7 @@ export const TOOLS_CN: Record<string, string> = {
   restore_checkpoint: "恢复某个快照。",
   restore_material_region: "把区域恢复为编辑前的材质。",
   reset_operation_budget: "重置操作预算：清零已用次数，让已停止的任务重新可编辑。",
+  begin_iteration: "开始新一轮迭代：rollback_iteration 与 set_iteration_limit 以下一次迭代为准。",
   resume_task: "恢复任务。",
   rollback_iteration: "回滚到指定迭代。",
   rotate_environment: "旋转环境光照。",

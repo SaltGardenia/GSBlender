@@ -364,24 +364,33 @@ class MaterialNodeTree:
                     rough = float(np.mean([src.params.get("from", rough), src.params.get("to", rough)]))
         metallic = float(params.get("metallic", DEFAULTS["metallic"]))
         base = np.asarray(params.get("base_color", DEFAULTS["base_color"]), dtype=np.float32)[:3]
-        albedo = np.array(g.albedo)
-        albedo[rows] = base
-        g.albedo = albedo
         from gsblender.core.gaussian import rgb_to_sh_dc
 
-        sh = g.sh_dc.copy()
-        sh[rows] = rgb_to_sh_dc(base)
-        g.sh_dc = sh
-        r = np.array(g.roughness)
-        r[rows] = np.clip(rough, 0.0, 1.0)
-        g.roughness = r
-        m = np.array(g.metallic)
-        m[rows] = np.clip(metallic, 0.0, 1.0)
-        g.metallic = m
-        g.metadata["material_status"] = "baked_from_graph"
-        self.session._bump()
+        def fn():
+            albedo = np.array(g.albedo)
+            albedo[rows] = base
+            g.albedo = albedo
+            sh = g.sh_dc.copy()
+            sh[rows] = rgb_to_sh_dc(base)
+            g.sh_dc = sh
+            r = np.array(g.roughness)
+            r[rows] = np.clip(rough, 0.0, 1.0)
+            g.roughness = r
+            m = np.array(g.metallic)
+            m[rows] = np.clip(metallic, 0.0, 1.0)
+            g.metallic = m
+            g.metadata["material_status"] = "baked_from_graph"
+
+        # through the action log: a bake rewrites albedo, SH, roughness and
+        # metallic and used to leave no record, so undo could not bring it back
+        actions = self.session.actions
+        before = actions.snapshot()
+        fn()
+        rec = actions.commit("bake_material_to_graph", region_id or g.name,
+                             {"indices": rows, "graph": graph.name}, before, indices=rows)
         return {"object": g.name, "region": region_id, "graph": graph.name, "gaussians": int(len(rows)),
                 "base_color": base.tolist(), "roughness": rough, "metallic": metallic,
+                "action_id": rec.action_id, "state_version": self.session.version,
                 "mapping": "Principled BSDF -> per-gaussian albedo / roughness / metallic"}
 
     # ------------------------------------------------------------ MAT-08

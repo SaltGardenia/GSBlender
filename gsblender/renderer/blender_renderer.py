@@ -67,15 +67,33 @@ class RasterRenderer(BaseRenderer):
         return obs
 
     def set_quality(self, level: str) -> Dict[str, Any]:
-        self.quality = level
-        return {"renderer": self.name, "quality": level}
+        """PR-07: ``draft`` / ``medium`` / ``high`` -- gaussian density and splat size."""
+        from gsblender.renderer.pipeline import QUALITY_LEVELS
+
+        name = str(level).lower()
+        if name not in QUALITY_LEVELS:
+            from gsblender.core.results import GSBlenderError
+
+            raise GSBlenderError(f"unknown quality {level!r}; choose from {sorted(QUALITY_LEVELS)}",
+                                 code="bad_argument")
+        self.quality = name
+        return {"renderer": self.name, "quality": name, "density": QUALITY_LEVELS[name]}
 
     def set_samples(self, samples: int) -> Dict[str, Any]:
-        self.samples = int(samples)
+        """PR-08: environment sampling directions per shaded pixel (used by ``render_physical``)."""
+        n = int(samples)
+        if n < 1:
+            from gsblender.core.results import GSBlenderError
+
+            raise GSBlenderError(f"samples must be >= 1, got {samples}", code="bad_argument")
+        self.samples = n
         return {"renderer": self.name, "samples": self.samples}
 
     def statistics(self) -> Dict[str, Any]:
-        return {"renderer": self.name, "quality": self.quality, "samples": self.samples,
+        from gsblender.renderer.pipeline import QUALITY_LEVELS
+
+        return {"renderer": self.name, "quality": self.quality,
+                "density": QUALITY_LEVELS.get(self.quality, 1.0), "samples": self.samples,
                 "last_render": self.last_stats}
 
 

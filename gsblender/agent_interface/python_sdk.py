@@ -155,7 +155,8 @@ class GSBlender:
     def focus_object(self, object_id=None, camera_id=None, direction=None):
         return self.session.views.cameras.focus_object(object_id, camera_id, direction)
     def focus_region(self, region_id, object_id=None, camera_id=None):
-        return self.session.views.cameras.focus_region(region_id, object_id, camera_id)
+        """CO-06: frame a material region; the report is the camera's description."""
+        return self.session.views.cameras.focus_region(region_id, object_id, camera_id).to_dict()
     def set_camera_fov(self, fov_x_deg, camera_id=None): return self.session.views.cameras.set_camera_fov(fov_x_deg, camera_id)
     def save_camera_pose(self, name=None, camera_id=None): return self.session.views.cameras.save_camera_pose(name, camera_id)
 
@@ -287,7 +288,10 @@ class GSBlender:
             names = [names]
         names = list(names)
         return self.session.region_manager.merge_regions(names, new_name, True, object_id)
-    def split_region(self, name, split_method="connectivity", k=2, num_parts=None, object_id=None):
+    def split_region(self, name, split_method="connectivity", k=None, num_parts=None, object_id=None):
+        """GS-18.  ``num_parts`` / ``k`` set the part count; material and position
+        splits default to two, a connectivity split to as many islands as the
+        region holds."""
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
     def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
@@ -389,6 +393,12 @@ class GSBlender:
         """MW-05: collect the material regions of several assets into one library deliverable."""
         return self.session.workflow.build_material_library(objects, name=name, components=components,
                                                             min_points=min_points)
+    def match_reference_appearance(self, reference, object_id=None, camera=None, cameras=None, regions=None,
+                                   protect=None, solve=("albedo", "roughness"), steps=6):
+        """RF-01: fit the allowed regions' colour / roughness to a reference image (geometry untouched)."""
+        return self.session.reference.match_reference_appearance(
+            reference, object_id, camera=camera, cameras=cameras, regions=regions, protect=protect,
+            solve=solve, steps=steps)
     def diagnose_reflection_anomaly(self, region_id=None, object_id=None, views=None, resolution=384):
         """MW-06: attribute a reflection anomaly to parameters, normals or the lighting."""
         return self.session.workflow.diagnose_reflection_anomaly(region_id, object_id, views=views,
@@ -603,13 +613,27 @@ class GSBlender:
     def create_checkpoint(self, name=None): return self.session.actions.create_checkpoint(name)
     def restore_checkpoint(self, name): return self.session.actions.restore_checkpoint(name)
     def compare_checkpoints(self, a, b): return self.session.actions.compare_checkpoints(a, b)
-    def export_operation_log(self, path=None): return self.session.actions.export_operation_log(path)
+    def export_operation_log(self, path=None, full=False):
+        """HC-09: JSON of every operation.  The default omits per-row arrays beyond a sample
+        (a 100k-row edit made a 28 MB log); ``full=True`` keeps them."""
+        return self.session.actions.export_operation_log(path, full=full)
 
     def get_task_status(self): return self.session.control.get_task_status()
     def pause_task(self): return self.session.control.pause_task()
     def resume_task(self): return self.session.control.resume_task()
     def stop_task(self): return self.session.control.stop_task()
     def set_iteration_limit(self, limit=None): return self.session.control.set_iteration_limit(limit)
+    def begin_iteration(self, note=None):
+        """HC-21: start a new iteration, so ``rollback_iteration`` and the limit mean something.
+
+        Action records carry the iteration current when they ran, and nothing
+        but this call (and the production pipeline) advances it; call it
+        between passes of an edit loop.  ``note`` is kept with the iteration.
+        """
+        self.session.control.begin()
+        if note:
+            self.session.control.note("iteration", {"note": str(note)})
+        return self.session.control.get_task_status()
     def set_operation_budget(self, budget=None): return self.session.control.set_operation_budget(budget)
     def reset_operation_budget(self, budget=None):
         """A fresh allowance for a run: forget the spend, and let a stopped task
@@ -702,6 +726,13 @@ class GSBlender:
     def render_studio_set(self, object_id=None, width=512, height=512, preset="studio_white"):
         """OR-01: front / back / side / detail under the rig plus one relit hero."""
         return self.session.audit.render_studio_set(object_id, width=width, height=height, preset=preset)
+    def render_studio_presentation(self, object_id=None, width=512, height=512, preset="studio_white"):
+        """OR-01: the same set, as its own action (the pipeline calls it by name)."""
+        return self.session.audit.render_studio_presentation(object_id, width=width, height=height, preset=preset)
+    def run_production_pipeline(self, object_id=None, max_calls=24, stages=None, repair=True):
+        """OR-02: diagnose -> observe -> structure -> material -> verify -> deliver."""
+        return self.session.production.run_production_pipeline(object_id, max_calls=max_calls, stages=stages,
+                                                              repair=repair)
 
     def compose_product_scene(self, object_id=None, preset="studio_white", shots=None, width=512, height=512,
                               fov_x_deg=35.0, name="hero"):
@@ -796,9 +827,19 @@ class GSBlender:
         """SC-04: fill repairable components by mirroring observed surface onto the gap."""
         return self.session.quality.fill_missing_regions(object_id, regions=regions, copies=copies)
 
-    def reduce_gaussian_count(self, object_id=None, keep=0.5):
+    def reduce_gaussian_count(self, object_id=None, keep=0.5, protect_all=True):
         """SC-05: keep the splats that matter most, down to ``keep`` of the count."""
-        return self.session.quality.reduce_gaussian_count(object_id, keep=keep)
+        return self.session.quality.reduce_gaussian_count(object_id, keep=keep, protect_all=protect_all)
+    def silhouette_iou(self, object_id=None, camera_id=None):
+        """RP-06: how much of the frame the object's silhouette lights."""
+        cam = self.session.views.get_camera(camera_id)
+        return {"iou": self.session.quality.silhouette_iou(object_id, camera=cam)}
+    def optimize_asset(self, object_id=None, target_ratio=0.5, min_iou=0.85, min_psnr=20.0, protect_all=True,
+                       resolution=256, max_trials=4, apply=False):
+        """RP-06: the densest retention that keeps the look (silhouette IoU + PSNR), optionally applied."""
+        return self.session.quality.optimize_asset(object_id, target_ratio=target_ratio, min_iou=min_iou,
+                                                   min_psnr=min_psnr, protect_all=protect_all,
+                                                   resolution=resolution, max_trials=max_trials, apply=apply)
 
     def convert_gaussian_representation(self, target="2DGS", object_id=None, *, representation=None):
         """3DGS <-> 2DGS. ``target`` is the representation to reach ("2DGS" /
@@ -830,7 +871,9 @@ class GSBlender:
         bare string that is the usual SDK object-name shorthand, it names the
         object to describe rather than a file to read.
         """
-        if isinstance(spec, str) and not spec.lower().endswith(".json") and object_id is None:
+        if isinstance(spec, str) and not spec.lower().endswith((".json", ".ply", ".npz", ".splat")) \
+                and object_id is None:
+            # a file path is a spec path / an asset file, not an object name
             object_id, spec = spec, None
         return self.session.interop.validate_asset_compatibility(spec, required, object_id)
 
@@ -888,9 +931,10 @@ class GSBlender:
 
     # ------------------------------------------------ grounding (#6)
     def ground_text_to_region(self, query, object_id=None, create_region=True, embedder=None,
-                              camera_id=None, threshold=0.5):
+                              camera_id=None, threshold=0.5, name=None):
+        """MG-01: text -> region.  A query naming several properties resolves on their intersection."""
         return self.session.grounding.ground_text_to_region(query, object_id, create_region, embedder,
-                                                            camera_id, threshold)
+                                                            camera_id, threshold, name)
 
     def ground_image_to_region(self, reference=None, object_id=None, camera_id=None, embedder=None,
                                region_id=None, name=None, threshold=0.5):
@@ -908,10 +952,10 @@ class GSBlender:
 
     def ground_multimodal_query(self, text=None, point=None, pixel=None, bbox=None, bbox_space="world",
                                 region_id=None, strip_plane=None, object_id=None, camera_id=None,
-                                name=None, combine="intersect"):
+                                name=None, combine="intersect", pixel_radius=1):
         return self.session.grounding.ground_multimodal_query(text, point, pixel, bbox, bbox_space,
                                                               region_id, strip_plane, object_id, camera_id,
-                                                              name, combine)
+                                                              name, combine, pixel_radius)
 
     def resolve_ambiguous_region(self, query, object_id=None, max_candidates=5):
         return self.session.grounding.resolve_ambiguous_region(query, object_id, max_candidates)
@@ -1472,6 +1516,19 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
                                  "Run the plan step by step, re-audit, report ``remaining``.", mutates=True),
     "render_studio_set": _spec("OR-01", "audit", "render", "sdk",
                                "Front / back / side / detail under the rig plus one relit hero."),
+    "render_studio_presentation": _spec("OR-01b", "audit", "render", "sdk",
+                                         "Front / back / side / detail plus one relit hero, registered as "
+                                         "the studio presentation set."),
+    "run_production_pipeline": _spec("OR-02", "pipeline", "pipeline", "sdk",
+                                     "Six gated stages (diagnose, observe, structure, material, verify, "
+                                     "deliver) under one call budget; a failing gate is retried, then stops "
+                                     "the run.", mutates=True),
+    "optimize_asset": _spec("RP-06", "quality", "optimize", "sdk",
+                            "Search the densest retention that keeps silhouette IoU and PSNR; Pareto points "
+                            "and before / after images, optionally applied.", mutates=True),
+    "match_reference_appearance": _spec("RF-01", "material", "reference", "sdk",
+                                        "Fit the allowed regions' colour / roughness to a reference image "
+                                        "from the view it was taken from; geometry untouched.", mutates=True),
     "delete_gaussians_scored": _spec("GE-22", "geometry", "edit", "sdk",
                                      "Delete rows a score selected (reported and undoable, no approval token).",
                                      mutates=True),
@@ -1514,6 +1571,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "execute_action": _spec("HC-17", "history", "control", "sdk", "Run an action transactionally."),
     "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
     "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
+    "begin_iteration": _spec("HC-21", "history", "control", "sdk", "Start an iteration (rollback_iteration / set_iteration_limit act on it)."),
 }
 
 TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}

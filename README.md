@@ -8,7 +8,7 @@
 [![Tests](https://img.shields.io/badge/tests-274%20passed-brightgreen)](tests/test_regressions.py)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Blender](https://img.shields.io/badge/Blender-5.3-E87D0D?logo=blender&logoColor=white)](doc/src/pages/Blender.tsx)
-[![Tools](https://img.shields.io/badge/tools-306-6f42c1)](doc/tools.json)
+[![Tools](https://img.shields.io/badge/tools-311-6f42c1)](doc/tools.json)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?logo=github&logoColor=white)](https://saltgardenia.github.io/GSBlender/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -236,7 +236,7 @@ A failed call keeps the same envelope and says what kind of failure it was: `404
 
 ## Tool reference
 
-**306 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
+**311 tools**, grouped in layers and numbered by a plan ID (`SU-01`, `CO-16`, `GS-18`, …) so an agent can cite exactly what it did.
 
 The benchmark-facing layer adds component decomposition with hierarchy, pivots and assembly connections (GB-09..17), named deliverables with a `finish`-style checklist (DL-01..06), scan-artefact classification, repair, completeness assessment, mirror fill and lightening (SC-01..05, GE-22). Light and materials follow: segmenting material regions, reconstructing, verifying and applying a brand spec (MW-01..06). Delivery closes the loop: framed product scenes and rig variants (SC-01/02), platform packages with a validation pass (EX-01/02), named versions with rollback (VR-01..03), and turntable / exploded animations (AN-01..04). A quality audit lists every finding in one vocabulary, and a repair plan executes it and reports what remains (QA-01..03).
 

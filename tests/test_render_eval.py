@@ -105,3 +105,28 @@ def test_geometry_tools(sdk):
     rep = sdk.execute_action("repair_gaussians", {},
                              approval=sdk.request_action_approval("repair_gaussians", {}, approve=True)["token"]).result
     assert rep["objects"]
+
+
+def test_image_metrics_accept_the_paths_the_renderers_save(sdk, tmp_path):
+    from gsblender.perception.image_io import ImageIO
+
+    a = np.random.default_rng(1).random((16, 16, 3))
+    p = tmp_path / "a.npy"
+    q = tmp_path / "b.npy"
+    ImageIO.save(p, a)
+    ImageIO.save(q, a)
+    assert calculate_psnr(str(p), str(q)) > 90
+    assert calculate_ssim(str(p), str(q)) > 0.99
+    assert calculate_image_error(str(p), str(q))["mae"] == 0
+    assert sdk.calculate_psnr(str(p), str(q))["psnr"] > 90
+    assert sdk.detect_render_artifacts(image=str(p))["issues"] == []
+
+
+def test_a_metric_names_a_missing_image_file(tmp_path):
+    from gsblender.core.results import GSBlenderError
+
+    import pytest
+
+    with pytest.raises(GSBlenderError) as excinfo:
+        calculate_psnr(str(tmp_path / "nope.exr"), str(tmp_path / "nope.exr"))
+    assert excinfo.value.code == "not_found"

@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
-import { LAYERS, tools } from '../lib/catalog'
+import { LAYERS, layerCounts, tools } from '../lib/catalog'
 import { H2, ToolRow } from '../components/doc'
 import { useI18n } from '../i18n'
 
 /**
- * The whole catalogue in one place, grouped by layer. 306 rows cannot all show
- * their signature at once, so rows fold to a single line: the filter and the
- * module chips get someone to the tool, and the row opens on demand.
+ * The whole catalogue in one place, grouped by layer. Every card is open: the
+ * page is read by scanning, and a collapsed row hides the only thing it has.
+ * Cards are narrow enough to sit two to a row, so a layer scans as a block
+ * instead of a column of one-liners.
  */
 export function ToolsPage() {
   const { t } = useI18n()
@@ -43,68 +44,73 @@ export function ToolsPage() {
 
   return (
     <>
-      <header className="page-head">
-        <span className="eyebrow">{t('Reference')}</span>
-        <h1 className="display">{t('Tool reference')}</h1>
-        <p className="lede">
-          {t(
-            'Every public tool with its description, signature and full parameter list. Deep-link any tool with',
-          )}{' '}
-          <code className="inline">#tool_name</code>
-          {t('.')}
-        </p>
-        <div className="layer-strip">
-          <span className="pill">
-            <b>{tools.length}</b>
-            {t('tools')}
-          </span>
-          <span className="pill">
-            <b>{LAYERS.length}</b>
-            {t('Modules')}
-          </span>
-        </div>
-      </header>
-
-      <div className="tools-toolbar">
-        <input
-          className="filter"
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('Filter {n} tools by name or description…', { n: tools.length })}
-          aria-label={t('Filter tools')}
-        />
-        <div className="chips">
-          <button className="chip" aria-pressed={layer === null} onClick={() => setLayer(null)}>
-            {t('All tools')}
-          </button>
-          {LAYERS.map((meta) => (
+      {/* no page header: the bar names the page and the rail carries the counts,
+          so a title block here would only push the first card down */}
+      {/* two columns: the filter and the layer index stay put on the left while
+          the cards scroll; the index is the page's own navigation, not a strip
+          above it, so it does not compete with the content for width */}
+      <div className="tools-layout">
+        <aside className="tools-rail" aria-label={t('Tool reference')}>
+          <div className="tools-filtercard">
+            <input
+              className="filter"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t('Filter {n} tools by name or description…', { n: tools.length })}
+              aria-label={t('Filter tools')}
+            />
+          </div>
+          <nav className="layer-index" aria-label={t('Modules')}>
             <button
-              key={meta.key}
-              className="chip"
-              aria-pressed={layer === meta.key}
-              onClick={() => setLayer(layer === meta.key ? null : meta.key)}
+              type="button"
+              className="layer-index__item"
+              aria-pressed={layer === null}
+              onClick={() => setLayer(null)}
             >
-              {t(meta.short)}
+              <span className="layer-index__plan" aria-hidden>∑</span>
+              <span className="layer-index__label">{t('All tools')}</span>
+              <span className="layer-index__count">{tools.length}</span>
             </button>
-          ))}
-        </div>
-      </div>
+            {LAYERS.map((meta) => {
+              const n = layerCounts[meta.key]
+              return (
+                <button
+                  key={meta.key}
+                  type="button"
+                  className="layer-index__item"
+                  data-hue={meta.hue}
+                  aria-pressed={layer === meta.key}
+                  onClick={() => setLayer(layer === meta.key ? null : meta.key)}
+                >
+                  <span className="layer-index__plan" aria-hidden>{meta.plan}</span>
+                  <span className="layer-index__label">{t(meta.short)}</span>
+                  <span className="layer-index__count">{n}</span>
+                </button>
+              )
+            })}
+          </nav>
+        </aside>
 
+        <div className="tools-body">
       {grouped.length === 0 ? (
         <p className="tool__desc">{t('Nothing matches “{q}”.', { q: query })}</p>
-      ) : (
-        grouped.map(({ meta, list }) => (
-          <section key={meta.key} data-hue={meta.hue} className="layer-block" aria-label={t(meta.title)}>
-            <H2 id={`layer-${meta.key}`}>
-              {meta.plan} · {t(meta.title)}
-            </H2>
-            {list.map((tool) => (
-              <ToolRow key={tool.name} tool={tool} />
-            ))}
-          </section>
-        ))
-      )}
+          ) : (
+            grouped.map(({ meta, list }) => (
+              <section key={meta.key} data-hue={meta.hue} className="layer-block" aria-label={t(meta.title)}>
+                <H2 id={`layer-${meta.key}`}>
+                  {meta.plan} · {t(meta.title)}
+                </H2>
+                <div className="tool-grid">
+                  {list.map((tool) => (
+                    <ToolRow key={tool.name} tool={tool} columns />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      </div>
     </>
   )
 }

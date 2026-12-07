@@ -1257,3 +1257,476 @@ def test_a_budget_reset_through_execute_action_runs(sdk):
     out = sdk.execute_action("reset_operation_budget", {"budget": 3})
     assert out.success and out.result["budget_left"] == 3
     assert sdk.set_roughness(0.4)["updated"] == sdk.session.get("probe").count
+
+
+def test_undo_of_an_append_restores_every_per_row_array(sdk):
+    """Undoing ``duplicate_gaussians`` restored the edited fields but left
+    ``stable_id`` / the tombstones at the appended length: every later tool
+    then failed on ``operands could not be broadcast``."""
+    g = sdk.session.get("probe")
+    n0 = g.count
+    before = {f: getattr(g, f, None) for f in ("position", "stable_id", "lineage", "deleted")}
+    sdk.duplicate_gaussians(indices=list(range(10)), offset=(0.1, 0.0, 0.0))
+    assert g.count == n0 + 10 and len(g.deleted) == n0 + 10
+    sdk.undo_action()
+    assert g.count == n0
+    for f in ("position", "stable_id", "lineage", "deleted"):
+        assert len(getattr(g, f)) == n0, f
+        # and the arrays are the ones before the append, not a truncation of
+        # the grown ones
+        if before[f] is not None:
+            assert np.array_equal(getattr(g, f), before[f]), f
+    sdk.redo_action()
+    assert g.count == n0 + 10 and len(g.stable_id) == n0 + 10
+    sdk.undo_action()
+    # the session must be usable afterwards: a normal estimate on rows the
+    # appended copies used to occupy
+    out = sdk.estimate_surface_normal()
+    assert out["updated"] == n0
+
+
+def test_undo_of_a_delete_restores_the_tombstones(sdk):
+    g = sdk.session.get("probe")
+    n0 = g.count
+    token = sdk.request_action_approval("delete_gaussians", approve=True)["token"]
+    sdk.execute_action("delete_gaussians", {"object_id": "probe", "indices": [3, 4, 5]}, approval=token)
+    assert int(g.deleted.sum()) == 3
+    sdk.undo_action()
+    assert int(g.deleted.sum()) == 0 and len(g.deleted) == n0
+
+
+def test_a_checkpoint_restore_keeps_an_unevaluated_normal_unevaluated(sdk):
+    """The fixture has no normal; estimating one, then restoring the
+    checkpoint, wrote ``np.array(None)`` -- a 0-d object scalar -- over it, and
+    every later tool died on ``too many indices for array``."""
+    g = sdk.session.get("probe")
+    assert g.normal is None
+    sdk.create_checkpoint("cp1")
+    sdk.estimate_surface_normal()
+    assert g.normal is not None and g.normal.ndim == 2
+    sdk.restore_checkpoint("cp1")
+    assert g.normal is None
+    out = sdk.detect_surface_inconsistency()
+    assert out["checked"] == g.count
+
+
+def test_the_material_consistency_check_resolves_the_region_of_the_object(sdk):
+    """EV-10 passed the object name where ``_resolve`` takes the region, so a
+    region was looked up by the object's name."""
+    sdk.create_region("body", indices=list(range(0, 600)), object_id="probe")
+    out = sdk.evaluate_material_consistency("body")
+    assert out["edges"] > 0 and out["family"] == "physical_consistency"
+
+def test_an_asset_path_validates_and_imports_without_a_false_alarm(sdk, tmp_path):
+    """IO-06 read a ``.ply`` path as an object name ("TargetNotFound"); the
+    import then compared a ``.ply`` against the spec format and reported a
+    problem it wrote itself."""
+    out = sdk.export_gaussian_asset(path=str(tmp_path / "probe.ply"))
+    back = sdk.import_gaussian_asset(str(tmp_path / "probe.ply"), name="back")
+    assert back["spec_problems"] == []
+    v = sdk.validate_asset_compatibility(str(tmp_path / "probe.ply"))
+    assert v["compatible"], v
+    assert v["gaussian_count"] == out["gaussian_count"]
+
+
+def test_a_region_diff_of_a_re_imported_asset_reports_a_warning_not_a_refusal(sdk, tmp_path):
+    """``diff_region_structure`` refused two objects outright; diffing an
+    imported copy against the session (the normal delivery check) was
+    impossible."""
+    sdk.create_region("body", indices=list(range(0, 500)), object_id="probe")
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    sdk.import_gaussian_asset(path, name="copy")
+    ann = sdk.export_region_annotations(path=str(tmp_path / "r.json"), object_id="probe")["path"]
+    sdk.import_region_annotations(ann, object_id="copy")
+    out = sdk.diff_region_structure("probe", "copy")
+    assert out["after"] == "copy" and "warning" in out
+    # the annotations carry the regions over, so the sets agree
+    assert out["added"] == [] and out["removed"] == [] and out["changed"] == []
+
+
+def test_a_reference_render_of_the_object_itself_is_not_partly_unseen(sdk):
+    """RF-01 defaulted to whatever camera the session held (the one
+    ``frame_bounds`` made), which framed the object offset: the solve left
+    a third of its pixels as "unseen".  With no ``camera`` the reference's
+    own view frames the object."""
+    shot = sdk.render_rgb()["files"]["rgb"]
+    out = sdk.match_reference_appearance(object_id="probe", reference=shot)
+    scored = max(s["silhouette_iou"] for s in out["camera_iou"])
+    assert scored > 0.5, out["camera_iou"]
+    # a sphere shows the rows whose normals face the camera; the far side is
+    # unseen (6079 of 7500 seen once the object is framed, against 42 % of the
+    # pixels seen before)
+    assert out["unseen_rows"] <= 6100, out["unseen_rows"]
+
+
+def test_an_asset_file_is_refused_as_a_reference_image(sdk, tmp_path):
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.match_reference_appearance(object_id="probe", reference=path)
+    assert "not a reference image" in str(excinfo.value)
+
+
+def test_a_bare_ply_validates_without_inventing_a_format_mismatch(sdk, tmp_path):
+    """IO-06 read a bare ``.ply`` as a spec dict whose format is ``'ply'`` and
+    reported a problem against itself; the representation a PLY stores comes
+    from its side spec / its disk-normal columns."""
+    path = str(tmp_path / "probe.ply")
+    sdk.export_gaussian_asset(path=path)
+    out = sdk.validate_asset_compatibility(path)
+    assert out["compatible"] and out["problems"] == []
+    assert out["representation"] in ("2DGS", "3DGS") and out["gaussian_count"] == sdk.session.get("probe").count
+    other = "3DGS" if out["representation"] == "2DGS" else "2DGS"
+    mismatch = sdk.validate_asset_compatibility(path, required={"representation": other})
+    # a consumer that needs the other representation cannot load this file:
+    # a warning alone (the old behaviour, fixed in round 14) said it could
+    assert mismatch["compatible"] is False and mismatch["problems"], mismatch
+
+
+def test_a_material_split_gives_the_parts_it_was_asked_for(sdk):
+    """The z-score divided by ``std + 1e-6``: a region with uniform material
+    became float noise amplified 1e6-fold, and the "material" split returned a
+    single part.  ``split_region(name, method)`` also read ``k=2`` as None."""
+    sdk.create_region("whole", indices=list(range(0, 3000)), object_id="probe")
+    out = sdk.split_region("whole", split_method="material")
+    assert len(out["created"]) == 2, out
+    sdk.set_albedo([1.0, 0.2, 0.1], indices=list(range(0, 750)))
+    sdk.create_region("mixed", indices=list(range(0, 1500)), object_id="probe")
+    parts = sdk.split_region("mixed", split_method="material")["sizes"]
+    # the recoloured half is one part; the split follows the material, not position
+    assert len(parts) == 2 and min(parts) >= 700, parts
+    parts = sdk.split_region("mixed.1", split_method="material", num_parts=3)["sizes"]
+    assert len(parts) == 3, parts
+
+
+def test_compare_environments_takes_a_bare_preset_name(sdk):
+    """PR-18 iterated the string, rendered preset ``s`` and failed with
+    ``unknown lighting preset 's'``."""
+    out = sdk.compare_environments("studio")
+    assert list(out["environments"]) == ["studio"]
+
+
+def test_a_merged_region_is_not_its_own_ancestor(sdk):
+    """Merging the parts of a split back into the region they came from gave
+    the union its first source's parent: ``r`` ended up parented to ``r``."""
+    sdk.create_region("r", indices=list(range(0, 3000)), object_id="probe")
+    sdk.split_region("r", split_method="material")
+    out = sdk.merge_regions(["r.1", "r.2"], "r")
+    assert out["parent"] is None
+    assert [r["name"] for r in sdk.list_regions()["objects"]["probe"]] == ["r"]
+
+
+def test_a_text_query_grounds_through_its_filler_words(sdk):
+    """MG-01 matched property words as substrings of the whole query, which
+    includes "metal" inside "metallic" but not "red" inside "the red part of
+    the surface": the phrase failed as unresolvable."""
+    sdk.set_albedo([0.9, 0.1, 0.1], indices=list(range(0, 600)))
+    out = sdk.ground_text_to_region("the red part of the surface")
+    assert out["method"] == "property" and out["gaussians"] >= 600, out
+    assert isinstance(out["region"], str) and out["region"] == "the red part of the surface"
+
+
+# ------------------------------------------------------ round 14 (E2E pass)
+
+def test_render_quality_and_samples_change_the_physical_image(sdk):
+    """PR-07 / PR-08 stored the values and the raster path never read them;
+    PR-09 summed a counter that only captured views ever moved."""
+    from tests.conftest import _front_camera
+    from gsblender.renderer.pipeline import render_physical
+
+    g = sdk.session.get("probe")
+    cam = _front_camera(g)
+    sdk.set_render_quality("draft")
+    draft = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    sdk.set_render_quality("high")
+    high = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    assert not np.allclose(draft, high)
+    sdk.set_sampling(4)
+    a = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    sdk.set_sampling(16)
+    b = np.asarray(render_physical(sdk.session, cam, "probe", channels=("rgb",)).maps["rgb"], float)
+    assert not np.allclose(a, b)
+    sdk.session.pipeline.render(cam, "probe", save=False)
+    assert sdk.get_render_statistics()["views_rendered"] >= 1
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_render_quality("ultra")
+    assert excinfo.value.code == "bad_argument"
+
+def test_a_deliverable_render_takes_a_named_camera_and_restores_the_environment(sdk):
+    """CO-26 passed ``object_id=`` to ``set_camera_pose`` and treated the camera
+    manager as a dict (TypeError / a silently ignored string), and left the
+    lighting it was given in the session."""
+    from tests.conftest import _front_camera
+
+    g = sdk.session.get("probe")
+    sdk.session.cameras["cam"] = _front_camera(g)
+    sdk.publish_deliverable("hero", {"a": 1}, kind="render")
+    assert sdk.render_deliverable("hero", camera="cam")["registered"]
+    pos, tgt = g.bounds()[0].tolist(), g.center().tolist()
+    assert sdk.render_deliverable("hero", camera={"position": pos, "target": tgt})["registered"]
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.render_deliverable("hero", camera="nope")
+    assert excinfo.value.code == "not_found"
+    before = sdk.get_environment()
+    sdk.render_deliverable("hero", lighting="outdoor")
+    after = sdk.get_environment()
+    assert (before["preset"], before["intensity"]) == (after["preset"], after["intensity"])
+    assert before["hdri_resolution"] == after["hdri_resolution"]
+
+def test_a_zero_intensity_and_a_zero_strength_light_are_kept(sdk):
+    """PR-11 / PR-14 used ``x or default``: ``intensity=0.0`` (a blackout) and
+    ``strength=0.0`` (a switched-off light) silently became 1.0."""
+    assert sdk.set_environment("studio", intensity=0.0)["intensity"] == 0.0
+    out = sdk.set_direct_light(add="point", strength=0.0)
+    assert out["direct_lights"][-1]["strength"] == 0.0
+    out = sdk.set_direct_light(index=0, temperature=0.0)
+    assert out["direct_lights"][0]["temperature"] == 0.0
+
+def test_view_coverage_takes_camera_names(sdk):
+    """CO-14 iterated a camera name character by character ("AttributeError:
+    'str' object has no attribute 'viewmatrix'") although every other tool
+    takes ``camera_id``."""
+    from tests.conftest import _front_camera
+
+    g = sdk.session.get("probe")
+    sdk.session.cameras["front"] = _front_camera(g)
+    by_name = sdk.get_view_coverage(cameras=["front"], resolution=32)
+    assert by_name["views"] == 1 and by_name["coverage_ratio"] > 0
+    single = sdk.get_view_coverage(cameras="front", resolution=32)
+    assert single["views"] == 1
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.get_view_coverage(cameras=["nope"], resolution=32)
+    assert excinfo.value.code == "not_found"
+
+def test_an_iteration_can_be_started_so_rollback_and_the_limit_act(sdk):
+    """Nothing but the production pipeline advanced ``control.iteration``, so
+    ``rollback_iteration`` undid nothing and ``set_iteration_limit`` never
+    fired.  HC-21 starts one."""
+    sdk.create_region("body", indices=list(range(0, 100)), object_id="probe")
+    # (focus_object is a camera read, not an undoable edit)
+    sdk.focus_object()
+    pos = sdk.session.get("probe").position[[0, 50]].copy()
+    sdk.begin_iteration("pass 1")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")    # iteration 1
+    sdk.begin_iteration("pass 2")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")    # iteration 2
+    out = sdk.rollback_iteration(1)
+    assert out["undone"] == 1
+    assert abs(float(np.abs(sdk.session.get("probe").position[[0, 50]] - pos).max()) - 0.1) < 1e-5
+    sdk.set_iteration_limit(2)      # already at iteration 2: the next one is over
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.begin_iteration()
+    assert getattr(excinfo.value, "code", None) == "iteration_limit"
+
+def test_versions_report_moved_gaussians(sdk):
+    """VR-02 compared component counts and material means only: a version that
+    moved 5000 gaussians differed from its predecessor by ``changes: []``."""
+    sdk.create_region("body", indices=list(range(0, 1000)), object_id="probe")
+    sdk.snapshot_version("v1")
+    sdk.transform_region("body", translation=[0.1, 0, 0], object_id="probe")
+    sdk.snapshot_version("v2")
+    out = sdk.diff_versions("v1", "v2")
+    assert out["data"]["moved"] == 1000, out["data"]
+    assert abs(out["data"]["max_displacement"] - 0.1) < 1e-5
+    assert [c["change"] for c in out["changes"]] == ["data"]
+
+def test_an_npz_export_imports_with_its_scales_and_sh(sdk):
+    """IO-01 read every ``.npz`` as a bare point table: scales, rotations and
+    SH rest were dropped and the SH degree fell from 3 to 0, so a round trip
+    changed the colours the rasterizer sees."""
+    import tempfile
+
+    from gsblender.agent_interface.python_sdk import GSBlender
+
+    g = sdk.session.get("probe")
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{d}/probe.npz"
+        sdk.export_gaussian_asset(path, format="npz")
+        back = sdk.import_gaussian_asset(path, name="back")
+        b = sdk.session.get(back["object"])
+    assert np.allclose(b.position, g.position) and np.allclose(b.rotation, g.rotation)
+    assert np.allclose(b.scale, g.scale)
+    assert b.sh_degree == g.sh_degree and np.allclose(b.sh_dc, g.sh_dc)
+
+def test_an_exported_asset_carries_its_regions_back_in(sdk):
+    """The spec listed region names and member counts but not the members,
+    so a re-imported file lost every region the session had defined."""
+    import tempfile
+
+    sdk.create_region("body", indices=list(range(0, 1200)), object_id="probe")
+    sdk.create_region("handle", indices=list(range(6000, 7000)), object_id="probe", kind="component")
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{d}/probe.ply"
+        sdk.export_gaussian_asset(path)
+        back = sdk.import_gaussian_asset(path, name="again")
+    assert sorted(back["regions_restored"]) == ["body", "handle"]
+    info = sdk.get_region_info("body", object_id="again")
+    assert info["count"] == 1200
+    assert sdk.get_region_info("handle", object_id="again")["kind"] == "component"
+
+def test_jd04_sees_a_half_flipped_normal_field(sdk):
+    """JD-04 averaged the dot products over neighbours: on a field where every
+    other normal is flipped the mean cancels to ~0 and the diagnosis reported
+    no conflict while GE-16 measured 0.36."""
+    sdk.create_region("body", indices=list(range(0, 6000)), object_id="probe")
+    sdk.estimate_surface_normal(object_id="probe")
+    g = sdk.session.get("probe")
+    n = g.normal.copy()
+    n[0:6000:2] *= -1
+    g.normal = n
+    out = sdk.diagnose_normal_material_conflict(region_id="body", object_id="probe")
+    assert out["normal_disagreement"] > 0.2 and out["conflict"], out
+
+def test_a_region_edit_over_protected_rows_does_not_raise_a_false_postcondition(sdk):
+    """SF-07 read only ``details["indices"]`` and ignored
+    ``_indices_by_object``: a transform of one region was reported as having
+    written the protected region next to it."""
+    sdk.create_region("A", indices=list(range(0, 1000)), object_id="probe")
+    sdk.create_region("B", indices=list(range(1000, 2000)), object_id="probe")
+    sdk.set_protected_regions(["A"])
+    sdk.transform_region("B", translation=[0.01, 0, 0], object_id="probe")
+    out = sdk.verify_postconditions("transform_region")
+    assert out["ok"], out["checks"]
+    assert "violation" not in out["checks"]["protected:A"]
+
+def test_a_multi_property_grounding_query_intersects_its_words(sdk):
+    """"metallic gold" used to short-circuit on "metal" and return every
+    metallic row (120883/120883 on a real asset); the colour word is only a
+    filter on the metallic set."""
+    g = sdk.session.get("probe")
+    g.metallic[3000:] = 0.95                   # the handle is metal ...
+    g.albedo[3000:] = [0.05, 0.05, 0.05]       # ... but black, not gold
+    g.albedo[3000:4500] = [0.85, 0.68, 0.25]
+    out = sdk.ground_text_to_region("metallic gold", create_region=False)
+    assert out["matched"]["metallic"]["property"] == "metallic"
+    assert out["matched"]["gold"]["property"] == "colour"
+    assert out["gaussians"] < out["matched"]["metallic"]["gaussians"]
+    assert out["gaussians"] >= 1000
+    named = sdk.ground_text_to_region("metallic gold", name="gilt")
+    assert named["region"] == "gilt"
+
+def test_a_grounding_that_selects_nothing_says_so(sdk):
+    """An empty grounding came back successful, with no flag, so an agent
+    propagated an empty region to the next step."""
+    far = 1e3
+    empty = sdk.ground_multimodal_query(text="matte", bbox=[far, far, far, far + 1e-2, far + 1e-2, far + 1e-2],
+                                        bbox_space="world")
+    assert empty["gaussians"] == 0
+    assert empty.get("empty") is True and "warning" in empty
+
+def test_region_tools_take_axis_letters_where_every_other_tool_does(sdk):
+    """"w" / "y" crashed with a raw ``ValueError: substring not found`` /
+    ``IndexError`` instead of naming the axis."""
+    out = sdk.select_gaussians_by_position(axis="z", low=0.0)
+    assert out["selected"] > 0
+    out = sdk.select_gaussians_by_scale(axis="y", max_scale=1.0)
+    assert out["selected"] == int(sdk.session.get("probe").count)
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.select_gaussians_by_position(axis="w", low=0.0)
+    assert excinfo.value.code == "bad_argument"
+
+def test_region_names_do_not_silently_resolve_across_objects(sdk):
+    """A bare region name was looked up in the *active* object's set: renaming
+    "rim" while another asset was active edited that other asset's "rim" and
+    then reported the intended name as not found.  With one holder the name
+    resolves there; with two it is an error naming both."""
+    from tests.conftest import make_scene
+
+    other = make_scene()
+    other.name = "kettle"
+    sdk.session.objects["kettle"] = other
+    sdk.create_region("rim", indices=list(range(0, 500)), object_id="probe")
+    sdk.create_region("rim", indices=list(range(0, 400)), object_id="kettle")
+    sdk.session.active_object = "probe"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.rename_region("rim", "edge")
+    assert excinfo.value.code == "bad_argument" and "kettle" in str(excinfo.value)
+    sdk.delete_region("rim", object_id="kettle")
+    out = sdk.rename_region("rim", "edge")
+    assert out["regions"] == ["edge"] and out["renamed"] == {"from": "rim", "to": "edge"}
+    assert [r["name"] for r in sdk.list_regions(object_id="probe")["regions"]] == ["edge"]
+
+def test_baking_a_graph_into_the_material_can_be_undone(sdk):
+    """NT-07 rewrote albedo, SH, roughness and metallic outside the action
+    log: ``undo_action`` answered "nothing to undo" and the bake stayed."""
+    g = sdk.session.get("probe")
+    before = np.array(g.albedo, copy=True)
+    graph = sdk.create_procedural_material("metal", name="mat")["graph"]
+    out = sdk.bake_material_to_gaussians(graph_id=graph)
+    assert out["action_id"]
+    assert not np.allclose(g.albedo, before)
+    assert sdk.undo_action()["restored"] == "before"
+    assert np.allclose(g.albedo, before)
+
+def test_set_material_honours_the_target_it_is_given(sdk):
+    """ME-12 let a non-``None`` ``indices`` override ``target``: asking for 5
+    hundred rows edited the whole previous selection (253k on a real asset)."""
+    g = sdk.session.get("probe")
+    sdk.select_gaussians_by_position(axis="z", low=-1e3)       # selection = everything
+    out = sdk.set_material(target="indices", indices=list(range(5000, 5500)), metallic=1.0)
+    assert out["updated"] == 500
+    assert abs(float(g.metallic.mean()) - 500 / 7500) < 1e-6
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_material(target="everything", metallic=0.5)
+    assert excinfo.value.code == "bad_argument"
+
+def test_the_brdf_switch_is_applied_and_reported(sdk):
+    """PR-21 built the adapter, dropped it on the floor and reported the old
+    one; ``disney_like`` was shadowed by the dataclass field default and
+    answered "metallic_ggx" too."""
+    out = sdk.set_brdf_parameters("disney_like")
+    assert out["name"] == "disney_like"
+    assert sdk.set_brdf_parameters()["name"] == "disney_like"
+    assert sdk.set_brdf_parameters("metallic_ggx")["name"] == "metallic_ggx"
+    with pytest.raises(GSBlenderError) as excinfo:
+        sdk.set_brdf_parameters("no_such_brdf")
+    assert excinfo.value.code == "bad_argument"
+
+
+def test_a_bare_ply_with_the_wrong_representation_is_incompatible(sdk, tmp_path):
+    """IO-06: a 3DGS file checked with ``required={"representation": "2DGS"}``
+    answered ``compatible: true`` with only a warning, so a consumer loaded
+    an asset it could not use."""
+    path = tmp_path / "a.ply"
+    sdk.export_gaussian_asset(str(path))
+    out = sdk.validate_asset_compatibility(str(path), required={"representation": "2DGS"})
+    assert out["compatible"] is False and out["problems"]
+    assert sdk.validate_asset_compatibility(str(path), required={"representation": "3DGS"})["compatible"]
+
+
+def test_validating_the_package_directory_export_returns(sdk, tmp_path):
+    """EX-02 raised ``IsADirectoryError`` on the very path EX-01 hands back."""
+    pkg = sdk.export_platform_package(out_dir=str(tmp_path))
+    out = sdk.validate_export(pkg["directory"])
+    assert out["ok"], out["differences"]
+
+
+def test_optimize_asset_says_when_the_ratio_was_clipped(sdk):
+    """RP-06 clipped ``target_ratio=1.5`` to 1.0 silently, so a caller asking
+    for a denser asset believed it had got one."""
+    out = sdk.optimize_asset(target_ratio=1.5, resolution=32, max_trials=2)
+    assert out["settings"]["used_target_ratio"] == 1.0
+    assert any("target_ratio" in w for w in out.get("warnings", []))
+
+
+def test_a_named_version_records_the_cameras(sdk):
+    """VR-01 looked for ``.values()`` on the CameraManager: the camera list of
+    every version was empty, so a version could not bring its view back."""
+    from tests.conftest import _front_camera
+
+    sdk.session.cameras["front"] = _front_camera(sdk.session.get("probe"))
+    assert "front" in sdk.snapshot_version("v1")["cameras"]
+
+
+def test_the_operation_log_stays_reviewable_with_full_array_opt_in(sdk, tmp_path):
+    """HC-09 wrote every before/after array: a 270k-row edit made a 28 MB log.
+    The default digests them, ``full=True`` keeps the arrays."""
+    sdk.create_region("big", indices=list(range(0, 3000)), object_id="probe")
+    sdk.transform_region("big", translation=[0.01, 0, 0], object_id="probe")
+    import json
+
+    for full in (False, True):
+        p = sdk.export_operation_log(str(tmp_path / f"log_{full}.json"), full=full)
+        ops = json.loads(Path(p).read_text(encoding="utf-8"))["operations"]
+        assert any(op.get("indices", {}).get("count") for op in ops)

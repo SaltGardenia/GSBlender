@@ -23,7 +23,12 @@ from gsblender.core.results import GSBlenderError, TargetNotFound
 
 
 def _as_rgb(value) -> np.ndarray:
-    a = np.asarray(value, dtype=np.float64).reshape(-1)
+    a = np.asarray(value, dtype=np.float64)
+    # a per-gaussian array (one row per edited row) is the colour itself:
+    # flattening an (n, 3) array would read the first three rows as one colour
+    if a.ndim == 2 and a.shape[1] == 3:
+        return a
+    a = a.reshape(-1)
     if a.size == 3:
         return a
     if a.size == 1:
@@ -244,11 +249,18 @@ class MaterialEngine:
         """ME-09: set base colour; ``scale`` multiplies the per-gaussian albedo."""
         g, idx = self._resolve(object_id, region_id, indices)
         rgb = _as_rgb(albedo)
+        if rgb.ndim == 2 and rgb.shape[0] != len(idx):
+            raise GSBlenderError(f"albedo has {rgb.shape[0]} rows for {len(idx)} gaussians", code="bad_albedo")
         if region_id:
             self._baseline(g, "albedo")
 
         def fn():
-            a = np.array(g.albedo)
+            # a *copy*: ``g.albedo = np.array(g.albedo)`` is a no-op, and until
+            # this was fixed every ME-09 edit was silently dropped
+            # a copy: ``g.albedo = np.array(g.albedo)`` is a no-op (until this
+            # was fixed, a set that restored the current values silently did
+            # nothing, and a "write the whole field" never wrote anything)
+            a = np.array(g.albedo, copy=True)
             if scale != 1.0:
                 a[idx] = np.clip(a[idx] * float(scale), 0.0, 1.0)
                 rgb_eff = a[idx].mean(0)
@@ -256,17 +268,25 @@ class MaterialEngine:
                 a[idx] = rgb
                 rgb_eff = rgb
             g.albedo = a
-            # albedo *is* the view-independent appearance: keep the SH DC term
-            # (what any renderer shows) in step with it, otherwise a material
-            # edit would be invisible in every render
+            # keep the RGB render in step: an asset without a view-dependent
+            # term (``sh_rest`` empty, or near-zero coefficients) is shown from
+            # its DC term, so that term follows the albedo.  With real ``f_rest``
+            # data the render is a trained field and the albedo render
+            # (``render_material_preview``) is what shows this edit.
             from gsblender.core.gaussian import rgb_to_sh_dc
 
-            sh = g.sh_dc.copy()
-            sh[idx] = rgb_to_sh_dc(a[idx])
-            g.sh_dc = sh
+            rest = np.asarray(g.sh_rest)
+            near_constant = rest.size == 0 or float(np.abs(rest).max(initial=0.0)) < 0.05
+            if not near_constant:
+                g.metadata["sh_stale_after_albedo"] = True
+            else:
+                sh = g.sh_dc.copy()
+                # DC term of a flat colour c is (c - 0.5) / SH_C0
+                sh[idx] = rgb_to_sh_dc(a[idx])
+                g.sh_dc = sh
             g.metadata["albedo_source"] = "edited"
             g.metadata["material_status"] = "edited"
-            return {"updated": int(len(idx)), "albedo": np.asarray(rgb_eff).tolist(), "scale": scale}
+            return {"updated": int(len(idx)), "albedo": np.round(np.asarray(rgb_eff), 4).tolist(), "scale": scale}
 
         return self._edit("set_albedo", self._region_target(g.name, region_id), {"indices": idx, "albedo": rgb}, fn)
 
@@ -278,7 +298,7 @@ class MaterialEngine:
             self._baseline(g, "roughness")
 
         def fn():
-            r = np.array(g.roughness)
+            r = np.array(g.roughness, copy=True)
             r[idx] = np.clip(r[idx] * float(scale) if scale != 1.0 else float(roughness), 0.0, 1.0)
             g.roughness = r
             g.metadata["material_status"] = "edited"
@@ -294,7 +314,7 @@ class MaterialEngine:
             self._baseline(g, "metallic")
 
         def fn():
-            m = np.array(g.metallic)
+            m = np.array(g.metallic, copy=True)  # copy: in-place edit below
             m[idx] = np.clip(m[idx] * float(scale) if scale != 1.0 else float(metallic), 0.0, 1.0)
             g.metallic = m
             g.metadata["material_status"] = "edited"
@@ -306,15 +326,29 @@ class MaterialEngine:
                      roughness=None, metallic=None, indices=None, object_id: Optional[str] = None,
                      preserve_boundary: bool = True, albedo_scale: Optional[float] = None,
                      roughness_scale: Optional[float] = None, metallic_scale: Optional[float] = None) -> Dict[str, Any]:
-        """ME-12: set a complete material in one call (target: region | selection | gaussian | indices)."""
-        if target == "gaussian" and indices is not None:
+        """ME-12: set a complete material in one call (target: region | selection | gaussian | indices).
+
+        ``target`` decides what ``indices`` means, so it is honoured, not
+        second-guessed by a non-``None`` ``indices``: ``"region"`` edits
+        ``region_id``, ``"selection"`` the current selection, ``"gaussian"`` /
+        ``"indices"`` exactly the rows given.
+        """
+        target = str(target or "region").lower()
+        if target in ("gaussian", "indices"):
+            if indices is None:
+                raise GSBlenderError(f"target={target!r} needs indices=", code="bad_argument")
             g, idx = self._resolve(object_id, None, np.atleast_1d(indices))
         elif target == "selection":
             g, idx = self._resolve(object_id, None, None)
-        elif indices is not None:
-            g, idx = self._resolve(object_id, region_id, indices)
+        elif target == "region":
+            if indices is not None and region_id is None:
+                # documented shorthand: a bare row set with no region named
+                g, idx = self._resolve(object_id, None, np.atleast_1d(indices))
+            else:
+                g, idx = self._resolve(object_id, region_id, None)
         else:
-            g, idx = self._resolve(object_id, region_id, None)
+            raise GSBlenderError(f"unknown target {target!r}; use 'region', 'selection', 'gaussian' "
+                                 "or 'indices'", code="bad_argument")
         if region_id:
             for f in ("albedo", "roughness", "metallic"):
                 if (f == "albedo" and albedo is not None) or (f == "roughness" and roughness is not None) or (
@@ -322,27 +356,27 @@ class MaterialEngine:
                     self._baseline(g, f)
         def fn():
             if albedo is not None:
-                a = np.array(g.albedo)
+                a = np.array(g.albedo, copy=True)
                 a[idx] = _as_rgb(albedo)
                 g.albedo = a
             elif albedo_scale is not None:
-                a = np.array(g.albedo)
+                a = np.array(g.albedo, copy=True)
                 a[idx] = np.clip(a[idx] * float(albedo_scale), 0, 1)
                 g.albedo = a
             if roughness is not None:
-                r = np.array(g.roughness)
+                r = np.array(g.roughness, copy=True)
                 r[idx] = np.clip(roughness, 0, 1)
                 g.roughness = r
             elif roughness_scale is not None:
-                r = np.array(g.roughness)
+                r = np.array(g.roughness, copy=True)
                 r[idx] = np.clip(r[idx] * float(roughness_scale), 0, 1)
                 g.roughness = r
             if metallic is not None:
-                m = np.array(g.metallic)
+                m = np.array(g.metallic, copy=True)  # copy: in-place edit below
                 m[idx] = np.clip(metallic, 0, 1)
                 g.metallic = m
             elif metallic_scale is not None:
-                m = np.array(g.metallic)
+                m = np.array(g.metallic, copy=True)  # copy: in-place edit below
                 m[idx] = np.clip(m[idx] * float(metallic_scale), 0, 1)
                 g.metallic = m
             g.metadata["material_status"] = "edited"
@@ -439,13 +473,13 @@ class MaterialEngine:
 
         def fn():
             mix = {k: (1 - t) * np.asarray(ma_vals[k]) + t * np.asarray(mb_vals[k]) for k in ma_vals}
-            a = np.array(g.albedo)
+            a = np.array(g.albedo, copy=True)
             a[idx] = mix["albedo"]
             g.albedo = a
-            r = np.array(g.roughness)
+            r = np.array(g.roughness, copy=True)
             r[idx] = mix["roughness"]
             g.roughness = r
-            m = np.array(g.metallic)
+            m = np.array(g.metallic, copy=True)  # copy: in-place edit below
             m[idx] = mix["metallic"]
             g.metallic = m
             return {"updated": int(len(idx)), "t": t, "material": {k: np.asarray(v).tolist() for k, v in mix.items()}}
@@ -850,7 +884,7 @@ class MaterialEngine:
             share = np.clip(obs["gloss"][idx], 0.0, 1.0)
             strength = np.clip((share - 0.25) / 0.45, 0.0, 1.0)
             est = np.where(seen, strength * colourless, np.zeros(len(idx)))
-            m = np.array(g.metallic)
+            m = np.array(g.metallic, copy=True)  # copy: in-place edit below
             m[idx[seen]] = est[seen]
             g.metallic = m
             g.metadata["metallic_source"] = "specular_strength_low_chroma"
@@ -886,16 +920,16 @@ class MaterialEngine:
             self.estimate_roughness(region_id, g.name)
             self.estimate_metallic(region_id, g.name)
             if use_prior and prior:
-                a = np.array(g.albedo)
+                a = np.array(g.albedo, copy=True)
                 if prior.get("albedo") is not None:
                     a[idx] = np.asarray(prior["albedo"])
                 g.albedo = a
                 if prior.get("roughness") is not None:
-                    r = np.array(g.roughness)
+                    r = np.array(g.roughness, copy=True)
                     r[idx] = prior["roughness"]
                     g.roughness = r
                 if prior.get("metallic") is not None:
-                    m = np.array(g.metallic)
+                    m = np.array(g.metallic, copy=True)  # copy: in-place edit below
                     m[idx] = prior["metallic"]
                     g.metallic = m
             if smooth:
@@ -1013,13 +1047,13 @@ class MaterialEngine:
         m_med = float(np.median(g.metallic[idx])) if len(idx) else 0.0
 
         def fn():
-            a = np.array(g.albedo)
+            a = np.array(g.albedo, copy=True)
             a[idx] = base
             g.albedo = a
-            r = np.array(g.roughness)
+            r = np.array(g.roughness, copy=True)
             r[idx] = r_med
             g.roughness = r
-            m = np.array(g.metallic)
+            m = np.array(g.metallic, copy=True)  # copy: in-place edit below
             m[idx] = m_med
             g.metallic = m
             conf = np.full(g.count, threshold, dtype=np.float32)

@@ -271,6 +271,31 @@ class DeliveryEngine:
         if src is None:
             raise GSBlenderError("nothing to validate: pass path= or a package manifest", code="bad_argument")
         p = Path(src)
+        if p.is_dir():
+            # EX-01 returns its package *directory*, so that is what a caller
+            # hands back: validate the geometry file inside it (the manifest
+            # names it first, otherwise the first asset file found)
+            manifest = p / "metadata.json"
+            found = None
+            if manifest.exists():
+                try:
+                    meta = json.loads(manifest.read_text(encoding="utf-8"))
+                    files = meta.get("files") or {}
+                    if isinstance(files, dict):
+                        for grp in files.values():
+                            if isinstance(grp, dict):
+                                found = next((v for k, v in grp.items()
+                                              if k in ("ply", "npz") and isinstance(v, str)), None)
+                                if found:
+                                    break
+                except (ValueError, OSError):
+                    found = None
+            found = found or next((str(q) for q in sorted(p.rglob("*"))
+                                   if q.suffix.lower() in (".ply", ".npz", ".splat")), None)
+            if found is None:
+                return {"object": g.name, "path": str(p), "ok": False,
+                        "differences": ["the directory holds no asset file (ply / npz / splat) to validate"]}
+            p = Path(found)
         if not p.exists():
             return {"object": g.name, "path": str(p), "ok": False, "differences": ["file missing"]}
         live = ~np.asarray(g.deleted, dtype=bool)
@@ -332,8 +357,11 @@ class DeliveryEngine:
         """
         g = self.session.get(object_id)
         ck = self.session.actions.create_checkpoint(name=name)
-        cams = getattr(self.session.views, "cameras", {}) or {}
-        cameras = {c.name: c.to_dict() for c in cams.values()} if hasattr(cams, "values") else {}
+        # ``session.views.cameras`` is the CameraManager, not a dict: it keeps
+        # its cameras on ``.cameras``, so the manifest was always empty
+        mgr = getattr(self.session.views, "cameras", None)
+        table = getattr(mgr, "cameras", mgr)
+        cameras = {name: cam.to_dict() for name, cam in table.items()} if hasattr(table, "items") else {}
         books = getattr(self.session, "version_book", None)
         if books is None:
             books = {}
@@ -431,6 +459,10 @@ class DeliveryEngine:
                 changes.append({"component": k, "change": "removed", "gaussians": comp_a[k]})
             elif comp_a[k] != comp_b[k]:
                 changes.append({"component": k, "change": "resized", "from": comp_a[k], "to": comp_b[k]})
+        # components are only named structure: a moved body or a deleted row
+        # inside one leaves ``changes`` empty, so the gaussian data of the two
+        # checkpoints is compared too (the same fields DF-01/DF-02 report)
+        data = self._version_data_diff(books[a], books[b] if b is not None else None, g.name)
         mat_a = books[a].get("materials") or {}
         mat_moves = []
         keys = set(mat_a) | set(cur_mat)
@@ -444,8 +476,36 @@ class DeliveryEngine:
             if dx > 0.02:
                 mat_moves.append({"region": k, "change": "params", "distance": round(dx, 4)})
         shared = sorted(set(mat_a) & set(cur_mat))
-        return {"from": a, "to": b or "current", "changes": changes, "material_changes": mat_moves,
-                "shared_materials": shared}
+        out = {"from": a, "to": b or "current", "changes": changes, "material_changes": mat_moves,
+               "shared_materials": shared, "data": data}
+        # a caller that predates ``data`` still reads a non-empty ``changes``
+        # when the gaussians moved
+        if not changes and data.get("moved"):
+            out["changes"] = [{"change": "data", **{k: data[k] for k in ("moved", "max_displacement", "kind")
+                                                    if k in data}}]
+        return out
+
+    def _version_data_diff(self, va: Dict[str, Any], vb: Optional[Dict[str, Any]],
+                           object_name: str) -> Dict[str, Any]:
+        """Position / attribute movement between two versions' checkpoints."""
+        try:
+            return self._data_diff(va["checkpoint"], None if vb is None else vb["checkpoint"], object_name)
+        except Exception as exc:  # a version without its checkpoint still lists structure
+            return {"error": str(exc)[:200]}
+
+    def _data_diff(self, ca: str, cb: Optional[str], object_name: str) -> Dict[str, Any]:
+        # a checkpoint pair resolves against the *active* object, and this
+        # call may run with another asset focused: point the session at the
+        # versioned one for the duration
+        keep = self.session.active_object
+        try:
+            self.session.active_object = object_name
+            geo = self.session.diff.diff_geometry(ca, cb)
+        finally:
+            self.session.active_object = keep
+        return {"moved": int(geo.get("moved", 0)), "matched": int(geo.get("matched", 0)),
+                "max_displacement": float(geo.get("max_displacement", 0.0) or 0.0),
+                "kind": geo.get("kind"), "rigid_offset": geo.get("rigid_offset")}
 
     def _region_materials(self, g) -> Dict[str, List[float]]:
         rs = self.session.regions.get(g.name)
@@ -665,8 +725,18 @@ class DeliveryEngine:
             moves[comp] = vec.astype(np.float32) if np.asarray(g.position).dtype == np.float32 else vec
         original = np.array(g.position)
         exploded = original.copy()
-        for comp, vec in moves.items():
-            exploded[np.asarray(comps[comp]["indices"], dtype=np.int64)] += vec
+        # components can share rows (a duplicated part that was then
+        # decomposed sits inside two of them): a row moves once, by the
+        # vector of the last owning component, never by their sum
+        owner = np.full(g.count, -1, dtype=np.int64)
+        for i, comp in enumerate(moves):
+            owner[np.asarray(comps[comp]["indices"], dtype=np.int64)] = i
+        shared_rows = 0
+        for i, (comp, vec) in enumerate(moves.items()):
+            rows = np.asarray(comps[comp]["indices"], dtype=np.int64)
+            mine = owner[rows] == i
+            shared_rows += int((~mine).sum())
+            exploded[rows[mine]] += vec
         cam = self._camera(g.name, -30.0, 22.0, fill=0.75 / max(1.0, 1.0 + float(explode)))
 
         def move(to):
@@ -692,5 +762,7 @@ class DeliveryEngine:
                    "offsets": {k: np.round(v, 4).tolist() for k, v in moves.items()},
                    "exploded_image": img_before, "reset_image": img_after,
                    "reset_animation": reset}
+        if shared_rows:
+            payload["shared_rows"] = shared_rows   # moved once, with their last owner
         self.session.deliverables.publish_deliverable(name, payload, kind="render_set")
         return payload

@@ -3,20 +3,21 @@ import { to } from '../lib/router'
 import { LAYERS, totalTools } from '../lib/catalog'
 import { useI18n } from '../i18n'
 
-export function Architecture() {
+/**
+ * The architecture's substance, without the page chrome: the Overview embeds
+ * this body after its gallery, so the chapter order lives in the body itself
+ * and no heading id is claimed twice.
+ */
+export function ArchitectureBody() {
   const { t } = useI18n()
 
   return (
     <>
-      <header className="page-head">
-        <span className="eyebrow">{t('Architecture')}</span>
-        <h1 className="display">{t('One session, two render paths, three verdicts.')}</h1>
-        <p className="lede">
-          {t(
-            'Four layers and a strict protocol. Knowing these three ideas is enough to predict what any tool in this library will do.',
-          )}
-        </p>
-      </header>
+      <p>
+        {t(
+          'Four layers and a strict protocol. Knowing these three ideas — one session, two render paths, three verdicts — is enough to predict what any tool in this library will do.',
+        )}
+      </p>
 
       <H2 id="layers">{t('Layers')}</H2>
       <Table

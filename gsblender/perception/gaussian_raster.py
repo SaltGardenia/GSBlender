@@ -238,12 +238,20 @@ def rasterize(
     max_pixel_radius: float = 600.0,
     opacity_scale: float = 1.0,
     visibility_only: bool = False,
+    reduce=None,
 ) -> RenderChannel:
     """Splat ``gaussians`` through ``viewmatrix`` / ``projmatrix`` (both 4x4).
 
     ``colors`` overrides SH evaluation (N, 3) — used for albedo / roughness /
     metallic / normal AOV passes.  Returns linear-light colour; callers apply
     their own tone mapping.
+
+    ``reduce`` replaces the image with a per-tile composite: it is called as
+    ``reduce(alpha, x, y, colours)`` for every tile (absolute pixel
+    coordinates, that tile's splats) and the shape is free to composite the
+    caller's picture itself -- which is how ``render_aov.render_albedo_frame``
+    measures a candidate without the shared frame getting in the way.  The
+    image buffers then stay empty.
 
     ``visibility_only`` stops after the screen-space projection: the result
     carries only ``visible_counts`` (whose projected ellipses reach the
@@ -271,16 +279,17 @@ def rasterize(
     if service is not None:
         geo = service.geometry(g, viewmatrix, projmatrix, width, height, radius_sigma)
     else:
-        service = g.render_service
-    if service is not None:
-        geo = service.geometry(g, viewmatrix, projmatrix, width, height, radius_sigma)
-    else:
         geo = compute_screen_geometry(g, vm, pm, width, height, radius_sigma=radius_sigma,
                                       near=near, max_pixel_radius=max_pixel_radius)
     counts = np.zeros(n, dtype=np.int64)
     idxs = geo["idxs"]
     if visibility_only:
         return _visibility_channel(geo, n, width, height, radius_sigma=radius_sigma)
+    if idxs.size == 0 and reduce is not None:
+        # no splat reaches the frame: a reduction sees an empty pass
+        return RenderChannel(np.zeros((height, width, 3)), np.zeros((height, width), np.float32),
+                             np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
+                             np.zeros(0, dtype=np.int64))
     if idxs.size == 0:
         return RenderChannel(np.zeros((height, width, 3)) + bg, np.zeros((height, width), np.float32),
                              np.zeros((height, width), np.float32), np.full((height, width), -1, np.int64),
@@ -294,7 +303,12 @@ def rasterize(
     alpha = np.clip(g.opacity.astype(np.float64) * opacity_scale, 0.0, 1.0)
     _flat_radius = _flat_adaptive_radius(g) if FLAT_SURFELS else None
     if colors is not None:
-        col = np.asarray(colors, dtype=np.float64)
+        # always a private (n, 3) buffer: the tile loop reads it again and
+        # again, and a buffer that broadcast to (n, n) gave splats other splats'
+        # colours as rows were replaced
+        col = np.array(colors, dtype=np.float64, copy=True)
+        if col.size == n * 3:
+            col = col.reshape(n, 3)
         if col.ndim == 1:
             col = np.repeat(col.reshape(1, -1) if col.size in (1, 3) else col.reshape(-1, 1), n, axis=0)
         if col.shape[1] == 1:
@@ -368,6 +382,11 @@ def rasterize(
             # run it on the device and add the tile's contribution in one go
             from gsblender.core import gpu as _gpu
 
+            if reduce is not None:
+                # the caller composites this tile itself (a per-candidate
+                # reduction); pixel coordinates are absolute
+                reduce(a, px, py, col[src])
+                continue
             acc = _gpu.splat_accumulate_tile(a, xx, yy, col[src], width, height) if GPU_SPLAT else None
             if acc is not None:
                 t_col, t_a = acc
@@ -412,6 +431,12 @@ def rasterize(
     # (0, 0) of the buffers is the bottom-left corner (clip-space y up); every
     # consumer (ImageIO, PNG/EXR writers, np.repeat on rows) treats row 0 as the
     # top, so flip once, here, instead of in each caller
+    if reduce is not None:
+        # the image never held the reduction: only the maps that come out of
+        # the pass itself are reported
+        return RenderChannel(np.zeros((height, width, 3)), alpha_img[::-1],
+                             depth_vis.reshape(height, width),
+                             idbuf.reshape(height, width)[::-1], counts)
     return RenderChannel(
         color=final[::-1], alpha=alpha_img[::-1], depth=depth_vis.reshape(height, width),
         gaussian_id=idbuf.reshape(height, width)[::-1], visible_counts=counts,

@@ -83,7 +83,7 @@ class Environment:
             "intensity": float(self.intensity),
             "rotation_deg": float(self.rotation_deg),
             "hdri": self.hdri_path,
-            "hdri_resolution": [w, h],
+            "hdri_resolution": [h, w],
             "direct_lights": [l.to_dict() for l in self.direct_lights],
             "background_visible": self.background_visible,
         }
@@ -272,8 +272,10 @@ class EnvironmentManager:
     def set_environment(self, preset: Optional[str] = None, hdri: Optional[str] = None,
                         intensity: Optional[float] = None) -> Dict[str, Any]:
         """PR-11: switch preset or HDRI file."""
+        # ``is None``, not ``or``: intensity 0.0 is a blackout, not "unset"
+        level = 1.0 if intensity is None else float(intensity)
         if hdri:
-            self.env = make_environment("hdri", hdri_path=hdri, intensity=intensity or 1.0)
+            self.env = make_environment("hdri", hdri_path=hdri, intensity=level)
         else:
             if preset is None:
                 from gsblender.core.results import GSBlenderError
@@ -285,7 +287,7 @@ class EnvironmentManager:
                 from gsblender.core.results import GSBlenderError
 
                 raise GSBlenderError(f"unknown preset {preset!r}; choose from {PRESETS}", code="bad_argument")
-            self.env = make_environment(preset, intensity=intensity or 1.0)
+            self.env = make_environment(preset, intensity=level)
             self.env.rotation_deg = 0.0
         return self.env.to_dict()
 
@@ -305,14 +307,14 @@ class EnvironmentManager:
                          add: Optional[str] = None) -> Dict[str, Any]:
         """PR-14: modify (or add) a direct light."""
         if add:
-            light = DirectLight(kind=add, strength=strength or 1.0)
+            light = DirectLight(kind=add, strength=1.0 if strength is None else float(strength))
             if position:
                 light.position = position
                 light.direction = [0.0, 0.0, -1.0]
             if color:
                 light.color = color
-            if temperature:
-                light.temperature = temperature
+            if temperature is not None:
+                light.temperature = float(temperature)
                 light.color = kelvin_to_rgb(temperature)
             self.env.direct_lights.append(light)
             return self.env.to_dict()
@@ -367,6 +369,10 @@ class EnvironmentManager:
         """PR-18: render the same view under several environments and report differences."""
         from gsblender.renderer.pipeline import render_physical
 
+        # a one-off call passes one preset as a bare string: iterating it
+        # rendered preset "s" and failed on "unknown lighting preset 's'"
+        if isinstance(presets, str):
+            presets = [presets]
         cam = self.session.views.get_camera(camera_id)
         previous = self.env
         results: Dict[str, Any] = {}

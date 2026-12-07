@@ -196,7 +196,7 @@ def _sample_reflectance(session, g, samples) -> None:
     env_maps = _prefilter(env)
     idx = samples["index"]
     pos = np.asarray(g.position, dtype=np.float64)[idx]
-    nrm = g.ensure_normal().astype(np.float64)[idx]
+    nrm = np.asarray(g.ensure_normal(), dtype=np.float64)[idx]
     E = _irradiance(pos, nrm, env_maps, env)
     ndv = np.clip(np.abs(np.sum(nrm * samples["dir"], axis=1)), 0.0, 1.0)
     del ndv  # the ambient probe is already the cosine-weighted response
@@ -220,7 +220,7 @@ def view_samples(session, object_id: Optional[str] = None, views=None, num_views
     ``reflectance`` / ``raw_reflectance`` / ``lighting``.
     """
     g = _resolve(session, object_id)
-    normals = g.ensure_normal().astype(np.float64)
+    normals = np.asarray(g.ensure_normal(), dtype=np.float64)
     pos = np.asarray(g.position, dtype=np.float64)
     cams = list(views) if views else _orbit(session, g.name, num_views, resolution, elevations)
     # one observation per splat per frame: a splat painting several pixels

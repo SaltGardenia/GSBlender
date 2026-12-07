@@ -34,6 +34,9 @@ from gsblender.core.gaussian import GaussianObject, sh_dc_to_rgb
 from gsblender.core.results import GSBlenderError
 
 SPEC_FORMAT = "gsblender/asset-spec/1"
+#: the files an asset can be stored in (a path with one of these names an
+#: asset, anything else is a spec / annotation json)
+ASSET_SUFFIXES = (".ply", ".npz", ".splat")
 SPLAT_RECORD = 56          # 3 pos + 3 scale + 4 rgba + 4 quaternion (14 float32 = 56 bytes)
 
 
@@ -44,6 +47,21 @@ def _digest(*arrays) -> str:
         h.update(str(a.shape).encode())
         h.update(a.astype(np.float32).tobytes())
     return h.hexdigest()[:16]
+
+
+def _describe_ply(p: Path) -> Dict[str, Any]:
+    """IO-07 on a PLY: what the vertex element says, without loading it.
+
+    ``2dgs`` is the convention, not a guess: the ``2dgs_normal_*`` properties
+    a 2DGS asset stores its disk normals in once they are estimated (an
+    untouched 2DGS file only records its representation in the side spec).
+    """
+    data = ply_io.read_ply(p)
+    vertex = data.get("vertex") or next(iter(data.values()))
+    props = [name for name, _ in vertex.properties]
+    rest = len([k for k in props if k.startswith("f_rest_")])
+    return {"format": "ply", "gaussian_count": int(vertex.count), "sh_degree": _sh_degree(rest // 3),
+            "2dgs": any(k.startswith("2dgs_normal_") for k in props), "properties": len(props)}
 
 
 class InteropEngine:
@@ -65,8 +83,11 @@ class InteropEngine:
                     if mask is not None:
                         m = mask[rows]
                         ids = [int(v) for v in g.stable_id[rows][m].tolist()]
+                    # the membership goes with the spec, so an import of the
+                    # file can rebuild the regions instead of losing them
                     regions[name] = {"kind": space, "description": reg.description,
-                                     "tags": reg.tags, "gaussian_count": len(ids)}
+                                     "tags": dict(reg.tags), "gaussian_count": len(ids),
+                                     "parent": reg.parent, "stable_ids": ids}
         return {
             "format": SPEC_FORMAT,
             "object": g.name,
@@ -111,7 +132,10 @@ class InteropEngine:
         if suffix in (".ply",):
             g = GaussianObject.load(p, name or p.stem)
         elif suffix in (".npz",):
-            g = GaussianObject.from_table(np.load(p), name or p.stem)
+            # ``GaussianObject.load`` reads back the full table ``save`` writes
+            # (scales, rotations, SH rest, material); a bare derived table has
+            # no ``name`` key and falls back to ``from_table`` there
+            g = GaussianObject.load(p, name or p.stem)
         elif suffix in (".splat",):
             g = self._read_splat(p, name or p.stem)
         else:
@@ -124,6 +148,12 @@ class InteropEngine:
                 g.representation = spec["representation"]
             if spec.get("ids", {}).get("stable"):
                 g.metadata["id_persistent"] = True
+            # regions come with the asset: a re-import of the exported file
+            # carries the material / component structure the export captured,
+            # so a delivered file can be resumed instead of re-segmented
+            saved_regions = spec.get("regions")
+            if isinstance(saved_regions, dict) and saved_regions:
+                g.metadata["_asset_regions"] = saved_regions
         if name:
             g.name = name                    # readers may pick their own default name
         if representation:
@@ -139,13 +169,48 @@ class InteropEngine:
         self.session.objects[g.name] = g
         self.session.active_object = g.name
         self.session.selection.masks[g.name] = np.ones(g.count, dtype=bool)
+        restored = self._restore_asset_regions(g)
         out = {"object": g.name, "path": str(p), "format": suffix.lstrip("."),
                "representation": g.representation, "gaussian_count": int(g.count),
-               "spec": spec_path.name if spec else None}
+               "spec": spec_path.name if spec else None, "regions_restored": restored}
         if spec:
             problems = self.validate_asset_compatibility(spec, spec)
             out["spec_problems"] = problems["problems"]
         return out
+
+    def _restore_asset_regions(self, g: GaussianObject) -> List[str]:
+        """Re-create the regions an exported asset's spec recorded."""
+        saved = g.metadata.pop("_asset_regions", None)
+        if not saved:
+            return []
+        from gsblender.selection.regions import RegionSet
+
+        # spec entries name regions by stable id: rows survive the export's
+        # soft-deleted rows, ids survive a re-import under another name
+        pos = {int(v): i for i, v in enumerate(np.asarray(g.stable_id).tolist())}
+        # build the serialised form ``RegionSet.from_dict`` reads (it is also
+        # what a checkpoint stores), then hand the live masks to it
+        material, component = {}, {}
+        for name, entry in saved.items():
+            if not isinstance(entry, dict):
+                continue
+            ids = [int(v) for v in entry.get("stable_ids") or [] if int(v) in pos]
+            kind = str(entry.get("kind") or "material")
+            member = [pos[i] for i in ids]
+            (component if kind == "component" else material)[str(name)] = {
+                "name": str(name), "parent": entry.get("parent"), "mask": member,
+                "description": str(entry.get("description") or ""),
+                "tags": dict(entry.get("tags") or {}),
+            }
+        try:
+            rs = RegionSet.from_dict(self.session, g.name, {"material": material, "component": component})
+        except Exception:   # a spec written by another version: keep loading the asset
+            import logging
+
+            logging.getLogger(__name__).debug("could not restore asset regions", exc_info=True)
+            return []
+        self.session.regions[g.name] = rs
+        return sorted(material) + sorted(component)
 
     # ------------------------------------------------------------ IO-02
     def export_gaussian_asset(self, path=None, object_id: Optional[str] = None, format: Optional[str] = None,
@@ -190,10 +255,10 @@ class InteropEngine:
             raise GSBlenderError("splat file is not a multiple of 56 bytes", code="bad_format")
         pos, scale = raw[:, :3], raw[:, 3:6]
         rgb, alpha, quat = raw[:, 6:9], raw[:, 9], raw[:, 10:14]
-        from gsblender.core.gaussian import rgb_to_sh_dc
-
+        # the record stores SH DC (what ``_write_splat`` writes), so it is not
+        # converted to RGB and back; the RGB is the albedo either way
         return GaussianObject(name, position=pos, rotation=quat, scale=scale, opacity=alpha,
-                              sh_dc=rgb_to_sh_dc(rgb), albedo=rgb)
+                              sh_dc=rgb, albedo=rgb)
 
     # ------------------------------------------------------------ IO-03
     def convert_gaussian_representation(self, target: str = "2DGS", object_id: Optional[str] = None) -> Dict[str, Any]:
@@ -344,6 +409,16 @@ class InteropEngine:
         """Can a consumer with ``required`` needs load this asset?"""
         if spec is None:
             spec = self._spec(self.session.get(object_id))
+        elif isinstance(spec, (str, Path)) and Path(spec).suffix.lower() in ASSET_SUFFIXES:
+            # an asset file is not a spec: a PLY says what it stores (its
+            # side spec / disk-normal columns), a binary asset nothing here
+            if str(spec).lower().endswith(".ply"):
+                return self._validate_ply(Path(spec), dict(required or {}))
+            warnings: List[str] = []
+            if required and required.get("regions"):
+                warnings.append("regions requested but a bare asset file carries none")
+            return {"compatible": True, "problems": [], "warnings": warnings,
+                    "representation": None, "gaussian_count": None}
         elif isinstance(spec, str) and Path(spec).exists():
             spec = json.loads(Path(spec).read_text(encoding="utf-8"))
         required = dict(required or {})
@@ -366,6 +441,39 @@ class InteropEngine:
         return {"compatible": not problems, "problems": problems, "warnings": warnings,
                 "representation": spec.get("representation"), "gaussian_count": spec.get("gaussian_count")}
 
+    @staticmethod
+    def _validate_ply(p: Path, required: Dict[str, Any]) -> Dict[str, Any]:
+        """What can be checked of a bare PLY: its `representation` and the
+        normals it stores."""
+        if not p.exists():
+            raise GSBlenderError(f"asset not found: {p}", code="not_found")
+        described = _describe_ply(p)
+        side = p.with_suffix(".spec.json")
+        if side.exists():
+            # the side spec the export writes is the file's own statement
+            stated = json.loads(side.read_text(encoding="utf-8")).get("representation")
+            described["2dgs"] = stated == "2DGS"
+        problems: List[str] = []
+        warnings: List[str] = []
+        rep = required.get("representation")
+        if rep and described.get("2dgs") != (str(rep).upper() == "2DGS"):
+            # a 3DGS file cannot serve a 2DGS consumer (and the reverse): a
+            # warning that left ``compatible: true`` told the caller it could
+            problems.append(f"needs {rep}, the file is "
+                            f"{'2DGS' if described.get('2dgs') else '3DGS'} (its side spec / disk normals)")
+        normal = required.get("normal")
+        if normal and not described.get("2dgs"):
+            warnings.append(f"normal convention {normal} requested; the file stores no normals")
+        if required.get("regions"):
+            has_regions = False
+            if side.exists():
+                has_regions = bool(json.loads(side.read_text(encoding="utf-8")).get("regions"))
+            if not has_regions:
+                warnings.append("regions requested but a bare PLY carries none")
+        return {"compatible": not problems, "problems": problems, "warnings": warnings,
+                "representation": "2DGS" if described.get("2dgs") else "3DGS",
+                "gaussian_count": described["gaussian_count"]}
+
     # ------------------------------------------------------------ IO-07
     def describe_asset_file(self, path) -> Dict[str, Any]:
         """Read what a file contains without loading it into the session."""
@@ -376,17 +484,12 @@ class InteropEngine:
         if p.suffix.lower() == ".json":
             # a spec / annotation file describes itself
             return json.loads(p.read_text(encoding="utf-8"))
-        if spec_path.exists():
+        if spec_path.exists() and p.suffix.lower() != ".splat":
+            # a splat carries no SH rest and fixed-size records; its own size
+            # is the authority on how many gaussians it holds
             return json.loads(spec_path.read_text(encoding="utf-8"))
         if p.suffix.lower() == ".ply":
-            # read_ply returns {element: PLYData}; PLYData is not a structured
-            # array, so the vertex element is taken by name
-            data = ply_io.read_ply(p)
-            vertex = data.get("vertex") or next(iter(data.values()))
-            props = [name for name, _ in vertex.properties]
-            rest = len([k for k in props if k.startswith("f_rest_")])
-            return {"format": "ply", "gaussian_count": int(vertex.count), "sh_degree": _sh_degree(rest // 3),
-                    "2dgs": ("scale_0" in props and "normal_0" in props), "properties": len(props)}
+            return _describe_ply(p)
         if p.suffix.lower() == ".splat":
             size = p.stat().st_size
             return {"format": "splat", "gaussian_count": size // SPLAT_RECORD,

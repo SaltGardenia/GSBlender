@@ -20,9 +20,47 @@ import numpy as np
 
 from gsblender.core.results import GSBlenderError
 
+#: rows sampled for the normal checks: enough for a stable ratio on a 400k
+#: asset, few enough that the per-row neighbour lookup stays instant
+_DIAG_AUDIT_ROWS = 400
+#: two normals closer than this to perpendicular are noise, not evidence
+_OPPOSED_COS = -0.25
+
 
 def _clip(x: float) -> float:
     return float(max(0.0, min(1.0, x)))
+
+
+def _opposed_share(points: np.ndarray, normals: np.ndarray, k: int) -> float:
+    """Share of sampled rows whose normal points away from most neighbours.
+
+    Same rule as ``detect_surface_inconsistency`` (GE-16) and
+    ``repair_surface_orientation``: count the rows that oppose a normal, and
+    call a point flipped when more than half of its neighbours point the
+    other way.  A dot product averaged over neighbours cancels on a field that
+    is half inverted, which is exactly the case a diagnosis must see.
+    """
+    from gsblender.core.pointcloud import knn   # exact, still fast on 400 queries
+
+    n = len(normals)
+    if n < 3:
+        return 0.0
+    sample = np.arange(0, n, max(1, n // _DIAG_AUDIT_ROWS))
+    kk = min(int(k), n - 1)
+    nb, _ = knn(points, points[sample], kk + 1)
+    # drop the row itself (it is its own first neighbour) without assuming
+    # the padded slot is last
+    own = np.arange(len(sample))[:, None]
+    keep = nb != own
+    rows = np.where(keep, nb, nb[:, -1:])
+    rows = rows[:, :kk] if rows.shape[1] >= kk else rows
+    padded = normals[rows]
+    dots = (padded * normals[sample][:, None, :]).sum(-1)
+    dots = np.where(keep[:, :rows.shape[1]], dots, 1.0)
+    opposed = (dots < _OPPOSED_COS).sum(axis=1)
+    valid = keep[:, :rows.shape[1]].sum(axis=1)
+    flipped = opposed * 2 > np.maximum(valid, 1)
+    return float(flipped[valid > 0].mean()) if (valid > 0).any() else 0.0
 
 
 class JointDiagnosis:
@@ -41,27 +79,18 @@ class JointDiagnosis:
         return np.nonzero(rs.mask(region_id) & ~g.deleted)[0]
 
     def _normal_disagreement(self, g, rows: np.ndarray) -> float:
-        """Share of rows whose normal is not supported by their surface neighbours."""
+        """Share of rows a *majority of their neighbours* points against.
+
+        The per-vertex mean of the dot products is the wrong test: on a
+        surface with every other normal flipped the agreeing and the opposing
+        neighbours cancel, the mean sits near zero and nothing is reported
+        although half the field is inverted.  ``detect_surface_inconsistency``
+        and ``repair_surface_orientation`` count the opposing neighbours
+        instead, and this check has to agree with them.
+        """
         try:
-            gr = self.session.surface.graph(g.name)
-            live = gr.masks["rows"]
-            local = {int(r): i for i, r in enumerate(live.tolist())}
             nrm = self.session.surface._normals(g)
-            bad = 0
-            seen = 0
-            step = max(1, len(rows) // 400)
-            for r in rows[::step].tolist():
-                node = local.get(int(r))
-                if node is None:
-                    continue
-                nb = gr.neighbors(node)
-                if len(nb) == 0:
-                    continue
-                seen += 1
-                agree = (nrm[live[nb]] * nrm[r]).sum(-1)
-                if float(np.mean(agree < 0.0)) > 0.5:
-                    bad += 1
-            return bad / seen if seen else 0.0
+            return _opposed_share(g.position[rows].astype(np.float64), nrm[rows].astype(np.float64), 8)
         except Exception:
             return 0.0
 
