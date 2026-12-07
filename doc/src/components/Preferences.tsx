@@ -20,7 +20,8 @@ const Sun = () => (
 /* --------------------------------------------------------------- toggles -- */
 
 /**
- * Language and light/dark side by side in one pill. The language button names
+ * Language and theme as two separate capsules, not cells of one — pressing
+ * one should never look like it changed the other. The language button names
  * the script it switches to — 中 while reading English, EN while reading
  * Chinese — and the theme button shows the mode a press would enter: moon in
  * light, sun in dark. Each glyph is keyed by its state, so React mounts a new
@@ -33,10 +34,10 @@ export function NavActions() {
   const langLabel = t('Switch to {language}', { language: lang === 'zh' ? 'English' : '中文' })
   const themeLabel = dark ? t('Switch to light mode') : t('Switch to dark mode')
   return (
-    <div className="nav-actions-pill">
+    <>
       <button
         type="button"
-        className="lang-toggle"
+        className="nav-action-pill lang-toggle"
         aria-label={langLabel}
         title={langLabel}
         onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
@@ -47,7 +48,7 @@ export function NavActions() {
       </button>
       <button
         type="button"
-        className="theme-toggle"
+        className="nav-action-pill theme-toggle"
         aria-label={themeLabel}
         title={themeLabel}
         aria-pressed={dark}
@@ -57,6 +58,6 @@ export function NavActions() {
           {dark ? <Sun /> : <Moon />}
         </span>
       </button>
-    </div>
+    </>
   )
 }

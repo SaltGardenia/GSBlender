@@ -2,70 +2,67 @@ import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { layerMeta } from '../lib/catalog'
 import type { LayerMeta } from '../types'
-import { to } from '../lib/router'
-import { FADE, SPRING, useReducedMotionQuery } from '../lib/motion'
+import { to, withBase } from '../lib/router'
+import { FADE, SPRING_SNAPPY, useReducedMotionQuery } from '../lib/motion'
 import { useI18n } from '../i18n'
 import { NavActions } from './Preferences'
 
-/** The nav capsule: five entries over twelve pages, not a flat list of all. */
+/** The nav capsule: three entries over the page's major sections, not a flat list of all. */
 const NAV: { path: string; label: string }[] = [
   { path: '/', label: 'Overview' },
   { path: '/quickstart', label: 'Quick start' },
-  { path: '/architecture', label: 'Architecture' },
-  { path: '/phase-2', label: 'Reasoning' },
   { path: '/tools', label: 'All tools' },
 ]
 
 /**
- * Floating capsule bar: brand, nav capsule, search and prefs.
+ * Floating capsule bar: brand, nav capsule, the GitHub link and prefs.
  *
- * The brand sits in a column exactly as wide as the rail, so its text starts on
- * the same vertical line as the rail's rows and the bar never has to be shifted
- * to line up.
+ * The brand and the chrome are the two ends of one row; on narrow screens the
+ * nav capsule steps aside and the brand and chrome share what is left.
  */
 export function TopBar({
   path,
   layer,
   pageTitle,
-  onSearch,
-  onMenu,
   scrolled,
 }: {
   path: string
   layer?: LayerMeta
   pageTitle: string
-  onSearch: () => void
-  /** opens the rail as a sheet; only rendered on narrow screens */
-  onMenu: () => void
   /** owned by the shell: the page edge fades on the same signal */
   scrolled: boolean
 }) {
   const { t, lang } = useI18n()
   const reduced = useReducedMotionQuery()
-  const [mod, setMod] = useState('⌘')
   const navRef = useRef<HTMLElement>(null)
+  // which tab the indicator sits under: the hovered one while the pointer is
+  // in the capsule, the current page otherwise and after the pointer leaves
+  const [preview, setPreview] = useState<string | null>(null)
   const [box, setBox] = useState<{ x: number; w: number } | null>(null)
 
-  useEffect(() => {
-    const platform =
-      (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
-      navigator.platform
-    if (/win/i.test(platform)) setMod('Ctrl')
-  }, [])
+  const resting = NAV.find((n) => n.path === path)?.path ?? null
 
   // one sliding indicator instead of a background per button. The labels change
   // width with the language and with font loading, so the capsule and its items
-  // are observed rather than any list of causes.
+  // are observed rather than any list of causes. The target is measured on every
+  // change of the hovered tab, so a preview travels from wherever it is.
   useEffect(() => {
     const nav = navRef.current
     if (!nav) return
     const measure = () => {
-      const active = nav.querySelector<HTMLElement>('[aria-current="page"]')
-      const x = active?.offsetLeft ?? 0
-      const w = active?.offsetWidth ?? 0
-      setBox((prev) =>
-        active ? (prev && prev.x === x && prev.w === w ? prev : { x, w }) : null,
-      )
+      const targetPath = preview ?? resting
+      let hit: HTMLElement | null = null
+      if (targetPath) {
+        for (const el of nav.querySelectorAll<HTMLElement>('.navcaps__item')) {
+          if (el.getAttribute('href') === targetPath) {
+            hit = el
+            break
+          }
+        }
+      }
+      const x = hit?.offsetLeft ?? 0
+      const w = hit?.offsetWidth ?? 0
+      setBox((prev) => (hit ? (prev && prev.x === x && prev.w === w ? prev : { x, w }) : null))
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -77,21 +74,33 @@ export function TopBar({
       ro.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [path, lang])
+  }, [path, lang, preview, resting])
 
   const here = NAV.find((n) => n.path === path)
   const crumb = layer ? t(layerMeta(layer.key).short) : t(pageTitle)
+  // the brand is a "back to the top" control as much as a link home: on the
+  // home page the router has nothing to navigate to (same URL returns early),
+  // so a press there has to scroll instead of doing nothing
+  const brandLink = to('/')
+  const brand = {
+    ...brandLink,
+    onClick: (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+      if (path === '/') {
+        e.preventDefault()
+        // the hash is part of the route; drop it so a reload starts at the top too
+        if (window.location.hash) history.replaceState(null, '', withBase('/'))
+        window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
+        return
+      }
+      brandLink.onClick(e)
+    },
+  }
 
   return (
     <header className="dockbar" data-scrolled={scrolled}>
-      {/* below 900px the rail is a sheet, so this is the only way to it */}
-      <button className="icon-btn menu-btn" onClick={onMenu} aria-label={t('Open navigation')}>
-        <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden>
-          <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      </button>
-      {/* the brand is the bar's own left cell, padded to the rail's text line */}
-      <a className="dockbar__brand" {...to('/')}>
+      {/* the brand is also the page's first "to the top" control */}
+      <a className="dockbar__brand" {...brand}>
         <span className="brand__mark" aria-hidden />
         <span>GSBlender</span>
       </a>
@@ -100,6 +109,9 @@ export function TopBar({
         className="navcaps"
         aria-label={t('Documentation')}
         ref={navRef}
+        // leaving the capsule snaps the indicator back to the page's own tab;
+        // per-item enter sets the preview to that item
+        onMouseLeave={() => setPreview(null)}
       >
         {box && (
           <motion.span
@@ -107,7 +119,7 @@ export function TopBar({
             className="navcaps__pill"
             initial={false}
             animate={{ x: box.x, width: box.w }}
-            transition={reduced ? FADE : SPRING}
+            transition={reduced ? FADE : SPRING_SNAPPY}
           />
         )}
         {NAV.map((n) => {
@@ -118,6 +130,7 @@ export function TopBar({
               className="navcaps__item"
               {...to(n.path)}
               aria-current={current ? 'page' : undefined}
+              onMouseEnter={() => setPreview(n.path)}
             >
               {t(n.label)}
             </a>
@@ -126,17 +139,20 @@ export function TopBar({
       </nav>
 
       <div className="dockbar__end">
-        <button className="search-pill" onClick={onSearch} aria-label={t('Search ({mod} K)', { mod })}>
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden>
-            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-            <path d="m10.3 10.3 3.4 3.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        {/* its own capsule rather than a cell of the prefs pill: those two are
+            states of the docs, this one leaves the site */}
+        <a
+          className="repo-pill"
+          href="https://github.com/SaltGardenia/GSBlender"
+          target="_blank"
+          rel="noreferrer"
+          aria-label={t('Repository on GitHub')}
+          title={t('Repository on GitHub')}
+        >
+          <svg width="17" height="17" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
           </svg>
-          <span className="label">{t('Search')}</span>
-          <span className="kbd">
-            <kbd>{mod}</kbd>
-            <kbd>K</kbd>
-          </span>
-        </button>
+        </a>
         <NavActions />
       </div>
 

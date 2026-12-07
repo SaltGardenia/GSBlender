@@ -118,7 +118,7 @@ curl -X POST localhost:8765/tools/set_roughness -d '{"roughness": 0.3, "region_i
       </h2>
       <ul>
         <li>
-          <a className="link" {...to('/architecture')}>
+          <a className="link" {...to('/#architecture')}>
             {t('Architecture')}
           </a>{' '}
           {t('— sessions, the two render paths and the return protocol.')}

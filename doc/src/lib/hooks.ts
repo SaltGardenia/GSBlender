@@ -1,66 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { PAGES, pageIndex } from './site'
 import { project, velocityTracker } from './motion'
 import { navigate, routeOf, useLocation } from './router'
-
-interface PillPos {
-  top: number
-  height: number
-}
-
-/**
- * Position an absolutely-placed element over a sidebar row.
- *
- * `offsetTop`/`offsetParent` are used instead of `getBoundingClientRect`: the
- * sidebar is a `backdrop-filter` container, and descendants of those can report
- * client rects displaced from their offset box, which is what made the old
- * indicator sit below the selected row.
- */
-function rowOffset(row: HTMLElement, host: HTMLElement) {
-  let top = 0
-  let node: HTMLElement | null = row
-  while (node && node !== host) {
-    top += node.offsetTop
-    node = node.offsetParent as HTMLElement | null
-  }
-  return { top, height: row.offsetHeight }
-}
-
-/** Shared-element highlight: re-measures on navigation, scroll, resize and font load. */
-export function useNavPill(active: string): PillPos | null {
-  const [pos, setPos] = useState<PillPos | null>(null)
-
-  useLayoutEffect(() => {
-    const host = document.getElementById('gsb-nav')
-    if (!host) return
-    const find = () => host.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(active)}"]`)
-    const measure = () => {
-      const row = find()
-      if (row) setPos(rowOffset(row, host))
-    }
-    measure()
-    let raf = 0
-    const onScroll = () => {
-      if (!raf)
-        raf = requestAnimationFrame(() => {
-          raf = 0
-          measure()
-        })
-    }
-    host.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', measure)
-    const settle = window.setTimeout(measure, 250)
-    document.fonts?.ready.then(measure).catch(() => {})
-    return () => {
-      host.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', measure)
-      window.clearTimeout(settle)
-      if (raf) cancelAnimationFrame(raf)
-    }
-  }, [active])
-
-  return pos
-}
 
 /** Direction of travel, for mirrored page transitions. */
 export function useDirection() {

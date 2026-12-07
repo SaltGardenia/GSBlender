@@ -10,6 +10,22 @@ export const LAYERS: LayerMeta[] = [
   { key: 'rendering', plan: 'PR', title: 'Physical Rendering', short: 'Rendering', subtitle: 'Metallic-GGX BRDF, HDRI and direct lights, component AOVs and the IRGS adapter.', href: '/rendering', hue: 36 },
   { key: 'evaluation', plan: 'EV', title: 'Evaluation', short: 'Evaluation', subtitle: 'Image, material and relighting metrics, always labelled by ground-truth availability.', href: '/evaluation', hue: 14 },
   { key: 'history', plan: 'HC', title: 'History & Control', short: 'History', subtitle: 'Transactional edits, undo, checkpoints, budgets and verify-before-commit.', href: '/history', hue: 240 },
+  // Reasoning layers: no chapter page of their own, but the catalogue is where
+  // every tool lives, so the reference groups them like any other layer.
+  { key: 'identity', plan: 'ID', title: 'Identity & Lineage', short: 'Identity', subtitle: 'Stable gaussian ids, lineage, matching and stale-selection repair across edits.', href: '/tools#layer-identity', hue: 174 },
+  { key: 'surface', plan: 'GB', title: 'Surface Graph & Components', short: 'Surface', subtitle: 'Adjacency, components, paths and geodesic distance; split an asset into parts.', href: '/tools#layer-surface', hue: 100 },
+  { key: 'diff', plan: 'DF', title: 'Asset Diff', short: 'Diff', subtitle: 'What changed between two versions: attributes, geometry, materials, structure, renders.', href: '/tools#layer-diff', hue: 46 },
+  { key: 'safety', plan: 'SF', title: 'Action Safety', short: 'Safety', subtitle: 'Preview, scope, protected regions, approvals and post-condition checks before a commit.', href: '/tools#layer-safety', hue: 0 },
+  { key: 'active', plan: 'AP', title: 'Active Observation', short: 'Observation', subtitle: 'Uncertainty, coverage and the next best view; plan a sequence instead of hoping.', href: '/tools#layer-active', hue: 288 },
+  { key: 'grounding', plan: 'MG', title: 'Grounding', short: 'Grounding', subtitle: 'Text, image, point and box all resolve to the same region; aliases and ambiguity.', href: '/tools#layer-grounding', hue: 320 },
+  { key: 'joint', plan: 'JD', title: 'Joint Diagnosis', short: 'Diagnosis', subtitle: 'Material, geometry and lighting errors that look alike, ranked by evidence.', href: '/tools#layer-joint', hue: 24 },
+  { key: 'material_graph', plan: 'NT', title: 'Material Graph', short: 'Graph', subtitle: 'A node tree over the gaussians: read, edit, procedural nodes, bake and validate.', href: '/tools#layer-material-graph', hue: 348 },
+  { key: 'interop', plan: 'IO', title: 'Asset Interop', short: 'Interop', subtitle: 'Import, export, convert and check compatibility across PLY, SPLAT and NPZ.', href: '/tools#layer-interop', hue: 198 },
+  { key: 'quality', plan: 'SC', title: 'Scan Quality', short: 'Scan', subtitle: 'Classify and repair capture artefacts, assess completeness, fill gaps, optimize density.', href: '/tools#layer-quality', hue: 132 },
+  { key: 'audit', plan: 'QA', title: 'Quality Audit & Repair', short: 'Audit', subtitle: 'One findings list across geometry, structure, material and lighting, then repair it.', href: '/tools#layer-audit', hue: 66 },
+  { key: 'delivery', plan: 'AN', title: 'Delivery', short: 'Delivery', subtitle: 'Animation, exploding views, scene rigs, platform exports and named versions.', href: '/tools#layer-delivery', hue: 226 },
+  { key: 'deliverables', plan: 'DL', title: 'Deliverables', short: 'Deliverables', subtitle: 'Register what a run produces, check the checklist and finish the task.', href: '/tools#layer-deliverables', hue: 254 },
+  { key: 'pipeline', plan: 'OR', title: 'Production Pipeline', short: 'Pipeline', subtitle: 'The whole run under one gated call: diagnose, observe, structure, material, verify, deliver.', href: '/tools#layer-pipeline', hue: 306 },
 ]
 
 export const tools: ToolDoc[] = raw as unknown as ToolDoc[]
@@ -46,7 +62,6 @@ export interface SearchHit {
 const PAGES: Omit<SearchHit, 'kind'>[] = [
   { href: '/', title: 'Overview', meta: 'What GSBlender is and what it covers' },
   { href: '/quickstart', title: 'Quick start', meta: 'Load, observe, edit, evaluate in five minutes' },
-  { href: '/architecture', title: 'Architecture', meta: 'Layers, sessions, render paths and the return protocol' },
   ...LAYERS.map((l) => ({ href: l.href, title: l.title, meta: l.subtitle })),
   { href: '/tools', title: 'Tool reference', meta: `Every tool with parameters (${totalTools})` },
   { href: '/concepts', title: 'Concepts', meta: 'Regions, materials, ID maps, confidence, transactions' },

@@ -17,6 +17,11 @@ export type LayerKey =
   | 'joint'
   | 'material_graph'
   | 'interop'
+  | 'quality'
+  | 'audit'
+  | 'delivery'
+  | 'deliverables'
+  | 'pipeline'
 
 export interface ToolParam {
   name: string

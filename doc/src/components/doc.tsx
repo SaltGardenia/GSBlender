@@ -168,61 +168,55 @@ export function Figure({ src, alt, caption }: { src: string; alt: string; captio
 /* ------------------------------------------------------------------- tools -- */
 
 /** One tool card, folded to its header until opened, deep-linkable through `#tool_name`. */
-export function ToolRow({ tool, defaultOpen = false }: { tool: ToolDoc; defaultOpen?: boolean }) {
+/**
+ * One tool card: id, name, description, signature and parameters, always open.
+ *
+ * Cards used to fold to a single line; the reference is read by scanning names,
+ * and a row that has to be opened first hides the one thing the page is for.
+ * A deep link still reveals and flashes the card it names. `columns` marks a
+ * card that sits in a grid cell: it has no bottom margin of its own.
+ */
+export function ToolRow({ tool, columns = false }: { tool: ToolDoc; columns?: boolean }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(defaultOpen)
 
   useEffect(() => {
     const check = () => {
-      if (location.hash === `#${tool.name}`) {
-        // a deep link must reveal what it names, then flash it
-        setOpen(true)
-        const el = document.getElementById(tool.name)
-        if (!el) return
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        el.classList.add('flash')
-        window.setTimeout(() => el?.classList.remove('flash'), 1500)
-      }
+      if (location.hash !== `#${tool.name}`) return
+      const el = document.getElementById(tool.name)
+      if (!el) return
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      el.classList.add('flash')
+      window.setTimeout(() => el?.classList.remove('flash'), 1500)
     }
     check()
     // deferred again: the page transition may still be mounting siblings
-    const t = window.setTimeout(check, 320)
+    const timer = window.setTimeout(check, 320)
     window.addEventListener('hashchange', check)
     return () => {
-      window.clearTimeout(t)
+      window.clearTimeout(timer)
       window.removeEventListener('hashchange', check)
     }
   }, [tool.name])
 
   return (
-    <div className="tool" id={tool.name} data-hue={layerMeta(tool.layer).hue} data-open={open}>
-      <button
-        className="tool__head"
-        aria-expanded={open}
-        aria-controls={`${tool.name}-panel`}
-        onClick={() => setOpen((v) => !v)}
-      >
+    <div className={columns ? 'tool tool--cell' : 'tool'} id={tool.name} data-hue={layerMeta(tool.layer).hue}>
+      <div className="tool__head">
         <span className="tool__id">{tool.id}</span>
         <span className="tool__name">{tool.name}</span>
-        <svg className="tool__chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden>
-          <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      </button>
-      <div className="tool__fold" id={`${tool.name}-panel`} hidden={!open}>
-        <div className="tool__body">
-          <p className="tool__desc">{t(tool.description)}</p>
-          <pre className="tool__sig">{callSignature(tool)}</pre>
-          {tool.params.length > 0 && (
-            <div className="tool__params">
-              {tool.params.map((p) => (
-                <span className="param" key={p.name}>
-                  <code>{p.name}</code>
-                  <span>{p.required ? t('required') : JSON.stringify(p.default)}</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
+      </div>
+      <div className="tool__body">
+        <p className="tool__desc">{t(tool.description)}</p>
+        <pre className="tool__sig">{callSignature(tool)}</pre>
+        {tool.params.length > 0 && (
+          <div className="tool__params">
+            {tool.params.map((p) => (
+              <span className="param" key={p.name}>
+                <code>{p.name}</code>
+                <span>{p.required ? t('required') : JSON.stringify(p.default)}</span>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
