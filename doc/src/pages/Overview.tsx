@@ -5,6 +5,8 @@ import { p2 } from '../lib/assets'
 import { LAYERS, layerCounts, totalTools } from '../lib/catalog'
 import { to } from '../lib/router'
 import { useI18n } from '../i18n'
+import { ArchitectureBody } from './Architecture'
+import { ReliabilityBody } from './Reliability'
 
 
 /**
@@ -136,6 +138,22 @@ export function Overview() {
         })}
       </div>
       <Lightbox image={image} onClose={closeFigure} />
+
+      <h2 id="architecture" data-heading="2">
+        {t('Architecture')}
+      </h2>
+      <h3 id="architecture-thesis" className="display display--section">
+        {t('One session, two render paths, three verdicts.')}
+      </h3>
+      <ArchitectureBody />
+
+      <h2 id="reliability" data-heading="2">
+        {t('Reliability')}
+      </h2>
+      <h3 id="reliability-thesis" className="display display--section">
+        {t('Every round of end-to-end testing leaves a contract behind.')}
+      </h3>
+      <ReliabilityBody />
 
       <h2 id="idea" data-heading="2">
         {t('The split this library makes')}

@@ -8,7 +8,6 @@ export function Footer() {
     <footer className="footer">
       <span>{t('GSBlender v{version} · MIT License', { version: APP_VERSION })}</span>
       <span className="footer__links">
-        <a {...to('/architecture')}>{t('Architecture')}</a>
         <a {...to('/tools')}>{t('Tool reference')}</a>
         <a href="https://github.com/SaltGardenia/GSBlender" target="_blank" rel="noreferrer">
           GitHub ↗
