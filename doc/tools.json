@@ -4263,6 +4263,11 @@
     "name": "path",
     "default": null,
     "required": false
+   },
+   {
+    "name": "full",
+    "default": false,
+    "required": false
    }
   ],
   "mutates": false
@@ -4422,6 +4427,22 @@
   "params": [
    {
     "name": "budget",
+    "default": null,
+    "required": false
+   }
+  ],
+  "mutates": false
+ },
+ {
+  "name": "begin_iteration",
+  "id": "HC-21",
+  "layer": "history",
+  "group": "control",
+  "dispatch": "sdk",
+  "description": "Start an iteration (rollback_iteration / set_iteration_limit act on it).",
+  "params": [
+   {
+    "name": "note",
     "default": null,
     "required": false
    }
@@ -6014,6 +6035,11 @@
     "name": "threshold",
     "default": 0.5,
     "required": false
+   },
+   {
+    "name": "name",
+    "default": null,
+    "required": false
    }
   ],
   "mutates": true
@@ -6243,6 +6269,11 @@
    {
     "name": "combine",
     "default": "intersect",
+    "required": false
+   },
+   {
+    "name": "pixel_radius",
+    "default": 1,
     "required": false
    }
   ],
