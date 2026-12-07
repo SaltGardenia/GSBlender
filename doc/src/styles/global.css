@@ -19,6 +19,16 @@
   --material: rgba(255, 255, 255, 0.72);
   --material-heavy: rgba(250, 250, 252, 0.88);
   --material-blur: blur(22px) saturate(180%);
+  /* the nav capsules are the thinnest glass on the page: no fill of their own,
+     so the backdrop shows through and only a hairline draws the edge */
+  --material-nav: transparent;
+  --material-nav-blur: blur(14px) saturate(1.2);
+  --material-nav-edge: rgba(17, 17, 25, 0.08);
+  /* the nav's selected-tab fill: opaque enough to read against the clear
+     capsule, and a fill rather than a tint so the label never carries alone */
+  --nav-indicator: #ffffff;
+  --nav-indicator-edge: inset 0 0 0 0.5px rgba(17, 17, 25, 0.1), 0 1px 2px rgba(17, 17, 25, 0.1);
+  --selected: rgba(120, 120, 128, 0.12);
   --hairline: rgba(255, 255, 255, 0.6);
 
   --tint: #5b5bd6;
@@ -41,11 +51,16 @@
   --sh-2: 0 0 0 0.5px rgba(17, 17, 25, 0.05), 0 10px 30px -12px rgba(17, 17, 25, 0.22);
   --sh-3: 0 0 0 0.5px rgba(17, 17, 25, 0.08), 0 40px 80px -30px rgba(17, 17, 25, 0.35);
 
-  --rail-w: 248px;
+  /* no rail any more: the article owns the window. The reading column is a
+     measure, not the page — prose stays readable while tables, galleries and
+     the wide pages use the whole column. */
   /* where the capsule's first tab starts inside the capsule */
   --caps-inset: 5px;
   --topbar-h: 60px;
-  --reading: 720px;
+  --reading: 840px;
+  /* the page's outer cap: wide pages (the tool reference) stop here, so their
+     edge keeps a real margin on large screens instead of running to the edge */
+  --reading-wide: 1240px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui,
@@ -68,6 +83,10 @@
   --sep-strong: rgba(255, 255, 255, 0.18);
   --material: rgba(23, 23, 29, 0.74);
   --material-heavy: rgba(17, 17, 22, 0.88);
+  --material-nav-edge: rgba(255, 255, 255, 0.12);
+  --nav-indicator: rgba(255, 255, 255, 0.14);
+  --nav-indicator-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --selected: rgba(120, 120, 128, 0.28);
   --hairline: rgba(255, 255, 255, 0.1);
   --tint: #9393ff;
   --tint-ink: #0b0b10;
@@ -88,10 +107,17 @@
     --material: #ffffff;
     --material-heavy: #ffffff;
     --material-blur: none;
+    /* with no blur behind it, a clear capsule would be unreadable */
+    --material-nav: #ffffff;
+    --material-nav-blur: none;
+    /* a white pill on a white capsule has no edge: the fill steps down */
+    --nav-indicator: #ececf0;
   }
   :root[data-theme='dark'] {
     --material: #111116;
     --material-heavy: #111116;
+    --material-nav: #1c1c1e;
+    --nav-indicator: #2c2c31;
   }
 }
 
@@ -102,11 +128,18 @@
     --material: #ffffff;
     --material-heavy: #ffffff;
     --material-blur: none;
+    --material-nav: #ffffff;
+    --material-nav-blur: none;
+    --material-nav-edge: rgba(0, 0, 0, 0.45);
+    --nav-indicator: #ececf0;
   }
   :root[data-theme='dark'] {
     --text-2: #e2e2e8;
     --material: #0a0a0e;
     --material-heavy: #0a0a0e;
+    --material-nav: #1c1c1e;
+    --material-nav-edge: rgba(255, 255, 255, 0.45);
+    --nav-indicator: #2c2c31;
   }
 }
 
@@ -190,17 +223,16 @@ body:has([role='dialog']) .skip {
 .shell {
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 .shell__main {
   min-width: 0;
 }
 
 /* --------------------------------------------------------------- dock bar */
-/* The brand is the first item, exactly one rail wide and flush left, so it sits
-   directly above the rail and its mark lands on the rail's text line. The
-   capsule is taken out of the flow and pinned to the window's centre, which is
-   what keeps it centred whatever the brand or the chrome weigh. */
+/* The brand is flush left and the capsule is taken out of the flow and pinned
+   to the window's centre, which is what keeps it centred whatever the brand or
+   the chrome weigh. */
 .dockbar {
   position: sticky;
   top: 0;
@@ -208,28 +240,40 @@ body:has([role='dialog']) .skip {
   display: flex;
   align-items: center;
   padding: 10px 16px;
-  /* the bar starts where the rail ends; pulling it back by the rail's width
-     lets the brand sit over the rail while the capsule is centred on the window */
-  margin-left: calc(-1 * var(--rail-w));
   min-height: 64px;
   pointer-events: none;
 }
 .dockbar > * {
   pointer-events: auto;
 }
-.dockbar /* the brand: its mark starts on the rail's left text line (rail padding 24px) */
-.dockbar__brand {
-  /* directly above the rail: its mark starts on the rail's 37px text line
-     (16px bar padding + 21px lead-in) */
+.dockbar .dockbar__brand {
+  /* its own capsule, the nav capsule's glass: without it the bar is clear and
+     the logo and wordmark sit straight on top of the text scrolling under it */
   flex: none;
-  margin-left: 21px;
+  margin-left: 12px;
   display: inline-flex;
   align-items: center;
   gap: 9px;
   height: 44px;
+  padding: 0 16px 0 10px;
+  border-radius: 999px;
+  background: var(--material-nav);
+  -webkit-backdrop-filter: var(--material-nav-blur);
+  backdrop-filter: var(--material-nav-blur);
+  border: 1px solid var(--material-nav-edge);
+  box-shadow: var(--sh-1);
   font: 620 15px/1 var(--font-display);
   letter-spacing: -0.01em;
   white-space: nowrap;
+  transition:
+    box-shadow 220ms var(--ease),
+    background 130ms var(--ease);
+}
+.dockbar .dockbar__brand:hover {
+  background: color-mix(in oklab, var(--text) 5%, var(--material-nav));
+}
+.dockbar[data-scrolled='true'] .dockbar__brand {
+  box-shadow: var(--sh-2);
 }
 .brand__mark {
   width: 26px;
@@ -251,47 +295,39 @@ body:has([role='dialog']) .skip {
   gap: 8px;
 }
 
-/* Collapsed search: a glyph that expands into the field on demand. */
-.search-pill {
+/* the repository leaves the site, so it keeps its own capsule instead of
+   joining the prefs pill: the same chrome and height as its neighbours, and
+   the bar's 8px gap is the only separation */
+.repo-pill {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
-  height: 40px;
+  justify-content: center;
   width: 40px;
-  padding: 0 0 0 12px;
+  height: 40px;
   border-radius: 999px;
-  overflow: hidden;
   color: var(--text-2);
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+  background: var(--material-nav);
+  -webkit-backdrop-filter: var(--material-nav-blur);
+  backdrop-filter: var(--material-nav-blur);
+  border: 1px solid var(--material-nav-edge);
+  box-shadow: var(--sh-1);
   transition:
-    width 320ms var(--ease),
-    box-shadow 180ms var(--ease),
+    box-shadow 220ms var(--ease),
+    background 130ms var(--ease),
     color 160ms var(--ease);
 }
-.search-pill:hover,
-.search-pill:focus-visible {
-  width: 208px;
+.repo-pill:hover {
+  background: color-mix(in oklab, var(--text) 7%, var(--material-nav));
   color: var(--text);
 }
-.search-pill .label,
-.search-pill .kbd {
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
+.repo-pill:active {
+  transform: scale(0.92);
 }
-.search-pill:hover .label,
-.search-pill:hover .kbd,
-.search-pill:focus-visible .label,
-.search-pill:focus-visible .kbd {
-  opacity: 1;
-  transition: opacity 200ms var(--ease) 90ms;
-}
-.search-pill .label {
-  font-size: 13px;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-.search-pill svg {
+/* the page sizes a bare svg from its viewBox; here it is the button's glyph */
+.repo-pill svg {
+  width: 17px;
+  height: 17px;
   flex: none;
 }
 
@@ -315,13 +351,17 @@ body:has([role='dialog']) .skip {
   height: 44px;
   padding: 0 var(--caps-inset);
   border-radius: 999px;
-  /* opaque: content scrolling underneath the bar stays readable */
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
+  /* glass: no fill of its own, the backdrop-filter does the work, and the
+     hairline is the edge that keeps it legible over bright and dark content */
+  background: var(--material-nav);
+  -webkit-backdrop-filter: var(--material-nav-blur);
+  backdrop-filter: var(--material-nav-blur);
+  border: 1px solid var(--material-nav-edge);
+  box-shadow: var(--sh-1);
   transition: box-shadow 220ms var(--ease);
 }
 .dockbar[data-scrolled='true'] .navcaps {
-  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
+  box-shadow: var(--sh-2);
 }
 .navcaps__item {
   position: relative;
@@ -344,44 +384,38 @@ body:has([role='dialog']) .skip {
   color: var(--text);
   font-weight: 600;
 }
+/* the indicator must carry the selection on its own: the capsule around it is
+   clear glass, so a 12% wash disappears. A solid filled pill — the theme's
+   elevated surface plus a hairline — is what the eye reads as "the current
+   tab", and the label's weight change is only the second cue. */
 .navcaps__pill {
   position: absolute;
   top: 5px;
   left: 0;
   height: 34px;
   border-radius: 999px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1);
+  background: var(--nav-indicator);
+  box-shadow: var(--nav-indicator-edge);
   pointer-events: none;
 }
 
-/* theme and language: one pill, text for the script, a glyph for the mode */
-.nav-actions-pill {
+/* language and theme: two capsules of the bar's glass — text for the script,
+   a glyph for the mode. Each is 40px so it lines up with the GitHub capsule;
+   the 34px drawn control sits inside that chrome. */
+.nav-action-pill {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 2px;
-  height: 40px;
-  padding: 4px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1), 0 0 0 0.5px var(--bg-elevated);
-  transition: box-shadow 220ms var(--ease);
-}
-.dockbar[data-scrolled='true'] .nav-actions-pill,
-.dockbar[data-scrolled='true'] .search-pill {
-  box-shadow: var(--sh-2), inset 0 0 0 0.5px var(--hairline);
-}
-.lang-toggle,
-.theme-toggle {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  min-width: 34px;
-  height: 32px;
-  padding: 0 10px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border-radius: 999px;
-  background: transparent;
+  background: var(--material-nav);
+  -webkit-backdrop-filter: var(--material-nav-blur);
+  backdrop-filter: var(--material-nav-blur);
+  border: 1px solid var(--material-nav-edge);
+  box-shadow: var(--sh-1);
   font-family: var(--mono);
   font-size: 0.72rem;
   font-weight: 600;
@@ -392,23 +426,21 @@ body:has([role='dialog']) .skip {
   color: var(--text-2);
   transition:
     background 130ms var(--ease),
+    box-shadow 220ms var(--ease),
     color 160ms var(--ease);
 }
-.theme-toggle {
-  padding: 0;
-  width: 34px;
+.dockbar[data-scrolled='true'] .nav-action-pill,
+.dockbar[data-scrolled='true'] .repo-pill {
+  box-shadow: var(--sh-2);
 }
-.lang-toggle:hover,
-.theme-toggle:hover {
-  background: color-mix(in oklab, var(--text) 7%, transparent);
+.nav-action-pill:hover {
+  background: color-mix(in oklab, var(--text) 7%, var(--material-nav));
   color: var(--text);
 }
-.lang-toggle:active,
-.theme-toggle:active {
+.nav-action-pill:active {
   transform: scale(0.92);
 }
-.lang-toggle:focus-visible,
-.theme-toggle:focus-visible {
+.nav-action-pill:focus-visible {
   border-radius: 999px;
   outline-offset: 0;
 }
@@ -429,13 +461,11 @@ body:has([role='dialog']) .skip {
     transform: scale(1) translateY(0);
   }
 }
-/* a finger aims at 44px even where the glyph is 32px */
-.lang-toggle,
-.theme-toggle {
+/* a finger aims at 44px even where the capsule is 40px */
+.nav-action-pill {
   position: relative;
 }
-.lang-toggle::after,
-.theme-toggle::after {
+.nav-action-pill::after {
   content: '';
   position: absolute;
   left: 50%;
@@ -446,8 +476,7 @@ body:has([role='dialog']) .skip {
   border-radius: 999px;
 }
 /* the page sizes a bare svg from its viewBox; here it is the button's glyph */
-.lang-toggle svg,
-.theme-toggle svg {
+.nav-action-pill svg {
   width: 18px;
   height: 18px;
   flex: none;
@@ -477,132 +506,33 @@ body:has([role='dialog']) .skip {
   transform: scale(0.94);
 }
 
-/* ------------------------------------------------------------ float panel */
-/* The rail is a floating card, not a column: it never touches an edge, so the
-   page keeps reading as floating material even at full width. */
-.sidebar {
-  position: sticky;
-  top: 0;
-  z-index: 45;
-  height: 100dvh;
-  width: var(--rail-w);
-  /* 37px = the bar's 34px lead-in + the brand mark: one vertical line for the
-     rail's rows and the brand */
-  padding: 72px 14px 14px 24px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.sidebar__scroll {
-  position: relative;
-  z-index: 0;
-  flex: 1;
-  overflow: auto;
-  /* the rows start on the same vertical line as the bar's brand mark */
-  padding: 12px 13px 24px;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-}
-.sidebar__scroll::-webkit-scrollbar {
-  display: none;
-}
-.sidebar__foot {
-  flex: none;
-  display: flex;
-  justify-content: space-between;
-  padding: 10px 16px 12px;
-  font-size: 11.5px;
-  color: var(--text-3);
-  border-top: 1px solid var(--sep);
-}
-
-.nav-section {
-  padding: 14px 0 6px;
-  font: 600 10.5px/1 var(--font);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.nav-section:first-child {
-  padding-top: 6px;
-}
-
-.nav-item {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 999px;
-  color: var(--text-2);
-  font-size: 13.5px;
-  transition: color 140ms var(--ease);
-}
-.nav-item:hover {
-  color: var(--text);
-}
-.nav-item[aria-current='page'] {
-  color: var(--text);
-  font-weight: 560;
-}
-.nav-item__id {
-  min-width: 20px;
-  font: 500 10.5px/1 var(--mono);
-  color: var(--text-3);
-  text-align: center;
-}
-.nav-item[aria-current='page'] .nav-item__id {
-  color: var(--layer, var(--tint));
-}
-.nav-item__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* the count is a box (10.5px type + 3px padding); centred, its middle sits a
-   pixel or two below the label's baseline and the row reads crooked */
-.nav-item__count {
-  margin-left: auto;
-  padding: 3px 7px;
-  border-radius: 999px;
-  font: 500 10.5px/13px var(--mono);
-  color: var(--text-3);
-  background: color-mix(in oklab, var(--text) 6%, transparent);
-}
-
-.nav-pill {
-  position: absolute;
-  top: 0;
-  left: 13px;
-  right: 13px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  box-shadow: var(--sh-1);
-  z-index: -1;
-  pointer-events: none;
-}
-
 /* ---------------------------------------------------------------- content */
 .content {
   flex: 1;
   width: 100%;
-  max-width: calc(var(--reading) + 96px);
+  /* the page is as wide as the window allows; prose inside .page is held to
+     the reading measure, so nothing has to be crunched into a rail's remainder */
+  max-width: none;
   margin: 0 auto;
-  /* the dock bar is sticky, not fixed: it is already in flow above this */
   padding: 16px 48px 110px;
 }
 .content--wide {
-  max-width: calc(var(--tools-wide, 1180px) + 96px);
+  max-width: calc(var(--reading-wide) + 96px);
 }
+/* Prose keeps a measure: a 1200px line of 15px text is unreadable, and the
+   measure is what makes long chapters scannable. Tables break out below. */
 .page {
   min-width: 0;
   max-width: var(--reading);
+  margin: 0 auto;
   outline: none;
 }
-.content--wide .page {
+.page :is(table, .table-scroll, .tbl-scroll) {
   max-width: none;
+}
+/* the wide pages lay out their own grid and use the capped column */
+.content--wide .page {
+  max-width: var(--reading-wide);
 }
 
 /* -------------------------------------------------------------------- type */
@@ -639,6 +569,15 @@ h1.display {
   margin: 14px 0 12px;
   font: 680 clamp(30px, 4vw, 44px) / 1.06 var(--font-display);
   letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+/* A former standalone page, now a section of the overview: the thesis line
+   keeps the page's voice but sits a step under the h2 that names the section. */
+h3.display--section {
+  margin: 6px 0 14px;
+  max-width: 22ch;
+  font: 680 clamp(24px, 2.6vw, 32px) / 1.12 var(--font-display);
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 .lede {
@@ -958,47 +897,122 @@ a.card:active {
 }
 
 /* ----------------------------------------------------------------- tools */
-.tools-toolbar {
+/* The reference reads as a rail plus a body: the filter and the 22-layer index
+   are navigation, so they live in a sticky column of their own instead of as a
+   strip that competes with the cards for the page's width. */
+.tools-layout {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.tools-rail {
   position: sticky;
-  top: var(--topbar-h);
-  z-index: 20;
+  /* clears the sticky bar and stays within the rest of the viewport */
+  top: calc(var(--topbar-h) + 12px);
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
+  /* the rail scrolls on its own when the list outgrows the screen, but its
+     scrollbar is hidden: a second bar beside the page's reads as a defect. It
+     scrolls with the wheel or a trackpad over it, and the rows are still
+     reachable without it. */
+  max-height: calc(100dvh - var(--topbar-h) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tools-rail::-webkit-scrollbar {
+  display: none;
+}
+.tools-filtercard .filter {
+  width: 100%;
+  min-width: 0;
+}
+.layer-index {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.layer-index__item {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 0;
-  background: linear-gradient(to bottom, var(--bg) 72%, transparent);
-}
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.chip {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
+  gap: 9px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 8px;
   font-size: 12.5px;
   color: var(--text-2);
-  white-space: nowrap;
-  background: color-mix(in oklab, var(--text) 5%, transparent);
+  text-align: left;
   transition:
     background 140ms var(--ease),
-    color 140ms var(--ease),
-    transform 100ms var(--ease);
+    color 140ms var(--ease);
 }
-.chip:hover {
+.layer-index__item:hover {
   color: var(--text);
+  background: color-mix(in oklab, var(--text) 6%, transparent);
 }
-.chip:active {
-  transform: scale(0.97);
+.layer-index__item[aria-pressed='true'] {
+  color: var(--text);
+  font-weight: 600;
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-1);
 }
-.chip[aria-pressed='true'] {
-  color: var(--tint-ink);
-  background: var(--tint);
+.layer-index__plan {
+  flex: none;
+  width: 22px;
+  font: 500 10.5px/1 var(--mono);
+  color: hsl(var(--hue, 240) 55% 42%);
+  text-align: center;
+}
+:root[data-theme='dark'] .layer-index__plan {
+  color: hsl(var(--hue, 240) 75% 72%);
+}
+.layer-index__label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.layer-index__count {
+  flex: none;
+  font: 500 10.5px/1 var(--mono);
+  color: var(--text-3);
+}
+.layer-index__item[data-hue] {
+  --hue: 240;
+}
+@media (max-width: 1100px) {
+  .tools-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .tools-rail {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .layer-index {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .layer-index__item {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--text) 5%, transparent);
+  }
+  .layer-index__count {
+    display: none;
+  }
 }
 .filter {
-  flex: 1 1 200px;
+  /* the rail owns the width; the field fills it and never flexes, so it keeps
+     its 32px height whatever the layout around it does */
+  flex: none;
+  width: 100%;
+  min-width: 0;
   height: 32px;
   padding: 0 12px;
   border: 0;
@@ -1038,8 +1052,34 @@ a.card:active {
     background 200ms var(--ease);
   scroll-margin-top: calc(var(--topbar-h) + 80px);
 }
-.tool.is-open {
-  box-shadow: var(--sh-2);
+/* the reference's cards: two per row, both cards of a row share one height, so
+   every row starts on the same line and the grid reads as a table. The card
+   stretches to that height and the body takes the slack, which keeps the
+   parameter chips anchored to the card's bottom instead of floating mid-card. */
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tool-grid .tool {
+  margin-bottom: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tool-grid .tool__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.tool-grid .tool__params {
+  margin-top: auto;
+}
+@media (max-width: 860px) {
+  .tool-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .tool__head {
   width: 100%;
@@ -1485,6 +1525,11 @@ a.anchor-pill:hover {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--sep);
 }
+/* the first heading shares the rail's top line: both columns of the reference
+   start at the same height, and only the rows below keep their rhythm */
+.tools-body > .layer-block:first-child > h2 {
+  margin-top: 0;
+}
 
 .tool__body {
   padding: 0 14px 14px;
@@ -1510,16 +1555,6 @@ a.anchor-pill:hover {
   background: color-mix(in oklab, hsl(var(--hue, 268) 60% 50%) 5%, transparent);
 }
 
-/* The first tool row renders above the sticky filter bar very close to the
-   viewport top; give the toolbar a solid material so rows never show through. */
-.tools-toolbar {
-  background: var(--material);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
-  margin: 0 -8px 8px;
-  padding: 12px 8px;
-  border-radius: 0 0 var(--r-m) var(--r-m);
-}
 .tool:first-of-type {
   scroll-margin-top: calc(var(--topbar-h) + 96px);
 }
@@ -1696,7 +1731,7 @@ html[lang='zh-CN'] .lede {
    must not collapse into a dark tile next to the prose */
 .hero-figure {
   /* the reading column, plus the gutter on either side, bounded by the page */
-  width: min(100% + 96px, calc(100vw - var(--rail-w) - 96px), 1040px);
+  width: min(100% + 96px, 1040px);
   margin: 30px auto 8px;
   border-radius: var(--r-xl);
   overflow: hidden;
@@ -1779,7 +1814,6 @@ html[lang='zh-CN'] .lede {
 
 /* Feedback on press, not on release. */
 .icon-btn:active,
-.chip:active,
 .navcaps__item:active {
   transform: scale(0.96);
 }
@@ -1799,129 +1833,87 @@ html[lang='zh-CN'] .lede {
   transition: -webkit-mask-image 200ms var(--ease), mask-image 200ms var(--ease);
 }
 
-/* -------------------------------------------------------- mobile rail ----
-   Below 900px the rail cannot sit beside the article: it would leave ~90px of
-   text column. It becomes a sheet over the content instead. */
-.menu-btn {
-  display: none;
+/* ---------------------------------------------------------- back to top ---
+   Fixed in the corner of every page, in the nav's glass so it reads as part of
+   the same material family. 44px is the touch target; the glyph is 18px. */
+.back-to-top {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 50;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-2);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  border: 1px solid var(--material-nav-edge);
+  box-shadow: var(--sh-2);
+  transition:
+    color 160ms var(--ease),
+    background 130ms var(--ease),
+    transform 120ms var(--ease);
+}
+.back-to-top:hover {
+  color: var(--text);
+  background: color-mix(in oklab, var(--text) 7%, var(--material));
+}
+.back-to-top:active {
+  transform: scale(0.92);
+}
+.back-to-top svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 @media (max-width: 900px) {
-  .shell {
-    grid-template-columns: minmax(0, 1fr);
+  .back-to-top {
+    right: 16px;
+    bottom: 16px;
   }
-  .sidebar {
-    display: none;
+}
+/* no blur to lean on: an opaque surface still separates it from the page */
+@media (prefers-reduced-transparency: reduce) {
+  .back-to-top {
+    background: var(--bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
-  .menu-btn {
-    display: inline-grid;
-  }
-  /* the bar was pulled left to sit over the rail; with no rail there is nothing
-     to pull over, and the pull would push the whole bar off-screen */
+}
+
+/* ------------------------------------------------------------ narrow bar ----
+   There is no rail on any width now: on a phone the nav capsule is the only
+   navigation, so the bar tightens its paddings and the capsule scrolls instead
+   of disappearing. */
+@media (max-width: 900px) {
   .dockbar {
-    margin-left: 0;
     padding: 10px 10px;
     gap: 4px;
   }
-  .dockbar__brand {
-    margin-left: 6px;
+  .dockbar .dockbar__brand {
+    margin-left: 2px;
+    padding: 0 9px;
   }
-  /* five top-level tabs cannot share the bar with the brand, the sheet button
-     and the three controls. The sheet is the navigator on a phone, so the
-     capsule steps aside rather than being squeezed to unreadable labels. */
+  .dockbar__brand span:last-child {
+    display: none;
+  }
+  /* the capsule shrinks first; below its natural width the items scroll */
   .navcaps {
+    position: static;
+    transform: none;
+    margin: 0 auto;
+    max-width: calc(100% - 220px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .navcaps::-webkit-scrollbar {
     display: none;
-  }
-  .dockbar__end {
-    margin-left: auto;
-  }
-  .search-pill .label,
-  .search-pill .kbd {
-    display: none;
-  }
-  .search-pill {
-    width: 40px;
-    padding: 0;
-    justify-content: center;
   }
 }
 
-.sheet {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-}
-.sheet__scrim {
-  position: absolute;
-  inset: 0;
-  background: var(--material-scrim);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
-}
-.sheet__panel {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 272px;
-  display: flex;
-  flex-direction: column;
-  padding: 18px 12px 14px;
-  border-radius: 0 var(--r-xl) var(--r-xl) 0;
-  background: var(--material-rail);
-  -webkit-backdrop-filter: var(--material-blur-heavy);
-  backdrop-filter: var(--material-blur-heavy);
-  box-shadow: var(--sh-3);
-  /* the sheet follows the finger; this hint keeps the drag on the compositor */
-  will-change: transform;
-}
-
-/* ------------------------------------------------------ tool disclosure ---
-   255 rows stay one line each until asked; the open row is the exception. */
-.tool__head {
-  cursor: pointer;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  width: 100%;
-}
-.tool__chev {
-  margin-left: auto;
-  color: var(--text-3);
-  transition: transform 180ms var(--ease);
-}
-.tool[data-open='true'] .tool__chev {
-  transform: rotate(180deg);
-}
-.tool__fold[hidden] {
-  display: none;
-}
-.tool__head:focus-visible {
-  outline: 2px solid var(--tint);
-  outline-offset: 2px;
-}
-.filter {
-  font: inherit;
-  color: var(--text);
-  background: var(--bg-elevated);
-  border: 0;
-  box-shadow: var(--sh-1);
-}
-.filter::placeholder {
-  color: var(--text-3);
-}
-.chip {
-  font: inherit;
-  cursor: pointer;
-  border: 0;
-  color: var(--text-2);
-  background: var(--material-light);
-  transition:
-    color 120ms var(--ease),
-    background 120ms var(--ease),
-    transform 120ms var(--ease);
-}
-.chip:hover {
-  color: var(--text);
-}
 
 /* ------------------------------------------------------------ lightbox ---
    The picture grows out of the thumbnail it came from (shared `layoutId`) and
@@ -1989,13 +1981,16 @@ html[lang^='zh'] .display {
   letter-spacing: -0.005em;
   line-height: 1.16;
 }
+/* a section thesis is smaller than the page's h1: its balance needs the
+   tighter CJK leading of the display face, not the h3 body leading */
+html[lang^='zh'] h3.display--section {
+  letter-spacing: 0;
+  line-height: 1.24;
+}
 html[lang^='zh'] h2,
 html[lang^='zh'] h3 {
   letter-spacing: 0;
 }
 html[lang^='zh'] .page {
   line-height: 1.8;
-}
-html[lang^='zh'] .nav-section {
-  letter-spacing: 0.04em;
 }
