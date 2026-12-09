@@ -14,7 +14,7 @@ at 0.1.0, so every install reported 0.1.0 no matter which release it came from.
 
 from __future__ import annotations
 
-__version__ = "0.7.1"  # x-release-please-version
+__version__ = "0.7.2"  # x-release-please-version
 
 #: Bumped by hand when the shape of
 #: :func:`gsblender.agent_interface.python_sdk.tool_catalogue` changes in a way
