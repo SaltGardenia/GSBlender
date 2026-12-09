@@ -5,14 +5,18 @@
   "draft-pull-request": true,
   "include-v-in-tag": true,
   "include-component-in-tag": false,
-
   "changelog-type": "github",
   "skip-changelog": true,
-
   "pull-request-header": ":robot: I have created a release *beep* *boop*",
   "pull-request-footer": "This PR was generated with [Release Please](https://github.com/googleapis/release-please). See [documentation](https://github.com/googleapis/release-please#release-please).",
-
   "packages": {
-    ".": {}
+    ".": {
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "gsblender/_version.py"
+        }
+      ]
+    }
   }
 }

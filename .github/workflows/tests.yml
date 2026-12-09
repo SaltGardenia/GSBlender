@@ -1,0 +1,52 @@
+name: tests
+
+# The three-repo integration relies on GSBlender's tool contract staying put;
+# this is the check that has to stay green before any contract change lands.
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.12"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Version consistency
+        # Fails fast when a release bumps version.txt without _version.py (or
+        # the other way round), which is how 0.1.0 ended up in every wheel.
+        run: python -m pytest tests/test_version.py -q
+
+      - name: Test
+        run: python -m pytest -q

@@ -113,6 +113,25 @@ class GSBlender:
     def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
         return tool_specs(group, layer)
 
+    def health_check(self) -> Dict[str, Any]:
+        """What version of what this process is, for a harness to record.
+
+        The three numbers are deliberately separate: ``package_version`` moves
+        with every release, ``contract_version`` only when the tool catalogue's
+        shape changes in a way consumers must notice, and
+        ``data_format_version`` only when asset loading/saving changes.
+        """
+        from gsblender._version import CONTRACT_VERSION, DATA_FORMAT_VERSION, __version__
+
+        return {
+            "package_version": __version__,
+            "contract_version": CONTRACT_VERSION,
+            "data_format_version": DATA_FORMAT_VERSION,
+            "tool_count": len(TOOL_SPECS),
+            "blender": bool(getattr(self.session, "blender", None)),
+            "workdir": str(self.session.session_dir),
+        }
+
     @staticmethod
     def conventions() -> Dict[str, str]:
         """Coordinate, colour, image and lighting conventions shared by every tool."""
