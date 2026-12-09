@@ -32,3 +32,6 @@ runs/
 
 # Documentation site (doc/) — its own build output
 doc/dist/
+
+# Local working notes (not for the repo)
+*.local.md
