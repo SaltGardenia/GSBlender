@@ -85,7 +85,7 @@ class DeliveryEngine:
                      position=center + d * distance, target=center, fov_x_deg=fov_x_deg)
         cam.metadata["fill"] = fill
         cam.metadata["radius"] = float(radius)
-        cam.metadata["distance"] = distance
+        cam.metadata["distance"] = float(distance)
         return cam
 
     def _material_fingerprint(self, object_id: str) -> List[float]:
@@ -190,7 +190,10 @@ class DeliveryEngine:
         """
         g = self.session.get(object_id)
         wanted = list(platforms or ["web", "blender", "offline"])
-        base = Path(out_dir) if out_dir else self.session.artifact_dir("packages") / g.name
+        base = Path(out_dir).expanduser() if out_dir else self.session.artifact_dir("packages") / g.name
+        if out_dir and not base.is_absolute():
+            # a relative out_dir belongs to the session, like every other export
+            base = self.session.artifact_dir("packages") / base
         base.mkdir(parents=True, exist_ok=True)
         files: Dict[str, Dict[str, str]] = {}
         interop = self.session.interop
@@ -269,7 +272,12 @@ class DeliveryEngine:
                     break
         src = src or path
         if src is None:
-            raise GSBlenderError("nothing to validate: pass path= or a package manifest", code="bad_argument")
+            raise GSBlenderError(
+                "nothing to validate: pass path= or a package manifest",
+                code="missing_precondition",
+                detail={"missing": ["path"], "next_tool": "export_platform_package",
+                        "hint": "pass path= or package= (the export to validate)"},
+            )
         p = Path(src)
         if p.is_dir():
             # EX-01 returns its package *directory*, so that is what a caller
@@ -745,7 +753,7 @@ class DeliveryEngine:
                 return {"components": len(moves)}
 
             rows = np.concatenate([np.asarray(comps[c]["indices"], dtype=np.int64) for c in moves])
-            self.session.geometry._edit("build_exploded_view", g.name, rows, fn, object_id=g.name)
+            self.session.geometry._edit("build_exploded_view", g.name, rows, fn, object_id=g.name, pose=True)
 
         cam.width, cam.height = 512, 512
         move(exploded)

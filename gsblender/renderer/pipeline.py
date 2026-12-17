@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 
 from gsblender.core.mathutils import normalize
-from gsblender.core.results import GSBlenderError
+from gsblender.core.results import GSBlenderError, pack_array
 from gsblender.perception.camera import Camera
 from gsblender.perception.gaussian_raster import rasterize
 from gsblender.perception.render_aov import AOV_CHANNELS, Observation
@@ -265,11 +265,17 @@ def depth_space(camera: Camera) -> str:
 
 
 # ------------------------------------------------------------------ public API
-def _rounded(a: np.ndarray) -> Any:
-    """In-process arrays for tool results, in float32 (they are never saved)."""
+def _rounded(a: np.ndarray) -> Dict[str, Any]:
+    """An AOV buffer for a tool result: packed and float32 (never saved).
+
+    A 512x512x3 map as nested lists is ~6 MB of decimal text per channel and no
+    agent reads it; packed it is exact enough for a metric, JSON-legal, and two
+    orders of magnitude smaller.  ``out["maps"][ch]["shape"]`` says how to
+    reshape it (see ``gsblender.core.results.unpack_array``).
+    """
     if a.dtype.kind in "fc":
-        return a.astype(np.float32)
-    return a
+        a = a.astype(np.float32)
+    return pack_array(a)
 
 
 #: PR-07: a quality level is gaussian density and splat size, the two dials
@@ -601,6 +607,7 @@ class RenderPipeline:
         # the maps outlive the request: describe() lists their files, but an
         # agent that wants the numbers had to re-render or decode the EXR
         out["maps"] = {k: _rounded(np.asarray(v)) for k, v in obs.maps.items()}
+        out["map_encoding"] = "float64-le base64; reshape with unpack_array(result['maps'][ch])"
         return out
 
     def set_render_quality(self, level: str) -> Dict[str, Any]:

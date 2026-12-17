@@ -716,6 +716,7 @@ class GaussianObject:
         return names
 
     def to_dict(self) -> Dict[str, Any]:
+        lo, hi = self.bounds()
         return {
             "object": self.name,
             "representation": self.representation,
@@ -724,8 +725,10 @@ class GaussianObject:
             "sh_degree": int(self.sh_degree),
             "attributes": self.attribute_names(),
             "material_status": self.metadata.get("material_status", "partially_reconstructed"),
-            "bounds": self.bounds(),
-            "center": self.center(),
+            # lists, not ndarrays: to_dict() is the description every tool
+            # result is built from, and those are serialised as JSON
+            "bounds": [lo.tolist(), hi.tolist()],
+            "center": self.center().tolist(),
             "radius": self.radius(),
             "metadata": self.metadata,
         }

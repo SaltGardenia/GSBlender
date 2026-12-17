@@ -209,7 +209,20 @@ class SpatialHash:
 
 
 def _reach_for(points: np.ndarray, k: int, samples: int = 192) -> float:
-    """Radius containing >= ``k`` points around a typical point."""
+    """Radius containing >= ``k`` points around a typical point.
+
+    The ``k`` neighbours are found *within the sample*, which is a random
+    subset of the cloud; the k-th sample distance is therefore the k-th
+    neighbour of a cloud ``n/m`` times sparser than the real one.  Radius grows
+    with the cube root of volume in 3D, so it is scaled back by ``(m/n) ** (1/3)``.
+
+    Without that correction the estimate is high by that factor: a 5040-point
+    chair got a reach of 0.246 against a true k-NN radius of 0.034.  Everything
+    downstream is sized from this number, and an oversized cell meant every
+    query's nearest-neighbour search proved nothing (the k-th neighbour was
+    always farther than the cell wall), so it fell through to a 9x9x9 cube for
+    98% of points.
+    """
     from gsblender.core.sampling import sample_indices
 
     n = len(points)
@@ -223,7 +236,7 @@ def _reach_for(points: np.ndarray, k: int, samples: int = 192) -> float:
     # took the (k+1)-th, which double-counted the self distance and made
     # every caller's radius ~2x too large
     kth = np.partition(d, k - 1, axis=1)[:, k - 1]
-    return float(np.percentile(kth, 90))
+    return float(np.percentile(kth, 90)) * (m / n) ** (1.0 / 3.0)
 
 
 def _knn_exact(points: np.ndarray, queries: np.ndarray, k: int,
@@ -248,6 +261,11 @@ def _knn_exact(points: np.ndarray, queries: np.ndarray, k: int,
         idx[s0:s0 + len(q)] = order
         dist[s0:s0 + len(q)] = np.sqrt(np.take_along_axis(d2, order, axis=1))
     return idx, dist
+
+
+# points a query's own cell should hold, so the nearest-neighbour proof can
+# succeed without widening to the 27-cell pass (see ``knn``)
+TARGET_CELL_POINTS = 48.0
 
 
 def knn(points: np.ndarray, queries: np.ndarray, k: int, exclude_self: bool = True,
@@ -291,12 +309,22 @@ def knn(points: np.ndarray, queries: np.ndarray, k: int, exclude_self: bool = Tr
         # below still handles every query a small cell cannot prove cheaply.
         voxel = _reach_for(points, k)
         q = qpts[np.linspace(0, nq - 1, min(nq, 256)).astype(np.int64)]
-        for _ in range(4):
+        # Aim the cell at the k-NN radius: a cube of 27 such cells then holds a
+        # few dozen points, few enough for the proof in the own-cell pass to
+        # succeed.  Each probe is a full neighbourhood pass over the sample, so
+        # the density is measured once and turned into the target cell in a
+        # single step (density is per volume: count scales as cell^3) instead of
+        # walking the cube root down over many rounds.
+        probe = RamGrid(points, voxel)
+        n_cand = float(probe.neighborhood(q, 1)[1].mean())
+        if n_cand > TARGET_CELL_POINTS:
+            voxel *= (TARGET_CELL_POINTS / n_cand) ** (1.0 / 3.0)
+            # one correction: the cloud thins out in sparse regions, and a cell
+            # that is too small sends the proof to a 27-cell neighbourhood
             probe = RamGrid(points, voxel)
             n_cand = float(probe.neighborhood(q, 1)[1].mean())
-            if n_cand <= 256.0:
-                break
-            voxel *= min((256.0 / n_cand) ** (1.0 / 3.0), 1.0)
+            if n_cand > 2 * TARGET_CELL_POINTS:
+                voxel *= (2 * TARGET_CELL_POINTS / n_cand) ** (1.0 / 3.0)
     grid = RamGrid(points, voxel)
     gi = (qpts - grid.lo) / grid.voxel
     cell_idx = grid.cell_of(qpts)

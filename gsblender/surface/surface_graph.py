@@ -311,7 +311,12 @@ class _ComponentParts:
         g = self.session.get(object_id)
         st = self._structure(g.name)
         if not st["components"]:
-            raise GSBlenderError("no components yet; run decompose_components (GB-09) first", code="no_components")
+            raise GSBlenderError(
+                "no components yet; run decompose_components (GB-09) first",
+                code="missing_precondition",
+                detail={"missing": ["components"], "next_tool": "decompose_components",
+                        "hint": "run decompose_components first"},
+            )
         overrides = overrides or {}
         out = {}
         for name, entry in st["components"].items():
@@ -458,7 +463,12 @@ class _ComponentParts:
         g = self.session.get(object_id)
         st = self._structure(g.name)
         if not st["components"]:
-            raise GSBlenderError("no components yet; run decompose_components (GB-09) first", code="no_components")
+            raise GSBlenderError(
+                "no components yet; run decompose_components (GB-09) first",
+                code="missing_precondition",
+                detail={"missing": ["components"], "next_tool": "decompose_components",
+                        "hint": "run decompose_components first"},
+            )
         components = {}
         for name, e in st["components"].items():
             idx = np.asarray(e["indices"], dtype=np.int64)

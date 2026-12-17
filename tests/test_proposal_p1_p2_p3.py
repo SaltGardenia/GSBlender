@@ -6,6 +6,8 @@ of translucent surfels (the under-covered sheet).
 """
 
 import numpy as np
+
+from gsblender.core.results import unpack_array
 import pytest
 
 from gsblender.agent_interface.python_sdk import GSBlender
@@ -232,7 +234,7 @@ def test_depth_map_back_projects_onto_the_surface(tmp_path):
     sdk, cam = _delivery_session(tmp_path, _sphere())
     P = sdk.session.get("sphere").position
     maps = sdk.render_aov(camera_id=cam.name, channels=["depth", "alpha"], save=False)["maps"]
-    dep = np.asarray(maps["depth"])
+    dep = unpack_array(maps["depth"])
     pos = _position_from_depth(cam, dep)
     seen = dep > 0
     d, _ = cKDTree(P).query(pos[seen])
@@ -252,7 +254,7 @@ def test_a_pixel_is_owned_by_its_nearest_splat(tmp_path):
 
     sdk, cam = _delivery_session(tmp_path, _sphere(n=2000))
     maps = sdk.render_aov(camera_id=cam.name, channels=["depth", "gaussian_id"], save=False)["maps"]
-    depth, ids = np.asarray(maps["depth"]), np.asarray(maps["gaussian_id"])
+    depth, ids = unpack_array(maps["depth"]), unpack_array(maps["gaussian_id"])
     covered = (ids >= 0) & (depth > 0)
     assert covered.any()
     # every covered pixel has both, no pixel has one without the other
@@ -288,10 +290,10 @@ def test_render_aov_returns_its_maps_and_saves_depth_in_metres(tmp_path):
     sdk, cam = _delivery_session(tmp_path, _sphere(n=1500))
     out = sdk.render_aov(camera_id=cam.name, channels=["depth"], save=True)
     maps = out["maps"]
-    assert "depth" in maps and float(maps["depth"].max()) > 0.5
+    assert "depth" in maps and float(unpack_array(maps["depth"]).max()) > 0.5
     from gsblender.perception.image_io import ImageIO
 
     saved = np.asarray(ImageIO.load(out["files"]["depth"]))
-    live = np.asarray(maps["depth"])
+    live = unpack_array(maps["depth"])
     assert saved.shape == live.shape
     assert np.allclose(saved.reshape(live.shape), live, atol=1e-5)

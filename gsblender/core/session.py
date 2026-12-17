@@ -7,6 +7,7 @@ are thin adapters over it, so behaviour is identical however an agent connects.
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,6 +138,29 @@ class Session:
 
         # OR-02; not ``self.pipeline`` -- that is the renderer's pipeline
         self.production = Pipeline(self, None)
+        self.write_environment()
+
+    def write_environment(self, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Record the three versions next to the session artifacts (G0.3).
+
+        A harness reads ``environment.json`` to know what produced a run; the
+        package version moves every release while the contract and data-format
+        versions only move when a consumer has to notice.
+        """
+        from gsblender._version import CONTRACT_VERSION, DATA_FORMAT_VERSION, __version__
+
+        payload: Dict[str, Any] = {
+            "session_id": self.session_id,
+            "workdir": str(self.session_dir),
+            "package_version": __version__,
+            "contract_version": CONTRACT_VERSION,
+            "data_format_version": DATA_FORMAT_VERSION,
+        }
+        if extra:
+            payload.update(extra)
+        (self.session_dir / "environment.json").write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return payload
 
     # ------------------------------------------- shortcuts (SU-01 .. SU-16)
     def get_scene_info(self, *a, **k):

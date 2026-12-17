@@ -15,9 +15,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import hashlib
+
 import numpy as np
 
-from gsblender.core.results import GSBlenderError
+from gsblender.core.results import GSBlenderError, pack_array, unpack_array
 from gsblender.history.actions import OpRecord
 from gsblender.selection.regions import MATERIAL
 
@@ -55,6 +57,23 @@ _CLASS_WORDS = {
 DRIFT_WEIGHT = 1.0
 #: a per-region colour gain below this (in log space) is noise
 GAIN_TOLERANCE = 1e-3
+
+def _unpack_material_state(before: Optional[Dict[str, Any]]) -> Optional[Dict[str, np.ndarray]]:
+    """Read a snapshot from ``capture_material_state``.
+
+    Accepts the packed form (``{shape, base64}``) and, for a caller that kept
+    one from an earlier version, the raw arrays or plain nested lists.
+    """
+    if not isinstance(before, dict) or "albedo" not in before:
+        return None
+    out: Dict[str, np.ndarray] = {}
+    for k in ("albedo", "roughness", "metallic"):
+        v = before.get(k)
+        if v is None:
+            return None
+        out[k] = unpack_array(v).astype(np.float64)
+    return out
+
 
 class MaterialWorkflowEngine:
     """MW-01 .. MW-06 on top of the material engine's primitives."""
@@ -248,7 +267,12 @@ class MaterialWorkflowEngine:
         if components is not None:
             comps = {k: v for k, v in comps.items() if k in set(components)}
         if not comps:
-            raise GSBlenderError("no components to segment; run decompose_components first", code="no_components")
+            raise GSBlenderError(
+                "no components to segment; run decompose_components first",
+                code="missing_precondition",
+                detail={"missing": ["components"], "next_tool": "decompose_components",
+                        "hint": "run decompose_components first"},
+            )
         threshold = MATERIAL_EPS if threshold is None else float(threshold)
         pos = np.asarray(g.position, dtype=np.float64)
         vec = self._vectors(g.material)
@@ -489,16 +513,58 @@ class MaterialWorkflowEngine:
         return {"updated": int(seen.sum()), "unobserved": int((~seen).sum()), "normalised_by": hi}
 
     # ------------------------------------------------------------ MW-03
-    def capture_material_state(self, object_id: Optional[str] = None) -> Dict[str, np.ndarray]:
-        """The three field vectors before a write, for a later ``verify``."""
+    def capture_material_state(self, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """The three field vectors before a write, for a later ``verify``.
+
+        The snapshot is per-gaussian, so it cannot travel as nested lists in a
+        log or across a JSON transport.  Each field is packed as a base64
+        ``<f8`` block instead: JSON-safe, exact (``verify_material_fit``
+        diffs it row by row), and about a quarter the size of the equivalent
+        list of floats.  ``digest`` is there for humans and for a cheap
+        equality check; ``shape`` is kept so the block can be reshaped back.
+        """
         g = self.session.get(object_id)
         mat = g.material
-        return {"object": g.name,
-                "albedo": np.asarray(mat.albedo, dtype=np.float64).copy(),
-                "roughness": np.asarray(mat.roughness, dtype=np.float64).copy(),
-                "metallic": np.asarray(mat.metallic, dtype=np.float64).copy()}
+        fields = {
+            "albedo": np.asarray(mat.albedo, dtype=np.float64),
+            "roughness": np.asarray(mat.roughness, dtype=np.float64),
+            "metallic": np.asarray(mat.metallic, dtype=np.float64),
+        }
+        out: Dict[str, Any] = {"object": g.name,
+                               "gaussian_count": int(len(fields["roughness"]))}
+        for k, v in fields.items():
+            out[k] = pack_array(v)
+        out["digest"] = hashlib.sha256(
+            "".join(v["base64"] for k, v in out.items() if isinstance(v, dict)).encode()
+        ).hexdigest()[:16]
+        return out
+
+    def _segmentation_from_regions(self, g, regions: Sequence[str]) -> Dict[str, Any]:
+        """Use named material regions as the verification segmentation.
+
+        A task names its regions (``seat``, ``shell``); forcing it through a
+        fresh geometric split would verify regions it never asked about.
+        """
+        rs = self.session.regions.get(g.name)
+        if rs is None:
+            raise GSBlenderError(
+                f"object {g.name!r} has no regions", code="missing_precondition",
+                detail={"missing": ["regions"], "next_tool": "create_region",
+                        "hint": "create or load the regions to verify"})
+        live = ~np.asarray(g.deleted, dtype=bool)
+        out = []
+        for name in regions:
+            if not rs.exists(name):
+                available = sorted(rs.material)
+                raise GSBlenderError(
+                    f"region {name!r} does not exist; available: {available}",
+                    code="not_found", detail={"available": available})
+            rows = np.nonzero(np.asarray(rs.mask(name), dtype=bool) & live)[0]
+            out.append({"name": str(name), "component": str(name), "rows": rows})
+        return {"regions": out}
 
     def verify_material_fit(self, object_id: Optional[str] = None, *, components: Optional[Sequence[str]] = None,
+                            regions: Optional[Sequence[str]] = None,
                             before: Optional[Dict[str, Any]] = None, threshold: float = 0.06,
                             target: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         """Check a written material set: coherence, physical range, what moved.
@@ -512,7 +578,10 @@ class MaterialWorkflowEngine:
         not coherent.
         """
         g = self.session.get(object_id)
-        seg = self._segmentation(g, components, None, 4, write=False)
+        if regions is not None:
+            seg = self._segmentation_from_regions(g, regions)
+        else:
+            seg = self._segmentation(g, components, None, 4, write=False)
         mat = g.material
         a = np.asarray(mat.albedo, dtype=np.float64)
         r = np.asarray(mat.roughness, dtype=np.float64)
@@ -548,9 +617,10 @@ class MaterialWorkflowEngine:
                 if reg["name"] in keep or reg["component"] in keep:
                     targeted[reg["rows"]] = True
         untouched = None
-        if before is not None and len(np.asarray(before.get("albedo"))) == g.count:
+        snap = _unpack_material_state(before)
+        if snap is not None and len(snap["albedo"]) == g.count:
             live = ~np.asarray(g.deleted, dtype=bool)
-            ba, br, bm = (np.asarray(before[k], dtype=np.float64) for k in ("albedo", "roughness", "metallic"))
+            ba, br, bm = (snap[k] for k in ("albedo", "roughness", "metallic"))
             moved = ((np.linalg.norm(ba - a, axis=1) > 1e-5) | (np.abs(br - r) > 1e-5) | (np.abs(bm - m) > 1e-5))
             untouched = {"moved": int(np.sum(moved & live)),
                          "outside_targets": int(np.sum(moved & live & ~targeted)),

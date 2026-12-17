@@ -15,12 +15,56 @@ can open the rendered files without guessing paths.
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+
+
+def pack_array(value: Any) -> Dict[str, Any]:
+    """A numeric array as a JSON-safe, exact, compact block.
+
+    ``to_jsonable`` already makes an ndarray *legal* JSON by calling
+    ``tolist()``, which is right for the small vectors most tools return.  It
+    is the wrong answer for a per-gaussian field or an AOV buffer: a 5040-row
+    float32 mat costs ~150 kB of decimal text that no agent will ever read,
+    and the digits are lossy.  Packing as little-endian float64 keeps the
+    value exact for a later diff, stays JSON-legal, and is roughly a quarter
+    the size.  ``shape`` lets :func:`unpack_array` restore it.
+    """
+    arr = np.asarray(value)
+    # keep the caller's precision: a float32 AOV buffer is already an
+    # approximation, and widening it doubles the payload for digits that are
+    # not there.  Integral and boolean fields stay exact either way.
+    if arr.dtype.kind == "f":
+        arr = arr.astype("<f4" if arr.dtype.itemsize <= 4 else "<f8")
+    elif arr.dtype.kind in "iu":
+        arr = arr.astype("<i8")
+    elif arr.dtype.kind == "b":
+        arr = arr.astype("?")
+    else:
+        arr = arr.astype("<f8")
+    arr = np.ascontiguousarray(arr)
+    return {
+        "shape": list(arr.shape),
+        "dtype": arr.dtype.str,
+        "base64": base64.b64encode(arr.tobytes()).decode("ascii"),
+    }
+
+
+def unpack_array(value: Any) -> np.ndarray:
+    """Inverse of :func:`pack_array`; passes an existing array through."""
+    if isinstance(value, np.ndarray):
+        return value
+    if isinstance(value, dict) and "base64" in value:
+        raw = base64.b64decode(value["base64"])
+        dtype = value.get("dtype", "<f8")
+        arr = np.frombuffer(raw, dtype=dtype).reshape(value.get("shape", (-1,)))
+        return arr.astype(np.float64) if arr.dtype.kind == "f" else arr
+    return np.asarray(value)
 
 
 def to_jsonable(obj: Any) -> Any:

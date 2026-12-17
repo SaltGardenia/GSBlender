@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from gsblender.core.results import GSBlenderError
+from gsblender.core.results import GSBlenderError, pack_array, unpack_array
 from gsblender.perception.camera import Camera
 
 
@@ -53,6 +53,23 @@ def _unit(v) -> np.ndarray:
     v = np.asarray(v, dtype=np.float64)
     n = np.linalg.norm(v)
     return v / n if n > 1e-12 else np.array([0.0, 0.0, 1.0])
+
+
+_UNCERTAINTY_FIELDS = ("rows", "observed", "material", "geometry", "lighting")
+
+
+def _uncertainty_arrays(report: Dict[str, Any]) -> Dict[str, Any]:
+    """The per-gaussian fields of a report as arrays.
+
+    The tool result packs them for JSON; the planners inside this module index
+    and weight them, so they read them back here rather than caring which
+    transport the report last travelled over.
+    """
+    out = dict(report)
+    for k in _UNCERTAINTY_FIELDS:
+        if k in out:
+            out[k] = unpack_array(out[k])
+    return out
 
 
 @dataclass
@@ -119,11 +136,13 @@ class ActivePerception:
             "geometry_uncertainty": float(geo.mean()) if len(rows) else 0.0,
             "lighting_uncertainty": float(light.mean()) if len(rows) else 0.0,
             "combined": float(np.mean(0.5 * mat + 0.3 * geo + 0.2 * light)) if len(rows) else 0.0,
-            "rows": rows,
-            "observed": seen[rows] > 0,
-            "material": mat.astype(np.float32),
-            "geometry": geo.astype(np.float32),
-            "lighting": light.astype(np.float32),
+            # per-gaussian fields: packed, not listed, so the result still
+            # survives a JSON log without a megabyte of decimal text
+            "rows": pack_array(rows),
+            "observed": pack_array(seen[rows] > 0),
+            "material": pack_array(mat),
+            "geometry": pack_array(geo),
+            "lighting": pack_array(light),
         }
 
     # ------------------------------------------------------------ AP-02
@@ -210,7 +229,7 @@ class ActivePerception:
                                        lighting: Optional[str] = None) -> Dict[str, Any]:
         """How much uncertainty one candidate view would remove."""
         g = self.session.get(object_id)
-        unc = self.get_observation_uncertainty(g.name, region_id)
+        unc = _uncertainty_arrays(self.get_observation_uncertainty(g.name, region_id))
         rows = unc["rows"]
         if camera_id is not None:
             cam = self.session.views.get_camera(camera_id)
@@ -348,7 +367,7 @@ class ActivePerception:
                                   lightings: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         """Plan the next few views: each step is scored against the plan so far."""
         g = self.session.get(object_id)
-        base = self.get_observation_uncertainty(g.name, region_id)
+        base = _uncertainty_arrays(self.get_observation_uncertainty(g.name, region_id))
         weight = 0.5 * base["material"] + 0.3 * base["geometry"] + 0.2 * base["lighting"]
         rows = base["rows"]
         uncovered = ~base["observed"]
