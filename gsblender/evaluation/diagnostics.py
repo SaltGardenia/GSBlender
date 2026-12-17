@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
+
+from gsblender.core.results import pack_array
 
 from gsblender.core.results import GSBlenderError, to_jsonable
 from gsblender.perception.image_io import ImageIO
@@ -260,14 +263,29 @@ class Evaluator:
                 "mean": float(m.mean()), "metallic_ratio": float((m > 0.5).mean())}
 
     def evaluate_material_consistency(self, region_id: Optional[str] = None, object_id: Optional[str] = None,
-                                      field: str = "roughness") -> Dict[str, Any]:
-        """EV-10: parameter smoothness across the object surface (no GT needed)."""
+                                      field: str = "roughness", sample_stride: Optional[int] = None,
+                                      full: bool = False) -> Dict[str, Any]:
+        """EV-10: parameter smoothness across the object surface (no GT needed).
+
+        ``sample_stride`` defaults to 5 (~20% of the gaussians), which keeps a
+        call cheap on a 262k-point asset; ``sampled``/``n_points`` in the result
+        say whether the number came from a strided estimate or the whole region.
+        Pass ``full=True`` (or ``sample_stride=1``) when the value matters.
+        """
         g = self.session.get(object_id)
         from gsblender.core.pointcloud import build_graph
 
         idx = self._resolve(g.name, region_id)[1]
         if len(idx) < 2:
             return {"consistency": 1.0, "edges": 0}
+        t0 = time.perf_counter()
+        n_total = int(len(idx))
+        stride = 1 if full else int(sample_stride if sample_stride is not None else 5)
+        sampled = stride > 1 and n_total > stride
+        if sampled:
+            # an even stride, not a random sample: neighbouring points stay
+            # neighbours often enough that the gradient is not pure noise
+            idx = idx[::stride]
         e = build_graph(g.position[idx], g.ensure_normal()[idx], k=6, max_angle_deg=80)
         v = np.asarray(getattr(g, field), dtype=np.float64)[idx]
         diffs = np.abs(v[e.src] - v[e.dst]) if len(e) else np.zeros(0)
@@ -280,6 +298,11 @@ class Evaluator:
             "mean_gradient": float(diffs.mean()) if len(diffs) else 0.0,
             "p90_gradient": float(np.percentile(diffs, 90)) if len(diffs) else 0.0,
             "normal_coherence": float(np.linalg.norm(nrm.mean(0))),
+            "sampled": bool(sampled),
+            "sample_stride": int(stride),
+            "n_points": int(len(idx)),
+            "n_points_total": n_total,
+            "timings_ms": {"total": round((time.perf_counter() - t0) * 1000.0, 1)},
         }
 
     def evaluate_material_boundary(self, region_id: str, other_region_id: Optional[str] = None,
@@ -390,7 +413,7 @@ class Evaluator:
                 out["psnr"] = calculate_psnr(np.clip(ours, 0, 1) ** (1 / 2.2), ref)
                 out["ssim"] = calculate_ssim(np.clip(ours, 0, 1) ** (1 / 2.2), ref)
         else:
-            out["alpha"] = np.clip(obs.maps["alpha"], 0, 1)
+            out["alpha"] = pack_array(np.clip(obs.maps["alpha"], 0, 1))
             out["family"] = "physical_consistency"
             out["message"] = "no reference image under this lighting; report is internal only"
         return out

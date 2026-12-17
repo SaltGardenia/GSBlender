@@ -1,5 +1,7 @@
 """Core data model: PLY IO, attributes, statistics, scene understanding (SU-*)."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -53,7 +55,9 @@ def test_scene_understanding(sdk):
     sh = sdk.get_sh_attributes("probe")
     assert sh["degree"] == 3
     dist = sdk.get_gaussian_distribution("probe", bins=8)
-    assert dist["axes_extent"].shape == (3,)
+    # JSON-safe: a list, not a numpy scalar that leaks into a log
+    assert len(dist["axes_extent"]) == 3
+    json.dumps(dist)
     nrm = sdk.get_gaussian_normal("probe")
     assert 0 <= nrm["up_ratio"] <= 1
     bounds = sdk.get_object_bounds("probe")

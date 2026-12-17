@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+from gsblender.core.results import unpack_array
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -133,7 +135,7 @@ def test_verify_reports_the_state_and_what_moved(asset, tmp_path):
     metal[5:9] = 1.7
     g.metallic = metal
     before = sdk.capture_material_state()
-    assert before["albedo"].shape == (sdk.session.get("cup").count, 3)
+    assert unpack_array(before["albedo"]).shape == (sdk.session.get("cup").count, 3)
     out = sdk.verify_material_fit(before=before)
     # every row with a channel outside [0, 1] is reported: the capture's own
     # (its albedo has a few negative channels), plus the injected ones
@@ -165,14 +167,15 @@ def test_spec_maps_by_class_and_protects(asset, tmp_path):
     assert np.array_equal(pos0, np.asarray(g.position))
     after = sdk.capture_material_state()
     # the protected region did not move; the written rows are exactly the spec
-    assert np.allclose(before["roughness"][prot_rows], after["roughness"][prot_rows])
+    assert np.allclose(unpack_array(before["roughness"])[prot_rows],
+                       unpack_array(after["roughness"])[prot_rows])
     hit = np.zeros_like(prot_rows)
     for reg in out["mapping"]:
         if reg["region"] in list(rs.material) + list(rs.component):
             hit |= np.asarray(rs.mask(reg["region"]), dtype=bool)
     hit &= ~prot_rows
-    assert np.allclose(after["roughness"][hit], 0.62, atol=1e-6)
-    assert np.allclose(after["metallic"][hit], 0.0, atol=1e-6)
+    assert np.allclose(unpack_array(after["roughness"])[hit], 0.62, atol=1e-6)
+    assert np.allclose(unpack_array(after["metallic"])[hit], 0.0, atol=1e-6)
     ver = sdk.verify_material_fit(before=before, target=sorted({m["region"] for m in out["mapping"]}))
     assert ver["untouched"] is not None
     assert ver["untouched"]["outside_targets"] == 0, "nothing outside the mapped regions may move"

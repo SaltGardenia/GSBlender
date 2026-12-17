@@ -361,7 +361,12 @@ class RegionManager:
         if kind not in (MATERIAL, COMPONENT):
             raise GSBlenderError(f"kind must be {MATERIAL!r} or {COMPONENT!r}", code="bad_kind")
         if name in rs.material or name in rs.component:
-            raise GSBlenderError(f"region {name!r} already exists (GS-20 renames, GS-17 merges)", code="exists")
+            raise GSBlenderError(
+                f"region {name!r} already exists (GS-20 renames, GS-17 merges)",
+                code="region_exists",
+                detail={"region": name, "next_tools": ["rename_region", "merge_regions"],
+                        "hint": "pick another name or merge into the existing region"},
+            )
         if parent is not None and not rs.exists(parent):
             raise GSBlenderError(f"parent region {parent!r} does not exist", code="not_found")
         m = np.zeros(g.count, dtype=bool)
@@ -447,6 +452,59 @@ class RegionManager:
         self._record_region_change("split_region", name, g.name, regions_before, int(len(idx)),
                                    {"split": name, "created": created})
         return {"split": name, "created": created, "sizes": [int(len(p)) for p in parts]}
+
+    # ------------------------------------------------------------ GS-18b
+    def auto_regions(self, object_id: Optional[str] = None, strategy: str = "connectivity",
+                     count: int = 8, prefix: str = "auto", min_points: int = 16,
+                     replace: bool = False) -> Dict[str, Any]:
+        """Create regions for an asset that arrived without any.
+
+        A Benchmark ``asset.npz`` carries ``region_ids``; a PLY or a Blender
+        reconstruction usually carries none, and a plan that wants to name
+        "the arm" has nothing to select.  Three strategies, all geometry- or
+        material-only -- none of them peek at anything but the visible asset:
+
+        ``connectivity`` the spatially separate parts (a chair's legs, arms),
+        ``position``     equal slices along the principal axis,
+        ``color``        k-means in albedo / roughness / metallic space.
+        """
+        g = self.session.get(object_id)
+        idx = np.arange(g.count)
+        if strategy == "connectivity":
+            parts = _connected_components(g, idx)
+        elif strategy == "position":
+            parts = _axis_split(g, idx, max(2, int(count)))
+        elif strategy == "color":
+            parts = _kmeans_parts(g, idx, max(2, int(count)))
+        else:
+            raise GSBlenderError(f"unknown strategy {strategy!r} (connectivity, position, color)",
+                                 code="bad_method")
+        parts = [np.asarray(p, dtype=np.int64) for p in parts]
+        parts = [p for p in parts if len(p) >= min_points]
+        parts.sort(key=len, reverse=True)
+        if count and strategy != "connectivity":
+            parts = parts[:int(count)]
+        if not parts:
+            raise GSBlenderError("no region large enough; lower min_points", code="too_small")
+
+        rs = self.set_for(g.name)
+        if replace:
+            for name in list(rs._space(MATERIAL)):
+                rs._space(MATERIAL).pop(name, None)
+        made: List[str] = []
+        for i, part in enumerate(parts):
+            name = f"{prefix}_{i + 1}"
+            while rs.exists(name):
+                name += "_"
+            rs._space(MATERIAL)[name] = Region(name=name, kind=MATERIAL,
+                                               mask=np.isin(idx, part),
+                                               description=f"auto region ({strategy})")
+            made.append(name)
+        self._record_region_change("auto_regions", prefix, g.name, self._region_snapshot(g.name),
+                                   int(sum(len(p) for p in parts)),
+                                   {"strategy": strategy, "created": made})
+        return {"object": g.name, "strategy": strategy, "created": made,
+                "sizes": [int(len(p)) for p in parts]}
 
     # ------------------------------------------------------------ GS-19
     def delete_region(self, name: str, object_id: Optional[str] = None) -> Dict[str, Any]:

@@ -36,6 +36,19 @@ class CameraManager:
         self.cameras: Dict[str, Camera] = session.cameras
 
     # ------------------------------------------------------------- helpers
+    #: Names a task/plan uses for "the camera that is already there".
+    CURRENT_NAMES = frozenset({"default", "current", "main", "hero", "hero_cam", "camera", "cam"})
+
+    def list_cameras(self, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """CO-27: every camera in the session, plus the active one."""
+        active = next(iter(self.cameras), None)
+        return {
+            "object": object_id or getattr(self.session, "active_object", None),
+            "active": active,
+            "cameras": [cam.to_dict() for cam in self.cameras.values()],
+            "names": sorted(self.cameras),
+        }
+
     def get(self, camera_id: Optional[str] = None) -> Camera:
         """Resolve a camera by name / id, or pass a :class:`Camera` through.
 
@@ -43,9 +56,15 @@ class CameraManager:
         every tool that takes ``camera_id`` accepts that object directly -- a
         ``Camera`` is not hashable, so using it as a dict key failed with
         ``TypeError: unhashable type: 'Camera'``.
+
+        ``default`` / ``current`` / ``hero`` are aliases for the active camera:
+        plans and Benchmark tasks use them without knowing the session's
+        generated name (``camera_000``).  An unknown name lists what exists.
         """
         if isinstance(camera_id, Camera):
             return camera_id
+        if isinstance(camera_id, str) and camera_id.lower() in self.CURRENT_NAMES:
+            camera_id = None
         if camera_id is None:
             if not self.cameras:
                 frame = self.session.get().bounds()
@@ -59,7 +78,8 @@ class CameraManager:
         if hasattr(camera_id, "name") and not isinstance(camera_id, str):
             camera_id = camera_id.name
         if camera_id not in self.cameras:
-            raise KeyError(f"camera {camera_id!r} not found")
+            names = sorted(self.cameras)
+            raise KeyError(f"camera {camera_id!r} not found; have {names} (CO-27 lists them, CO-08 saves one)")
         return self.cameras[camera_id]
 
     def _new(self, prefix: str = "camera") -> Camera:
@@ -87,8 +107,8 @@ class CameraManager:
         """CO-01: intrinsics + extrinsics."""
         cam = self.get(camera_id)
         d = cam.to_dict()
-        d["intrinsics"] = cam.intrinsics
-        d["camera_to_world"] = np.linalg.inv(cam.viewmatrix)
+        d["intrinsics"] = cam.intrinsics.tolist()
+        d["camera_to_world"] = np.linalg.inv(cam.viewmatrix).tolist()
         return d
 
     def set_camera_pose(self, position=None, target=None, up=None, camera_id: Optional[str] = None,

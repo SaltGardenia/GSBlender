@@ -48,5 +48,11 @@ jobs:
         # the other way round), which is how 0.1.0 ended up in every wheel.
         run: python -m pytest tests/test_version.py -q
 
+      - name: Tool contract
+        # contract.json is generated from the SDK signatures and the contract
+        # tables; a diff means a tool changed without regenerating the pinned
+        # document that downstream harnesses consume.
+        run: python -m gsblender.contract check --file contract.json
+
       - name: Test
         run: python -m pytest -q

@@ -9,7 +9,7 @@ minimal): fix orientation, detect inconsistency, check coverage.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -40,6 +40,11 @@ def _rotation_to_z(normals: np.ndarray) -> np.ndarray:
     half = np.arccos(c) * 0.5
     return np.stack([np.cos(half), axis[:, 0] * np.sin(half), axis[:, 1] * np.sin(half),
                      axis[:, 2] * np.sin(half)], axis=1)
+
+
+def _fvec(v) -> List[float]:
+    """A vector as JSON-safe floats."""
+    return [float(x) for x in np.asarray(v, dtype=np.float64).reshape(-1)]
 
 
 class GeometryEngine:
@@ -74,7 +79,7 @@ class GeometryEngine:
         return None
 
     def _edit(self, action: str, target: str, idx: np.ndarray, fn, object_id: Optional[str] = None,
-              before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              before: Optional[Dict[str, Any]] = None, *, pose: bool = False) -> Dict[str, Any]:
         # the safety layer can refuse the edit before anything is touched; a
         # destructive call may arrive with an approval token (``approval=``)
         # a destructive edit may arrive under an approval handed down by
@@ -97,7 +102,8 @@ class GeometryEngine:
         if safety.is_destructive(action) and token is None and not safety.running_approved:
             # nothing was granted for this direct call
             safety.refuse_without_approval(action, guard_args, name)
-        safety.guard(action, guard_args, token, inherited=bool(safety.running_approved), target=name)
+        safety.guard(action, guard_args, token, inherited=bool(safety.running_approved), target=name,
+                     pose=pose)
         if before is None:
             before = self.session.actions.snapshot()
         self.session.safety.running_approved.append(action)
@@ -563,7 +569,7 @@ class GeometryEngine:
         g, idx = self._resolve(object_id, region_id, None)
         d = self._ensure_disk(g)[idx]
         return {"object": g.name, "representation": g.representation, "count": int(len(idx)),
-                "mean": d.mean(0) if len(idx) else None, "sample": d[:10].tolist()}
+                "mean": _fvec(d.mean(0)) if len(idx) else None, "sample": d[:10].tolist()}
 
     def set_disk_normal(self, normals, indices=None, object_id: Optional[str] = None,
                         region_id: Optional[str] = None) -> Dict[str, Any]:
@@ -607,7 +613,7 @@ class GeometryEngine:
         return {
             "object": g.name, "count": int(len(idx)),
             "normals": n[:10].tolist(), "t1": t1[:10].tolist(), "t2": t2[:10].tolist(),
-            "disk_scale_mean": in_plane.mean(0) if len(idx) else None,
+            "disk_scale_mean": _fvec(in_plane.mean(0)) if len(idx) else None,
             "thickness_mean": float(np.sort(g.scale[idx], axis=1)[:, 0].mean()) if len(idx) else None,
         }
 
