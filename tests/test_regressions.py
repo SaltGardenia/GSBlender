@@ -1354,10 +1354,11 @@ def test_a_reference_render_of_the_object_itself_is_not_partly_unseen(sdk):
     out = sdk.match_reference_appearance(object_id="probe", reference=shot)
     scored = max(s["silhouette_iou"] for s in out["camera_iou"])
     assert scored > 0.5, out["camera_iou"]
-    # a sphere shows the rows whose normals face the camera; the far side is
-    # unseen (6079 of 7500 seen once the object is framed, against 42 % of the
-    # pixels seen before)
-    assert out["unseen_rows"] <= 6100, out["unseen_rows"]
+    # A sphere shows the rows whose normals face the camera; the far side is
+    # unseen.  With the corrected covariance one owning splat covers more
+    # pixels, so fewer distinct rows own the silhouette than when splats were
+    # one-pixel dots (the previous 6100 bound encoded that artefact).
+    assert out["unseen_rows"] <= 6300, out["unseen_rows"]
 
 
 def test_an_asset_file_is_refused_as_a_reference_image(sdk, tmp_path):

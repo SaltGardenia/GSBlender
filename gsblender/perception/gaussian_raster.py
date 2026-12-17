@@ -10,10 +10,11 @@ it is meant to be *predictable* and to hand back everything an agent needs:
 - per-pixel accumulated alpha / depth, and
 - per-gaussian visible pixel counts used for selection and coverage statistics.
 
-Compositing is done in linear light with an "over" operator in depth-independent
-order and a running *maximum* opacity per pixel, which is stable for splats and
-lets the ID map keep the nearest strongly-covering gaussian.  Only the bounding
-block of each gaussian is touched, so the cost scales with on-screen area.
+Compositing is front-to-back in linear light: each pixel accumulates
+``T * a * c`` and multiplies its transmittance by ``1 - a``, so a near splat
+occludes the ones behind it.  The ID map still keeps the nearest strongly
+covering gaussian.  Only the bounding block of each gaussian is touched, so the
+cost scales with on-screen area.
 """
 
 from __future__ import annotations
@@ -41,8 +42,6 @@ ALPHA_CUTOFF = 2.0 / 255.0
 #: device->host copy each), which outweighs the arithmetic.  Kept as a switch
 #: for hardware where the offload wins, off by default.
 GPU_SPLAT = os.environ.get("GSBLENDER_GPU_SPLAT", "0") in ("1", "true", "on")
-#: flatten residual 2DGS slivers into resolution aware isotropic surfels
-FLAT_SURFELS = True
 TILE = 64
 ID_MIN_ALPHA = 0.08
 
@@ -98,8 +97,17 @@ class RenderChannel:
 
 
 def _ellipse_blocks(mean, var_x, var_y, W, H, radius_sigma):
-    ex = radius_sigma * np.sqrt(np.maximum(var_x, 1e-12)) + 0.5
-    ey = radius_sigma * np.sqrt(np.maximum(var_y, 1e-12)) + 0.5
+    """Pixel bounding boxes.
+
+    ``radius_sigma`` may be one truncation radius or one per gaussian (the
+    alpha cutoff depends on opacity); the same radius must be used as the
+    support of the alpha function, or a splat is cut before its tail ends.
+    """
+    sigma = np.asarray(radius_sigma, dtype=np.float64)
+    if sigma.ndim == 0:
+        sigma = np.full(mean.shape[0], float(sigma))
+    ex = sigma * np.sqrt(np.maximum(var_x, 1e-12)) + 0.5
+    ey = sigma * np.sqrt(np.maximum(var_y, 1e-12)) + 0.5
     x0 = np.clip(np.floor(mean[:, 0] - ex), 0, W - 1).astype(np.int64)
     x1 = np.clip(np.ceil(mean[:, 0] + ex), 0, W - 1).astype(np.int64)
     y0 = np.clip(np.floor(mean[:, 1] - ey), 0, H - 1).astype(np.int64)
@@ -131,22 +139,39 @@ def compute_screen_geometry(g, viewmatrix, projmatrix, width: int, height: int, 
     fy = pm[1, 1]
     safe_z = np.where(np.abs(z) > 1e-6, z, -1e-6)
     J = np.zeros((n, 2, 3))
-    J[:, 0, 0] = fx / safe_z
-    J[:, 0, 2] = -fx * tcam[:, 0] / safe_z ** 2
+    # ``J`` maps camera space to NDC.  The camera looks down -Z, so the
+    # perspective divide is by ``-z``; using ``z`` here mirrored the image
+    # horizontally (world +X landed left of the centre).
+    J[:, 0, 0] = -fx / safe_z
+    J[:, 0, 2] = fx * tcam[:, 0] / safe_z ** 2
     J[:, 1, 1] = fy / safe_z
     J[:, 1, 2] = -fy * tcam[:, 1] / safe_z ** 2
     W = vm[:3, :3]
     cov = g.covariance_cached()
     cov_c = np.einsum("ij,njk,lk->nil", W, cov, W)
     cov2 = J @ cov_c @ np.transpose(J, (0, 2, 1))
-    var_x = cov2[:, 0, 0] + 0.3
-    var_y = cov2[:, 1, 1] + 0.3
-    cov_xy = cov2[:, 0, 1]
-    xn = fx * tcam[:, 0] / safe_z
+    # ``cov2`` is in NDC².  The pixel mean below scales by width/2 and
+    # height/2, so the covariance must be scaled by the same factors before it
+    # is used as a pixel-space conic; otherwise every splat collapses to the
+    # 0.3 px low-pass and the image reads as a point cloud.
+    sx = float(width) * 0.5
+    sy = float(height) * 0.5
+    # 0.3 px² is the 3DGS anti-alias low-pass and the minimum thickness that
+    # keeps an edge-on 2DGS disk from collapsing to a zero-area line.
+    var_x = np.maximum(cov2[:, 0, 0] * sx * sx + 0.3, 1e-6)
+    var_y = np.maximum(cov2[:, 1, 1] * sy * sy + 0.3, 1e-6)
+    cov_xy = cov2[:, 0, 1] * sx * sy
+    xn = -fx * tcam[:, 0] / safe_z
     yn = fy * tcam[:, 1] / safe_z
     mean = np.stack([(xn * 0.5 + 0.5) * width, (0.5 - yn * 0.5) * height], axis=1)
-    x0, x1, y0, y1, on = _ellipse_blocks(mean, var_x, var_y, width, height, radius_sigma)
-    rad = radius_sigma * np.sqrt(np.maximum(var_x + var_y, 0))
+    # The support of a gaussian ends where its alpha reaches ALPHA_CUTOFF, not
+    # at a fixed 2.5 sigma: a bright splat needs ~3.3 sigma, and cutting at 2.5
+    # gave every silhouette a hard edge.  Keep the caller's radius as a floor.
+    opacity = np.clip(g.opacity.astype(np.float64), 1e-6, 1.0)
+    sigma_cut = np.sqrt(2.0 * np.log(np.maximum(opacity / ALPHA_CUTOFF, 1.0 + 1e-9)))
+    sigma = np.maximum(float(radius_sigma), sigma_cut)
+    x0, x1, y0, y1, on = _ellipse_blocks(mean, var_x, var_y, width, height, sigma)
+    rad = sigma * np.sqrt(np.maximum(var_x + var_y, 0))
     on &= (np.abs(xn) <= 1.3) & (np.abs(yn) <= 1.3) & in_front & (rad < max_pixel_radius)
     det = np.maximum(var_x * var_y - cov_xy ** 2, 1e-12)
     return {
@@ -205,22 +230,35 @@ def _visibility_channel(geo: Dict[str, np.ndarray], n: int, width: int, height: 
                          np.zeros((0, 0), np.float32), np.zeros((0, 0), np.int64), counts)
 
 
-def _flat_adaptive_radius(g) -> np.ndarray:
-    """Per-gaussian screen radius (pixels) for surfel-sized points."""
-    cache = getattr(g, "_flat_radius", None)
-    if cache is not None and cache.get("n") == g.count and cache.get("s") == float(np.median(g.scale)):
-        return cache["r"]
-    s = np.median(g.scale, axis=1)
-    ext = float(np.linalg.norm(g.bounds()[1] - g.bounds()[0]))
-    res = float(np.clip(ext / max(g.count, 1) ** 0.5 / max(float(np.median(s)), 1e-9) * RESOLUTION_SCALE, 0.55, 2.5))
-    r = (s * res).astype(np.float64)
-    g._flat_radius = {"n": g.count, "s": float(np.median(g.scale)), "r": r}
-    return r
+def _over_tile(px, py, a, colors, depth, tx: int, ty: int, tx1: int, ty1: int):
+    """Front-to-back "over" composite of one tile's splat-pixel pairs.
 
-
-RESOLUTION_SCALE = 1.6
-#: 0 = pure isotropic surfel disks, 1 = exact gaussian covariance
-SURFEL_MIX = 0.0
+    ``a`` and ``colors`` are one entry per pair; ``depth`` is the positive
+    camera distance.  The pairs arrive grouped by splat, so they are sorted by
+    pixel first and depth second before the transmittance is accumulated.
+    Returns premultiplied colour and accumulated alpha for the tile.
+    """
+    w = tx1 - tx
+    h = ty1 - ty
+    li = (py - ty) * w + (px - tx)
+    order = np.lexsort((depth, li))  # pixel primary, then near -> far
+    li = li[order]
+    a = np.clip(a[order], 0.0, 1.0)
+    colors = colors[order]
+    starts = np.flatnonzero(np.r_[True, li[1:] != li[:-1]])
+    log_t = np.log(np.maximum(1.0 - a, 1e-8))
+    cumulative = np.cumsum(log_t)
+    sizes = np.diff(np.r_[starts, len(li)])
+    base = np.repeat(cumulative[starts] - log_t[starts], sizes)
+    # transmittance before this splat: product of (1-a) earlier in the pixel
+    t_before = np.exp(cumulative - log_t - base)
+    contrib = t_before * a
+    colour = np.zeros((w * h, 3), dtype=np.float64)
+    np.add.at(colour, li, contrib[:, None] * colors)
+    last = np.r_[starts[1:] - 1, len(li) - 1]
+    alpha = np.zeros(w * h, dtype=np.float64)
+    alpha[li[last]] = 1.0 - np.exp(cumulative[last] - base[last])
+    return colour.reshape(h, w, 3), alpha.reshape(h, w)
 
 
 def rasterize(
@@ -238,6 +276,7 @@ def rasterize(
     max_pixel_radius: float = 600.0,
     opacity_scale: float = 1.0,
     visibility_only: bool = False,
+    composite: str = "over",
     reduce=None,
 ) -> RenderChannel:
     """Splat ``gaussians`` through ``viewmatrix`` / ``projmatrix`` (both 4x4).
@@ -258,7 +297,13 @@ def rasterize(
     image), which is all coverage statistics need; compositing and the SH
     evaluation of a 338k-splat frame cost most of the render time and are
     skipped.  ``color``/``alpha``/``gaussian_id`` are empty in that mode.
+
+    ``composite`` is ``"over"`` (default, front-to-back alpha compositing, so
+    near splats occlude far ones) or ``"additive"`` (the historical union
+    accumulator kept for diagnostics and the GPU tile kernel).
     """
+    if composite not in ("over", "additive"):
+        raise ValueError(f"composite must be 'over' or 'additive', got {composite!r}")
     vm = np.asarray(viewmatrix, dtype=np.float64)
     pm = np.asarray(projmatrix, dtype=np.float64)
     if background is None:
@@ -301,7 +346,6 @@ def rasterize(
     c00, c01, c11 = geo["conic"]
     x0, x1, y0, y1 = geo["x0"], geo["x1"], geo["y0"], geo["y1"]
     alpha = np.clip(g.opacity.astype(np.float64) * opacity_scale, 0.0, 1.0)
-    _flat_radius = _flat_adaptive_radius(g) if FLAT_SURFELS else None
     if colors is not None:
         # always a private (n, 3) buffer: the tile loop reads it again and
         # again, and a buffer that broadcast to (n, n) gave splats other splats'
@@ -358,15 +402,9 @@ def rasterize(
             dx = px - mean[src, 0]
             dy = py - mean[src, 1]
             anis = c00[src] * dx * dx + 2 * c01[src] * dx * dy + c11[src] * dy * dy
-            if _flat_radius is not None:
-                # surfel footprint: linear blend of an isotropic disk sized by
-                # the point spacing (no holes) and the true covariance lobe
-                # (keeps the surface texture frequency)
-                rr = np.maximum(_flat_radius[src], 0.6)
-                power = ((1.0 - SURFEL_MIX) * (dx * dx + dy * dy) / (rr * rr)
-                         + SURFEL_MIX * anis)
-            else:
-                power = anis
+            # exact projected covariance: anisotropic ellipses, oriented by
+            # the gaussian's own rotation
+            power = anis
             a = alpha[src]
             a *= np.exp(-0.5 * power, out=power)
             a = np.multiply(a, 1.0, out=power)
@@ -378,26 +416,34 @@ def rasterize(
             li = (py - ty) * (tx1 - tx) + (px - tx)
             yy = ty + li // (tx1 - tx)
             xx = tx + li % (tx1 - tx)
-            # the scatter-add (six np.add.at calls per tile) is the inner loop:
-            # run it on the device and add the tile's contribution in one go
-            from gsblender.core import gpu as _gpu
-
             if reduce is not None:
                 # the caller composites this tile itself (a per-candidate
                 # reduction); pixel coordinates are absolute
                 reduce(a, px, py, col[src])
                 continue
-            acc = _gpu.splat_accumulate_tile(a, xx, yy, col[src], width, height) if GPU_SPLAT else None
-            if acc is not None:
-                t_col, t_a = acc
-                # the tile result covers the splats' own bounding box
-                by0, bx0 = int(yy.min()), int(xx.min())
-                colbuf[by0:by0 + t_col.shape[0], bx0:bx0 + t_col.shape[1]] += t_col
-                alpha_img[by0:by0 + t_a.shape[0], bx0:bx0 + t_a.shape[1]] += t_a
+            if composite == "additive":
+                # historical union accumulator; the GPU tile kernel implements
+                # this form, not the front-to-back one
+                from gsblender.core import gpu as _gpu
+
+                acc = _gpu.splat_accumulate_tile(a, xx, yy, col[src], width, height) if GPU_SPLAT else None
+                if acc is not None:
+                    t_col, t_a = acc
+                    # the tile result covers the splats' own bounding box
+                    by0, bx0 = int(yy.min()), int(xx.min())
+                    colbuf[by0:by0 + t_col.shape[0], bx0:bx0 + t_col.shape[1]] += t_col
+                    alpha_img[by0:by0 + t_a.shape[0], bx0:bx0 + t_a.shape[1]] += t_a
+                else:
+                    np.add.at(alpha_img, (yy, xx), a)
+                    for ci in range(3):
+                        np.add.at(colbuf, (yy, xx, ci), a * col[src, ci])
             else:
-                np.add.at(alpha_img, (yy, xx), a)
-                for ci in range(3):
-                    np.add.at(colbuf, (yy, xx, ci), a * col[src, ci])
+                # every pixel belongs to exactly one tile, so a tile-local
+                # front-to-back pass sees all its contributors
+                tile_color, tile_alpha = _over_tile(
+                    px, py, a, col[src], -z[src], tx, ty, tx1, ty1)
+                colbuf[ty:ty1, tx:tx1] += tile_color
+                alpha_img[ty:ty1, tx:tx1] = tile_alpha
             # nearest splat strong enough to own the pixel.  The buffers hold
             # image rows like the colour (rows are flipped once at the end),
             # and a splat spanning a tile border is re-evaluated in every tile,
@@ -416,11 +462,12 @@ def rasterize(
                 idbuf[ry[better], hx[better]] = src[hit][better]
     # camera-space distance, stored bottom-up like the colour and flipped once
     depth_vis = np.where(np.isfinite(depthbuf), depthbuf, 0.0)[::-1].astype(np.float32)
-    # a fully covered pixel is opaque: the accumulated colour must not keep
-    # growing with the number of splats behind it
-    over = alpha_img > 1.0
-    if over.any():
-        colbuf[over] /= alpha_img[over, None]
+    if composite == "additive":
+        # a fully covered pixel is opaque: the accumulated colour must not keep
+        # growing with the number of splats behind it
+        over = alpha_img > 1.0
+        if over.any():
+            colbuf[over] /= alpha_img[over, None]
     a_out = np.clip(alpha_img, 0.0, 1.0).astype(np.float32)
     # colour is premultiplied by a_out; callers that want straight colour divide
     # by alpha (and stay safe in unobserved pixels), compositing is `color + (1-a)*bg`.
@@ -464,7 +511,9 @@ def project_points(points, viewmatrix, projmatrix, width, height):
     t = p @ np.asarray(viewmatrix)[:3, :3].T + np.asarray(viewmatrix)[:3, 3]
     z = t[:, 2]
     safe = np.where(np.abs(z) > 1e-6, z, -1e-6)
-    xn = np.asarray(projmatrix)[0, 0] * t[:, 0] / safe
+    # camera looks down -Z: divide by ``-z`` or the image is mirrored across
+    # the vertical axis (``compute_screen_geometry`` uses the same convention)
+    xn = -np.asarray(projmatrix)[0, 0] * t[:, 0] / safe
     yn = np.asarray(projmatrix)[1, 1] * t[:, 1] / safe
     u = (xn * 0.5 + 0.5) * width
     v = (0.5 - yn * 0.5) * height
