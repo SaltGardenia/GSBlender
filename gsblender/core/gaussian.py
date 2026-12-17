@@ -525,9 +525,15 @@ class GaussianObject:
         return M @ np.transpose(M, (0, 2, 1))
 
     def covariance_cached(self) -> np.ndarray:
-        """Full covariance matrices, memoised until the geometry changes."""
-        key = (self.rotation.shape, float(self.rotation.sum()), self.position.shape,
-               float(self.scale.sum()), float(self.rotation.std()), float(self.scale.std()))
+        """Full covariance matrices, memoised until the geometry changes.
+
+        The key is the exact rotation/scale bytes, not sums or std: a
+        permutation of the axes (or a quaternion sign change that leaves the
+        summary statistics intact) changes the covariance and used to reuse a
+        stale one.
+        """
+        key = (self.rotation.shape, self.scale.shape,
+               self.rotation.tobytes(), self.scale.tobytes())
         cache = getattr(self, "_cov_cache", None)
         if cache is None:
             cache = {"key": key, "value": None}
