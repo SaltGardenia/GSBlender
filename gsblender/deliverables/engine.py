@@ -75,14 +75,18 @@ class DeliverableEngine:
     # ------------------------------------------------------------ DL-01
     def publish_deliverable(self, name: str, payload: Any = None, *, kind: str = "data",
                             path: Optional[str] = None, object_id: Optional[str] = None,
-                            required: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                            required: Optional[Sequence[str]] = None,
+                            required_fields: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         """Register structured data (or a file) under ``name``.
 
-        ``required`` lists fields the payload must carry (e.g. a report needs
-        ``diagnosis`` and ``remaining``); a missing field is refused here, where
-        the agent can still fix it, instead of at scoring time.
+        ``required_fields`` lists fields the payload must carry (e.g. a report
+        needs ``diagnosis`` and ``remaining``); a missing field is refused here,
+        where the agent can still fix it, instead of at scoring time.
+        ``required`` is the historical name for the same thing and is kept as an
+        alias -- the two are *not* deliverable names.
         """
         board = self._board(object_id)
+        fields = list(required_fields if required_fields is not None else (required or ()))
         if path is not None:
             from pathlib import Path
 
@@ -93,18 +97,23 @@ class DeliverableEngine:
             kind = kind if kind != "data" else "file"
         if payload is None:
             raise GSBlenderError("publish_deliverable needs a payload or a path", code="bad_argument")
-        if required:
+        if fields:
             value = payload
             if isinstance(value, str):
                 try:
                     value = json.loads(value)
                 except ValueError:
                     value = {}
-            missing = [k for k in required if not (isinstance(value, dict) and value.get(k))]
+            missing = [k for k in fields if not isinstance(value, dict) or k not in value]
             if missing:
-                raise GSBlenderError(f"deliverable {name!r} is missing {missing}", code="bad_argument")
+                raise GSBlenderError(
+                    f"deliverable {name!r} is missing required field(s) {missing}; "
+                    f"required_fields={fields}",
+                    code="missing_fields",
+                )
         rec = self._put(name, payload, kind, board)
         return {"name": name, "kind": kind, "registered": True, "replaced": rec["replaced"],
+                "required_fields": fields,
                 "objects": sorted(self.session.__dict__.get("deliverable_boards", {}))}
 
     # ------------------------------------------------------------ DL-02

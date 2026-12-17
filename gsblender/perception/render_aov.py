@@ -57,8 +57,14 @@ class Observation:
     def describe(self) -> Dict[str, Any]:
         return {
             "camera_id": self.camera.name,
-            "camera_pose": {"position": self.camera.position, "target": self.camera.target,
-                            "viewmatrix": self.camera.viewmatrix},
+            # every pose value is a plain list: describe() is the JSON face of a
+            # render, and a float64 ndarray here made json.dumps of any tool
+            # result that embeds a render fail
+            "camera_pose": {
+                "position": np.asarray(self.camera.position, dtype=np.float64).tolist(),
+                "target": np.asarray(self.camera.target, dtype=np.float64).tolist(),
+                "viewmatrix": np.asarray(self.camera.viewmatrix, dtype=np.float64).tolist(),
+            },
             "resolution": [self.camera.width, self.camera.height],
             "channels": sorted(self.maps),
             "files": {a.kind: a.path for a in self.artifacts},
@@ -272,7 +278,7 @@ class PerceptionRenderer:
             "never_visible": int((visible == 0).sum()),
             "mean_visibility_ratio": float(ratio.mean()),
             "per_view": per_view,
-            "histogram": np.histogram(ratio, bins=10, range=(0, 1))[0],
+            "histogram": np.histogram(ratio, bins=10, range=(0, 1))[0].tolist(),
         }
 
     # -------------------------------------------------------------- saving

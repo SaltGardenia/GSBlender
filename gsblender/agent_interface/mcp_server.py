@@ -16,7 +16,6 @@ Requires the optional ``mcp`` package (``pip install gsblender[mcp]``).
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import logging
 from typing import Any, Callable, Dict, List, Optional
@@ -49,34 +48,17 @@ def _default_project_tool(result: Any) -> Any:
     return result
 
 
-def _schema_for(fn: Callable) -> Dict[str, Any]:
-    """Build a JSON schema for the tool input from the Python signature."""
-    props: Dict[str, Any] = {}
-    required: List[str] = []
-    for name, p in inspect.signature(fn).parameters.items():
-        if name == "self" or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
-            continue
-        typ = "string"
-        ann = p.annotation
-        if isinstance(ann, str):  # ``from __future__ import annotations`` keeps them as text
-            try:
-                ann = eval(ann, getattr(fn, "__globals__", {}))  # noqa: S307 - the module's own types
-            except Exception:
-                ann = str
-        if ann in (int,):
-            typ = "integer"
-        elif ann in (float,):
-            typ = "number"
-        elif ann in (bool,):
-            typ = "boolean"
-        elif ann in (list, tuple, np.ndarray) or str(ann).startswith("List") or str(ann).startswith("Sequence"):
-            typ = "array"
-        elif ann is dict or str(ann).startswith("Dict"):
-            typ = "object"
-        props[name] = {"type": typ, "description": f"{name}"}
-        if p.default is inspect.Parameter.empty:
-            required.append(name)
-    return {"type": "object", "properties": props, "required": required}
+def _schema_for(fn: Callable, tool: Optional[str] = None) -> Dict[str, Any]:
+    """JSON schema for a tool's input.
+
+    Delegates to the shared contract so MCP, the HTTP API and the Python SDK
+    describe the same tool the same way.  The old version of this function
+    defaulted every unannotated parameter to ``"string"``, which made MCP
+    clients send stringified numbers and arrays.
+    """
+    from gsblender.agent_interface.tool_contract import schema_for
+
+    return schema_for(fn, tool)
 
 
 class MCPToolServer:
@@ -95,47 +77,52 @@ class MCPToolServer:
 
     # ------------------------------------------------------------ listing
     def list_tools(self) -> List[Dict[str, Any]]:
+        from gsblender.agent_interface.tool_contract import contract_entry
+
         tools = []
         for name, spec in self.specs.items():
             if self.groups and spec["group"] not in self.groups:
                 continue
             fn = getattr(self.sdk, name)
+            entry = contract_entry(name, spec, fn)
             tools.append(
                 {
                     "name": name,
                     "description": f"[{spec['id']}] {spec['description']}"
                                    + (f" (requires {spec['requires']})" if spec.get("requires") else ""),
-                    "inputSchema": _schema_for(fn),
+                    "inputSchema": entry["parameters"],
                     "annotations": {
                         "title": spec["id"],
-                        "readOnlyHint": not spec.get("mutates", False),
-                        "destructiveHint": name in ("delete_gaussians", "delete_region", "restore_checkpoint"),
+                        "readOnlyHint": not entry["mutates"],
+                        "destructiveHint": entry["destructive"],
+                        "idempotentHint": not entry["mutates"],
+                        "openWorldHint": entry["external"],
+                        "risk": entry["risk"],
+                        "aliases": entry["aliases"],
                     },
                 }
             )
         return tools
 
     def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if name not in self.specs:
-            return {"success": False, "error": f"unknown tool {name!r}"}
-        fn = getattr(self.sdk, name)
+        """One tool call, through the same gate every other transport uses.
+
+        ``approval`` travels as its own key rather than as a tool argument: a
+        destructive tool needs the token a prior ``request_action_approval``
+        returned, and an MCP client that forgets it is told what to do instead
+        of being allowed to delete.
+        """
+        from gsblender.agent_interface.dispatch import invoke
+
         args = dict(arguments or {})
-        # MCP clients may send JSON arrays for array-typed values; that is fine
+        approval = args.pop("approval", None)
         try:
-            result = fn(**args)
-            success, error = True, None
-        except Exception as exc:  # report, never crash the server
-            result, success, error = None, False, f"{type(exc).__name__}: {exc}"
-            log.exception("tool %s failed", name)
-        payload = {
-            "success": success,
-            "action": name,
-            "plan_id": self.specs[name]["id"],
-            "result": _default_project_tool(_jsonable(result)) if success else None,
-            "error": error,
-            "state_version": self.sdk.session.version,
-        }
-        return payload
+            outcome = invoke(self.sdk, name, args, approval=approval)
+        except Exception as exc:  # the gate reports, it never crashes the server
+            log.exception("tool %s failed in the gate", name)
+            return {"success": False, "action": name, "plan_id": None, "result": None,
+                    "error": f"{type(exc).__name__}: {exc}"}
+        return _default_project_tool(outcome.envelope())
 
 
 def build_server(asset: Optional[str] = None, workdir: Optional[str] = None,

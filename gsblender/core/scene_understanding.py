@@ -21,6 +21,11 @@ import numpy as np
 
 
 
+def _vec(v) -> List[float]:
+    """A numpy vector as a JSON-safe list of floats."""
+    return [float(x) for x in np.asarray(v, dtype=np.float64).reshape(-1)]
+
+
 def _stats(values: np.ndarray) -> Dict[str, float]:
     v = np.asarray(values, dtype=np.float64).reshape(-1)
     if v.size == 0:
@@ -147,7 +152,7 @@ class SceneUnderstanding:
             "selected_gaussians": sel,
             "selected_total": int(sum(sel.values())),
             "selected_by_object": {
-                name: self.session.regions[name].by_id if name in self.session.regions else {}
+                name: self.session.regions[name].by_id() if name in self.session.regions else {}
                 for name in self.session.objects
             },
         }
@@ -176,12 +181,15 @@ class SceneUnderstanding:
         """SU-06: axis aligned bounds that include gaussian extent."""
         g = self.session.get(object_id)
         lo, hi = g.bounds()
+        # plain floats: this dict is a tool result, and a caller that json.dumps
+        # it directly (a Benchmark roll-out, a harness) must not have to know
+        # about ndarrays
         return {
             "object": g.name,
-            "min": lo,
-            "max": hi,
-            "center": (lo + hi) * 0.5,
-            "size": hi - lo,
+            "min": _vec(lo),
+            "max": _vec(hi),
+            "center": _vec((lo + hi) * 0.5),
+            "size": _vec(hi - lo),
             "radius": float(np.linalg.norm(hi - lo) * 0.5),
         }
 
@@ -198,8 +206,8 @@ class SceneUnderstanding:
             "location": [0.0, 0.0, 0.0],
             "rotation_euler_deg": [0.0, 0.0, 0.0],
             "scale": [1.0, 1.0, 1.0],
-            "matrix_world": np.eye(4),
-            "center": g.center(),
+            "matrix_world": np.eye(4).tolist(),
+            "center": _vec(g.center()),
         }
         if self.blender is not None and hasattr(self.blender, "get_object_transform"):
             try:
@@ -331,13 +339,13 @@ class SceneUnderstanding:
         hist = []
         for ax in range(3):
             h, edges = np.histogram(proj[:, ax], bins=bins)
-            hist.append({"axis": ax, "counts": h, "edges": edges})
+            hist.append({"axis": ax, "counts": h.tolist(), "edges": _vec(edges)})
         return {
             "object": g.name,
-            "centroid": center,
-            "principal_axes": axes,
-            "axes_extent": hi - lo,
-            "projected_extent": {"min": lo, "max": hi},
+            "centroid": _vec(center),
+            "principal_axes": [_vec(r) for r in np.asarray(axes)],
+            "axes_extent": _vec(hi - lo),
+            "projected_extent": {"min": _vec(lo), "max": _vec(hi)},
             "histograms": hist,
             "extent_ratio": float((hi - lo).max() / max((hi - lo).min(), 1e-9)),
             "planarity": float(np.linalg.svd(p - center, compute_uv=False)[-1] / max((p - center).std() * np.sqrt(len(p)), 1e-9)),
@@ -376,11 +384,11 @@ class SceneUnderstanding:
         return {
             "object": g.name,
             "source": "estimated" if g.normal_estimated else "stored",
-            "mean_normal": n[active].mean(0),
+            "mean_normal": _vec(n[active].mean(0)),
             "up_ratio": float((up > 0).mean()),
             "horizontal_ratio": float((np.abs(up) < 0.3).mean()),
             "down_ratio": float((up < 0).mean()),
-            "mean_abs_components": np.abs(n[active]).mean(0),
+            "mean_abs_components": _vec(np.abs(n[active]).mean(0)),
             "degenerate_count": int((np.linalg.norm(n[active], axis=1) < 0.5).sum()),
         }
 
@@ -396,8 +404,8 @@ class SceneUnderstanding:
             "region": region_id,
             "gaussian_count": int(mask.sum()),
             "albedo": {
-                "mean": mat.albedo[mask].mean(0) if mask.any() else [0, 0, 0],
-                "std": mat.albedo[mask].std(0) if mask.any() else [0, 0, 0],
+                "mean": _vec(mat.albedo[mask].mean(0)) if mask.any() else [0.0, 0.0, 0.0],
+                "std": _vec(mat.albedo[mask].std(0)) if mask.any() else [0.0, 0.0, 0.0],
                 "stats_r": _stats(mat.albedo[mask, 0]),
             },
             "roughness": _stats(mat.roughness[mask]),

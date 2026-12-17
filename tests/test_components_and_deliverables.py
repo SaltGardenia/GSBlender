@@ -180,10 +180,10 @@ def test_deliverables_checklist_and_finish(sdk):
 def test_publish_required_fields_are_checked(sdk):
     with pytest.raises(GSBlenderError) as exc:
         sdk.publish_deliverable("report", {"diagnosis": {"issues": []}}, required=["diagnosis", "remaining"])
-    assert exc.value.code == "bad_argument"
+    assert exc.value.code == "missing_fields"
     ok = sdk.publish_deliverable("report", {"diagnosis": {"issues": []}, "remaining": [{"note": "none"}]},
-                                 required=["diagnosis", "remaining"])
-    assert ok["registered"]
+                                 required_fields=["diagnosis", "remaining"])
+    assert ok["registered"] and ok["required_fields"] == ["diagnosis", "remaining"]
 
 
 def test_finish_task_reports_missing(sdk):

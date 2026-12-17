@@ -8,11 +8,16 @@ camera) and ``projection``.  Blender convention: camera looks down -Z, +Y up.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from gsblender.core.mathutils import intrinsics, look_at, normalize, perspective
+
+
+def _fvec(v) -> List[float]:
+    """A vector as JSON-safe floats."""
+    return [float(x) for x in np.asarray(v, dtype=np.float64).reshape(-1)]
 
 
 def _mat_to_quat(R: np.ndarray) -> np.ndarray:
@@ -159,21 +164,28 @@ class Camera:
 
     # --------------------------------------------------------------- io
     def to_dict(self) -> Dict[str, Any]:
-        vm = self.viewmatrix
+        """The camera as JSON-safe values.
+
+        Every ``CO-01``-family tool returns this dict, so an ndarray here leaks
+        into a dozen results at once.  ``to_jsonable`` would save the
+        transport, but a caller that logs ``json.dumps(get_camera_info())``
+        itself still needs plain lists.
+        """
+        vm = np.asarray(self.viewmatrix)
         return {
             "camera_id": self.name,
-            "position": self.position,
-            "target": self.target,
-            "rotation_euler_deg": self.rotation_euler_deg(),
-            "up": self.up,
+            "position": _fvec(self.position),
+            "target": _fvec(self.target),
+            "rotation_euler_deg": _fvec(self.rotation_euler_deg()),
+            "up": _fvec(self.up),
             "fov_x_deg": self.fov_x_deg,
             "fov_y_deg": self.fov_y_deg(),
             "resolution": [self.width, self.height],
             "near": self.near,
             "far": self.far,
-            "viewmatrix": vm,
-            "projection": self.projection,
-            "intrinsics": self.intrinsics,
+            "viewmatrix": vm.tolist(),
+            "projection": np.asarray(self.projection).tolist(),
+            "intrinsics": np.asarray(self.intrinsics).tolist(),
             "spherical": self.spherical(),
             "saved": self.saved,
             "metadata": self.metadata,

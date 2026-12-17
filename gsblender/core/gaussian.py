@@ -525,9 +525,15 @@ class GaussianObject:
         return M @ np.transpose(M, (0, 2, 1))
 
     def covariance_cached(self) -> np.ndarray:
-        """Full covariance matrices, memoised until the geometry changes."""
-        key = (self.rotation.shape, float(self.rotation.sum()), self.position.shape,
-               float(self.scale.sum()), float(self.rotation.std()), float(self.scale.std()))
+        """Full covariance matrices, memoised until the geometry changes.
+
+        The key is the exact rotation/scale bytes, not sums or std: a
+        permutation of the axes (or a quaternion sign change that leaves the
+        summary statistics intact) changes the covariance and used to reuse a
+        stale one.
+        """
+        key = (self.rotation.shape, self.scale.shape,
+               self.rotation.tobytes(), self.scale.tobytes())
         cache = getattr(self, "_cov_cache", None)
         if cache is None:
             cache = {"key": key, "value": None}
@@ -716,6 +722,7 @@ class GaussianObject:
         return names
 
     def to_dict(self) -> Dict[str, Any]:
+        lo, hi = self.bounds()
         return {
             "object": self.name,
             "representation": self.representation,
@@ -724,8 +731,10 @@ class GaussianObject:
             "sh_degree": int(self.sh_degree),
             "attributes": self.attribute_names(),
             "material_status": self.metadata.get("material_status", "partially_reconstructed"),
-            "bounds": self.bounds(),
-            "center": self.center(),
+            # lists, not ndarrays: to_dict() is the description every tool
+            # result is built from, and those are serialised as JSON
+            "bounds": [lo.tolist(), hi.tolist()],
+            "center": self.center().tolist(),
             "radius": self.radius(),
             "metadata": self.metadata,
         }

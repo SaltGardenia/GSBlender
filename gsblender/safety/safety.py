@@ -57,6 +57,74 @@ EXTRA_ACTIONS: Dict[str, Dict[str, Any]] = {
     "build_exploded_view": {"mutates": True, "layer": "delivery", "group": "animation"},
 }
 
+#: What a protected region is protected *against*.  ``all`` is the loud
+#: spelling; the default is the asset-edit pair, because a presentation pose is
+#: allowed to move protected rows by design (G2.3).
+PROTECTED_SCOPES = ("material", "geometry", "pose", "all")
+_DEFAULT_SCOPE = ("material", "geometry")
+
+_MATERIAL_PREFIXES = (
+    "set_material", "set_albedo", "set_metallic", "set_roughness", "set_brdf",
+    "set_emission", "set_texture", "adjust_material", "copy_material",
+    "interpolate_material", "normalize_material", "estimate_albedo",
+    "estimate_materials", "reconstruct_material", "reconstruct_region_material",
+    "apply_material", "bake_material", "assign_material", "segment_material",
+    "verify_material", "transfer_material",
+)
+_GEOMETRY_PREFIXES = (
+    "transform_", "translate_", "rotate_", "scale_", "delete_", "filter_",
+    "reduce_", "repair_", "smooth_", "remesh_", "deform_", "fill_", "merge_",
+    "split_", "subdivide_", "decimate_", "duplicate_", "crop_", "align_",
+    "snap_", "clean_", "simplify_", "extrude_", "boolean_",
+)
+
+
+def _normalize_scope(scope) -> List[str]:
+    if scope is None:
+        return list(_DEFAULT_SCOPE)
+    if isinstance(scope, str):
+        parts = [p for p in scope.replace("+", ",").replace("|", ",").split(",") if p.strip()]
+    else:
+        parts = [str(p) for p in scope]
+    parts = [p.strip().lower() for p in parts]
+    unknown = [p for p in parts if p not in PROTECTED_SCOPES]
+    if unknown:
+        raise GSBlenderError(
+            f"unknown protection scope {unknown}; choose from {list(PROTECTED_SCOPES)}",
+            code="bad_argument")
+    if "all" in parts:
+        return ["all"]
+    return list(dict.fromkeys(parts)) or list(_DEFAULT_SCOPE)
+
+
+def _action_domain(action: str) -> Optional[str]:
+    """``material`` / ``geometry`` for known edit tools, else ``None``.
+
+    Unknown tools deliberately return ``None`` so protection stays
+    conservative: if we cannot tell what the call edits, it may not slip past a
+    scope filter.
+    """
+    try:
+        from gsblender.agent_interface.tool_contract import SCENE_POSE_TOOLS
+        from gsblender.agent_interface.python_sdk import TOOL_SPECS
+    except Exception:  # pragma: no cover - import guards only
+        return None
+    if action in SCENE_POSE_TOOLS:
+        return "pose"
+    spec = TOOL_SPECS.get(action) or {}
+    group = (spec.get("group") or "").lower()
+    if group in {"material", "brdf", "bake", "procedural", "texture", "relight", "irgs"}:
+        return "material"
+    if group in {"component", "geometry", "surface", "gaussian", "quality"}:
+        return "geometry"
+    if group in {"camera", "light", "lighting", "deliver", "scene", "animation"}:
+        return None
+    if action.startswith(_MATERIAL_PREFIXES):
+        return "material"
+    if action.startswith(_GEOMETRY_PREFIXES):
+        return "geometry"
+    return None
+
 
 class SafetyEngine:
     """SF-01 .. SF-07: preview, scope, protection, constraints, approval, postconditions."""
@@ -140,10 +208,13 @@ class SafetyEngine:
             return np.nonzero(np.asarray(mask, dtype=bool) & ~g.deleted)[0]
         return np.nonzero(self.session.selection.get_selection(g.name))[0]
 
-    def _protected_overlap(self, g, rows: np.ndarray) -> List[str]:
+    def _protected_overlap(self, g, rows: np.ndarray, domain: Optional[str] = None) -> List[str]:
         hits = []
         for name, spec in self.protected.items():
             if spec.get("object_id") not in (None, g.name):
+                continue
+            scope = spec.get("scope") or list(_DEFAULT_SCOPE)
+            if domain in ("material", "geometry") and "all" not in scope and domain not in scope:
                 continue
             ids = spec.get("indices", [])
             if len(ids) and len(rows):
@@ -159,13 +230,20 @@ class SafetyEngine:
     def preview_action(self, action: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """What a call would touch, without running it."""
         args = dict(args or {})
-        g = self.session.get(args.get("object_id"))
         kind = self.classify(action)
+        if kind == READ_ONLY:
+            # a read needs no asset: an agent planning its first move asks what
+            # a query would do before anything is loaded.  ``risk`` is part of
+            # the contract of this dict: request_action_approval(approve=True)
+            # reports it back, and a missing key used to be a KeyError.
+            return {"action": action, "kind": kind, "object": None,
+                    "state_version": self.session.version,
+                    "mutates": False, "affected": 0, "ratio": 0.0,
+                    "risk": 0.0, "requires_approval": False,
+                    "protected_overlap": [], "protected_violations": []}
+        g = self.session.get(args.get("object_id"))
         out: Dict[str, Any] = {"action": action, "kind": kind, "object": g.name,
                                "state_version": self.session.version}
-        if kind == READ_ONLY:
-            out.update({"mutates": False, "affected": 0, "ratio": 0.0})
-            return out
         rows = self._resolve_rows(args)
         affected = int(len(rows))
         # a tool that edits internally (``repair_gaussians``) declares no
@@ -182,8 +260,8 @@ class SafetyEngine:
             "affected": affected,
             "ratio": float(len(scope_rows) / max(int((~g.deleted).sum()), 1)),
             "bounds": bbox,
-            "protected_overlap": self._protected_overlap(g, rows),
-            "protected_violations": self._protected_overlap(g, scope_rows),
+            "protected_overlap": self._protected_overlap(g, rows, _action_domain(action)),
+            "protected_violations": self._protected_overlap(g, scope_rows, _action_domain(action)),
             "reversible": kind == REVERSIBLE,
             "requires_approval": kind == DESTRUCTIVE,
             "missing_arguments": self._missing(action, args),
@@ -292,22 +370,33 @@ class SafetyEngine:
     # ------------------------------------------------------------ SF-04
     def set_protected_regions(self, regions: Optional[Sequence[str]] = None, object_id: Optional[str] = None,
                               whole_object: bool = False, reason: str = "",
-                              clear: bool = False) -> Dict[str, Any]:
-        """Make regions (or a whole object) immutable for mutating actions."""
+                              clear: bool = False, scope="material+geometry") -> Dict[str, Any]:
+        """Make regions (or a whole object) immutable for mutating actions.
+
+        ``scope`` names what the protection covers: ``material``, ``geometry``,
+        ``pose`` or ``all`` (a ``+``/``,`` separated string or a sequence).
+        ``scene_pose`` tools (exploded view, animation) are allowed to move
+        protected rows by policy; the default therefore protects the two asset
+        edit domains only.
+        """
         if clear:
             self.protected.clear()
             return {"protected": []}
+        scopes = _normalize_scope(scope)
         g = self.session.get(object_id)
         regions = list(regions or [])
         if whole_object:
-            self.protected[g.name] = {"object_id": g.name, "whole_object": True, "reason": reason}
+            self.protected[g.name] = {"object_id": g.name, "whole_object": True,
+                                      "reason": reason, "scope": scopes}
         rs = self.session.region_manager.set_for(g.name)
         for name in regions:
             if not rs.exists(name):
                 raise GSBlenderError(f"region {name!r} does not exist", code="not_found")
             rows = np.nonzero(rs.mask(name))[0]
-            self.protected[name] = {"object_id": g.name, "indices": rows.tolist(), "reason": reason}
+            self.protected[name] = {"object_id": g.name, "indices": rows.tolist(),
+                                    "reason": reason, "scope": scopes}
         return {"protected": sorted(self.protected),
+                "scope": scopes,
                 "gaussians": int(sum(len(v.get("indices", [])) for v in self.protected.values()))}
 
     # ------------------------------------------------------------ SF-05
@@ -416,8 +505,8 @@ class SafetyEngine:
             self._approvals[tok] = {"action": action, "args": args or {}, "granted_at": time.time(),
                                     "used": False}
             self._approval_order.append(tok)
-            return {"action": action, "approved": True, "token": tok, "risk": prev["risk"],
-                    "affected": prev["affected"], "reason": reason,
+            return {"action": action, "approved": True, "token": tok, "risk": prev.get("risk", 0.0),
+                    "affected": prev.get("affected", 0), "reason": reason,
                     "message": ("run it with execute_action(action, args, approval=token), or call the "
                                 "tool directly: its own edit claims this token for its rows")}
         out = {"action": action, "approved": False, "risk": prev.get("risk", 0.0),
@@ -524,7 +613,15 @@ class SafetyEngine:
                 if isinstance(v, np.ndarray) and v.ndim >= 1:
                     written.update(int(r) for r in np.nonzero(np.asarray(v).reshape(len(v), -1)
                                                              .any(axis=1))[0].tolist())
+        action_domain = _action_domain(action)
         for name, spec in self.protected.items():
+            # a presentation pose is allowed to move protected rows (G2.3)
+            if action_domain == "pose":
+                continue
+            scope = spec.get("scope") or list(_DEFAULT_SCOPE)
+            if action_domain in ("material", "geometry") and "all" not in scope \
+                    and action_domain not in scope:
+                continue
             rows = set(int(r) for r in spec.get("indices", []))
             if not rows:
                 continue
@@ -552,20 +649,21 @@ class SafetyEngine:
 
     # ------------------------------------------------------------ agent guard
     def check_free_rules(self, action: str, args: Dict[str, Any],
-                         target: Optional[str] = None) -> Dict[str, Any]:
+                         target: Optional[str] = None, *, pose: bool = False) -> Dict[str, Any]:
         """The rules a destructive approval never lifts: protection and scope.
 
         ``target`` is the object the call resolved; the guard reads the
         arguments as they are plus that object, because a partial dict (no
         object, no region) would otherwise judge the selection instead of what
-        the call edits.
+        the call edits.  ``pose`` marks a presentation edit (exploded view,
+        animation): it may move protected rows, but the scope cap still applies.
         """
         if action in self.constraints.get("forbidden_tools", set()):
             raise ValidationError(f"{action} is forbidden by the current constraints", code="forbidden")
         # an edit that names its object keeps it; ``target`` is only the label
         named = args.get("object_id") if isinstance(args.get("object_id"), str) else target
         prev = self.preview_action(action, {"object_id": named, **args})
-        if prev.get("protected_violations"):
+        if prev.get("protected_violations") and not pose:
             raise ValidationError("touches protected region(s): " + ", ".join(prev["protected_violations"]),
                                   code="protected")
         cap = self.constraints.get("max_affected_ratio")
@@ -575,7 +673,7 @@ class SafetyEngine:
         return prev
 
     def guard(self, action: str, args: Dict[str, Any], token: Optional[str] = None,
-              inherited: bool = False, target: Optional[str] = None) -> None:
+              inherited: bool = False, target: Optional[str] = None, *, pose: bool = False) -> None:
         """Raise before a mutating call that breaks the standing rules.
 
         * parameter ranges apply to every mutating call,
@@ -590,6 +688,10 @@ class SafetyEngine:
         check only: protected regions, forbidden tools and scope caps are still
         evaluated for the rows it touches, because the inner edit may widen
         what the outer call does.
+
+        ``pose`` is a presentation edit (exploded view / animation): protected
+        regions do not block the move, but the scope cap and every other rule
+        still apply.
         """
         problems = self.check_parameters(args, target, np.asarray(args.get("indices")) if args.get("indices") is not None else None)
         if problems:
@@ -605,7 +707,7 @@ class SafetyEngine:
             self.approved = True
             return
         # (``inherited`` edits go through the same protected / scope checks)
-        self.check_free_rules(action, args, target)
+        self.check_free_rules(action, args, target, pose=pose)
         if kind != DESTRUCTIVE:
             return
         # a token that is spent but was not reported as spent (``claim_approval``

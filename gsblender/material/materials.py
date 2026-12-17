@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from gsblender.core.gaussian import GaussianObject
+from gsblender.core.gaussian import GaussianObject, rgb_to_sh_dc
 from gsblender.core.pointcloud import build_graph, knn
 from gsblender.core.results import GSBlenderError, TargetNotFound
 
@@ -36,12 +36,34 @@ def _as_rgb(value) -> np.ndarray:
     raise GSBlenderError(f"albedo must be [r, g, b] or a scalar, got {value}", code="bad_albedo")
 
 
+def _fvec(v) -> List[float]:
+    """A vector as JSON-safe floats."""
+    return [float(x) for x in np.asarray(v, dtype=np.float64).reshape(-1)]
+
+
 class MaterialEngine:
     def __init__(self, session):
         self.session = session
         self.brdf_name = "metallic_ggx"
 
     # ------------------------------------------------------------ plumbing
+    def _sync_sh(self, g: GaussianObject, idx: np.ndarray, enabled: bool = True) -> None:
+        """Keep the SH DC term equal to the edited albedo.
+
+        ``render_rgb`` is the delivery path and reads SH; ``render_material_preview``
+        reads albedo.  After a material edit the two used to disagree, so an
+        image "before vs after" proved nothing.  The SH rest term is left alone
+        (it still carries the view-dependent part); only the DC term follows
+        the new base colour.  The write is inside the caller's snapshot, so undo
+        restores both fields.
+        """
+        if not enabled or idx is None or len(idx) == 0:
+            return
+        sh = np.array(g.sh_dc, copy=True)
+        sh[idx] = rgb_to_sh_dc(np.asarray(g.albedo, dtype=np.float32)[idx])
+        g.sh_dc = sh
+        g.metadata["sh_synced_from_albedo"] = True
+
     def _resolve(self, object_id: Optional[str], region_id: Optional[str], indices) -> Tuple[GaussianObject, np.ndarray]:
         g = self.session.get(object_id)
         # what this edit targets, for the safety layer in ``_edit``
@@ -142,7 +164,7 @@ class MaterialEngine:
             "object": g.name,
             "region": region_id,
             "gaussian_count": int(len(idx)),
-            "albedo": mat.albedo[idx].mean(0) if len(idx) else None,
+            "albedo": _fvec(mat.albedo[idx].mean(0)) if len(idx) else None,
             "roughness": float(mat.roughness[idx].mean()) if len(idx) else None,
             "metallic": float(mat.metallic[idx].mean()) if len(idx) else None,
             "brdf": self.brdf_name,
@@ -154,9 +176,9 @@ class MaterialEngine:
         a = g.albedo[idx]
         return {
             "object": g.name, "region": region_id, "count": int(len(idx)),
-            "mean_linear_rgb": a.mean(0) if len(idx) else None,
-            "srgb": _srgb8(a.mean(0)) if len(idx) else None,
-            "median_linear_rgb": np.median(a, axis=0) if len(idx) else None,
+            "mean_linear_rgb": _fvec(a.mean(0)) if len(idx) else None,
+            "srgb": _fvec(_srgb8(a.mean(0))) if len(idx) else None,
+            "median_linear_rgb": _fvec(np.median(a, axis=0)) if len(idx) else None,
         }
 
     def get_roughness(self, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
@@ -245,7 +267,8 @@ class MaterialEngine:
 
     # ------------------------------------------------------- ME-09 .. ME-18
     def set_albedo(self, albedo, indices=None, object_id: Optional[str] = None,
-                   region_id: Optional[str] = None, scale: float = 1.0) -> Dict[str, Any]:
+                   region_id: Optional[str] = None, scale: float = 1.0,
+                   sync_sh: bool = True) -> Dict[str, Any]:
         """ME-09: set base colour; ``scale`` multiplies the per-gaussian albedo."""
         g, idx = self._resolve(object_id, region_id, indices)
         rgb = _as_rgb(albedo)
@@ -268,25 +291,13 @@ class MaterialEngine:
                 a[idx] = rgb
                 rgb_eff = rgb
             g.albedo = a
-            # keep the RGB render in step: an asset without a view-dependent
-            # term (``sh_rest`` empty, or near-zero coefficients) is shown from
-            # its DC term, so that term follows the albedo.  With real ``f_rest``
-            # data the render is a trained field and the albedo render
-            # (``render_material_preview``) is what shows this edit.
-            from gsblender.core.gaussian import rgb_to_sh_dc
-
-            rest = np.asarray(g.sh_rest)
-            near_constant = rest.size == 0 or float(np.abs(rest).max(initial=0.0)) < 0.05
-            if not near_constant:
-                g.metadata["sh_stale_after_albedo"] = True
-            else:
-                sh = g.sh_dc.copy()
-                # DC term of a flat colour c is (c - 0.5) / SH_C0
-                sh[idx] = rgb_to_sh_dc(a[idx])
-                g.sh_dc = sh
+            # The delivery render reads SH, the material preview reads albedo.
+            # A base-colour edit must move both, or before/after RGB is blind.
+            self._sync_sh(g, idx, enabled=sync_sh)
             g.metadata["albedo_source"] = "edited"
             g.metadata["material_status"] = "edited"
-            return {"updated": int(len(idx)), "albedo": np.round(np.asarray(rgb_eff), 4).tolist(), "scale": scale}
+            return {"updated": int(len(idx)), "albedo": np.round(np.asarray(rgb_eff), 4).tolist(),
+                    "scale": scale, "sync_sh": bool(sync_sh)}
 
         return self._edit("set_albedo", self._region_target(g.name, region_id), {"indices": idx, "albedo": rgb}, fn)
 
@@ -325,7 +336,8 @@ class MaterialEngine:
     def set_material(self, target: str = "region", region_id: Optional[str] = None, albedo=None,
                      roughness=None, metallic=None, indices=None, object_id: Optional[str] = None,
                      preserve_boundary: bool = True, albedo_scale: Optional[float] = None,
-                     roughness_scale: Optional[float] = None, metallic_scale: Optional[float] = None) -> Dict[str, Any]:
+                     roughness_scale: Optional[float] = None, metallic_scale: Optional[float] = None,
+                     sync_sh: bool = True) -> Dict[str, Any]:
         """ME-12: set a complete material in one call (target: region | selection | gaussian | indices).
 
         ``target`` decides what ``indices`` means, so it is honoured, not
@@ -379,6 +391,10 @@ class MaterialEngine:
                 m = np.array(g.metallic, copy=True)  # copy: in-place edit below
                 m[idx] = np.clip(m[idx] * float(metallic_scale), 0, 1)
                 g.metallic = m
+            # A material replacement must be visible in the delivery render,
+            # not only in the albedo preview: the SH DC term follows albedo.
+            if albedo is not None or albedo_scale is not None:
+                self._sync_sh(g, idx, enabled=sync_sh)
             g.metadata["material_status"] = "edited"
             if region_id and preserve_boundary:
                 g.metadata.setdefault("edited_regions", {})
@@ -388,18 +404,14 @@ class MaterialEngine:
                 }
             return {"updated": int(len(idx)), "target": target, "region": region_id,
                     "albedo": None if albedo is None else _as_rgb(albedo).tolist(),
-                    "roughness": roughness, "metallic": metallic}
+                    "roughness": roughness, "metallic": metallic, "sync_sh": bool(sync_sh)}
 
-        before = self.session.actions.snapshot()
-        out = fn()
-        rec = self.session.actions.commit(
-            "set_material", self._region_target(g.name, region_id), {"indices": idx, "target": target}, before, indices=idx)
-        out["action_id"] = rec.action_id
-        out["state_version"] = self.session.version
-        return out
+        return self._edit("set_material", self._region_target(g.name, region_id),
+                          {"indices": idx, "target": target, "region_id": region_id}, fn)
 
     def set_material_range(self, field: str, low: float, high: float, indices=None,
-                           object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+                           object_id: Optional[str] = None, region_id: Optional[str] = None,
+                           sync_sh: bool = True) -> Dict[str, Any]:
         """ME-13: rescale a parameter into a target range."""
         g, idx = self._resolve(object_id, region_id, indices)
         vals = np.asarray(getattr(g, field))[idx]
@@ -413,12 +425,15 @@ class MaterialEngine:
             arr = np.array(getattr(g, field))
             arr[idx] = np.clip(new, 0, 1) if field in ("roughness", "metallic") else new
             setattr(g, field, arr)
+            if field == "albedo":
+                self._sync_sh(g, idx, enabled=sync_sh)
             return {"updated": int(len(idx)), "field": field, "range": [low, high]}
 
         return self._edit("set_material_range", self._region_target(g.name, region_id), {"indices": idx, "field": field}, fn)
 
     def adjust_material(self, field: str = "roughness", delta: float = 0.0, scale: float = 1.0,
-                        indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None) -> Dict[str, Any]:
+                        indices=None, object_id: Optional[str] = None, region_id: Optional[str] = None,
+                        sync_sh: bool = True) -> Dict[str, Any]:
         """ME-14: relative change ``v -> clamp(v * scale + delta)``."""
         g, idx = self._resolve(object_id, region_id, indices)
 
@@ -426,6 +441,8 @@ class MaterialEngine:
             arr = np.array(getattr(g, field))
             arr[idx] = np.clip(arr[idx] * scale + delta, 0, 1)
             setattr(g, field, arr)
+            if field == "albedo":
+                self._sync_sh(g, idx, enabled=sync_sh)
             return {"updated": int(len(idx)), "field": field, "scale": scale, "delta": delta}
 
         return self._edit("adjust_material", self._region_target(g.name, region_id), {"indices": idx, "field": field}, fn)
@@ -444,6 +461,7 @@ class MaterialEngine:
             a = np.array(g_dst.albedo)
             a[idx_dst] = mat["albedo"]
             g_dst.albedo = a
+            self._sync_sh(g_dst, idx_dst)
             r = np.array(g_dst.roughness)
             r[idx_dst] = mat["roughness"]
             g_dst.roughness = r
@@ -476,6 +494,7 @@ class MaterialEngine:
             a = np.array(g.albedo, copy=True)
             a[idx] = mix["albedo"]
             g.albedo = a
+            self._sync_sh(g, idx)
             r = np.array(g.roughness, copy=True)
             r[idx] = mix["roughness"]
             g.roughness = r
@@ -505,6 +524,7 @@ class MaterialEngine:
             g.albedo = a
             g.roughness = r
             g.metallic = m
+            self._sync_sh(g, np.arange(g.count, dtype=np.int64))
             return {"normalized": int(len(idx)), "range": target_range}
 
         # a whole-scene pass rewrites every row: say so (it declares this call's
@@ -811,6 +831,7 @@ class MaterialEngine:
                 est = np.clip(est * (1.0 - np.clip(obs["gloss"][idx], 0, 1))[:, None], 0.0, 1.0)
             a[idx[seen]] = est[seen]
             g.albedo = a
+            self._sync_sh(g, idx[seen])
             g.metadata["albedo_source"] = "delit_multiview"
             conf = np.array(g.metadata.get("material_confidence", np.ones(g.count, dtype=np.float32)), dtype=np.float32)
             conf[idx[seen]] = np.clip(0.5 + 0.5 * np.clip(obs["cosine"][idx[seen]], 0, 1), 0, 1)

@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from gsblender.core.results import GSBlenderError, ToolResult
 from gsblender.core.session import Session, SessionConfig
+from gsblender.perception.image_io import ImageIO
 
 #: The platform conventions.  Agent runs on the kettle, mallard and hole-fill
 #: experiments each spent time re-deriving these from the code (and got the
@@ -85,8 +86,11 @@ class GSBlender:
     # ------------------------------------------------------------ lifecycle
     def load_asset(self, path, name: Optional[str] = None, representation: Optional[str] = None) -> Dict[str, Any]:
         g = self.session.load(path, name, representation=representation)
+        lo, hi = g.bounds()
+        regions = self.list_regions(g.name).get("regions", [])
         return {"object": g.name, "representation": g.representation, "gaussian_count": g.count,
-                "bounds": g.bounds(), "source": str(path)}
+                "bounds": [lo.tolist(), hi.tolist()], "source": str(path),
+                "regions": regions, "available_regions": regions}
 
     def save_asset(self, object_id: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None,
                    sidecar: bool = True) -> Dict[str, Any]:
@@ -112,6 +116,47 @@ class GSBlender:
 
     def tool_catalogue(self, group: Optional[str] = None, layer: Optional[str] = None) -> List[Dict[str, Any]]:
         return tool_specs(group, layer)
+
+    def tool_contract(self, name: Optional[str] = None) -> Any:
+        """The machine-consumable tool contract (M2).
+
+        With ``name``, one tool's entry; without, the whole contract keyed by
+        tool name.  Entries carry parameter JSON Schema, side-effect flags,
+        risk, stage and aliases, so a consumer does not have to reflect
+        Python signatures or keep its own name-mapping table.
+        """
+        from gsblender.agent_interface.tool_contract import contract, contract_entry, resolve
+
+        if name is None:
+            return contract()
+        canonical = resolve(name)
+        return contract_entry(canonical, TOOL_SPECS[canonical], getattr(GSBlender, canonical, None))
+
+    @staticmethod
+    def resolve_tool(name: str) -> str:
+        """Canonical tool name for an alias (``render_view`` -> ``render_rgb``)."""
+        from gsblender.agent_interface.tool_contract import resolve
+
+        return resolve(name)
+
+    def health_check(self) -> Dict[str, Any]:
+        """What version of what this process is, for a harness to record.
+
+        The three numbers are deliberately separate: ``package_version`` moves
+        with every release, ``contract_version`` only when the tool catalogue's
+        shape changes in a way consumers must notice, and
+        ``data_format_version`` only when asset loading/saving changes.
+        """
+        from gsblender._version import CONTRACT_VERSION, DATA_FORMAT_VERSION, __version__
+
+        return self.session.write_environment({
+            "package_version": __version__,
+            "contract_version": CONTRACT_VERSION,
+            "data_format_version": DATA_FORMAT_VERSION,
+            "tool_count": len(TOOL_SPECS),
+            "blender": bool(getattr(self.session, "blender", None)),
+            "workdir": str(self.session.session_dir),
+        })
 
     @staticmethod
     def conventions() -> Dict[str, str]:
@@ -144,8 +189,59 @@ class GSBlender:
     def get_gaussian_normal(self, object_id=None): return self.session.get_gaussian_normal(object_id)
     def get_gaussian_material(self, object_id=None, region_id=None): return self.session.get_gaussian_material(object_id, region_id)
 
+    def observe_asset(self, object_id=None, include_image=False, resolution=256):
+        """SU-17: one read that replaces the four-call opening observation.
+
+        A run used to call ``get_object_info`` + ``get_gaussian_statistics`` +
+        ``list_regions`` + ``render_rgb`` before it could plan anything
+        (84 of 351 calls in the EXP2 run).  This returns the same facts in one
+        envelope; ``include_image`` adds a small JSON-safe RGB preview.
+        """
+        g = self.session.get(object_id)
+        out = {
+            "object": g.name,
+            "info": self.get_object_info(g.name),
+            "statistics": self.get_gaussian_statistics(g.name),
+            "regions": self.list_regions(g.name),
+            "cameras": self.list_cameras(g.name),
+            "lighting": self.get_scene_lighting(),
+            "material": self.get_gaussian_material(g.name),
+        }
+        if include_image:
+            out["preview"] = self.render_rgb(
+                object_id=g.name, format="array", resolution=resolution
+            )
+        return out
+
     # ------------------------------------------------------------------ CO
     def get_camera_info(self, camera_id=None): return self.session.views.cameras.get_camera_info(camera_id)
+    def list_cameras(self, object_id=None):
+        """CO-29: every camera in the session, so a plan never has to guess a name."""
+        return self.session.views.cameras.list_cameras(object_id)
+    def list_scene_presets(self):
+        """SCN-03: the display rigs ``compose_product_scene`` / ``render_scene_variants`` accept."""
+        from gsblender.delivery.engine import SCENE_PRESETS
+
+        return {"presets": sorted(SCENE_PRESETS), "detail": {
+            name: {"environment": spec["environment"], "intensity": spec["intensity"],
+                   "background": spec["background"]}
+            for name, spec in SCENE_PRESETS.items()
+        }}
+    def list_studio_shots(self):
+        """SCN-04: the named shots a product scene can frame."""
+        from gsblender.delivery.engine import STUDIO_SHOTS
+
+        return {"shots": sorted(STUDIO_SHOTS),
+                "detail": {name: {"azimuth_deg": value[0], "elevation_deg": value[1]}
+                           for name, value in STUDIO_SHOTS.items()}}
+    def list_export_platforms(self):
+        """EX-03: the platform keys ``export_platform_package`` accepts."""
+        return {"platforms": ["web", "blender", "offline"]}
+    def list_environment_presets(self):
+        """CO-30: the lighting presets ``set_environment`` accepts."""
+        from gsblender.renderer.environment import PRESETS
+
+        return {"presets": list(PRESETS), "active": self.session.environment.env.name}
     def set_camera_pose(self, position=None, target=None, camera_id=None, fov_x_deg=None, resolution=None, up=None):
         return self.session.views.cameras.set_camera_pose(position, target, up, camera_id, fov_x_deg, resolution)
     def orbit_camera(self, delta_azimuth=0.0, delta_elevation=0.0, pivot=None, camera_id=None, object_id=None):
@@ -184,23 +280,108 @@ class GSBlender:
             cams = [self.session.views.get_camera(camera_id)]
         return self.session.perception.get_view_visibility(object_id, cams)
 
-    def render_rgb(self, camera_id=None, object_id=None): return self._channel("rgb", camera_id, object_id)
-    def render_depth(self, camera_id=None, object_id=None): return self._channel("depth", camera_id, object_id)
-    def render_normal(self, camera_id=None, object_id=None): return self._channel("normal", camera_id, object_id)
-    def render_alpha(self, camera_id=None, object_id=None): return self._channel("alpha", camera_id, object_id)
-    def render_albedo(self, camera_id=None, object_id=None): return self._channel("albedo", camera_id, object_id)
-    def render_roughness(self, camera_id=None, object_id=None): return self._channel("roughness", camera_id, object_id)
-    def render_metallic(self, camera_id=None, object_id=None): return self._channel("metallic", camera_id, object_id)
-    def render_gaussian_id(self, camera_id=None, object_id=None): return self._channel("gaussian_id", camera_id, object_id)
-    def render_region_id(self, camera_id=None, object_id=None): return self._channel("region_id", camera_id, object_id)
-    def render_visibility(self, camera_id=None, object_id=None): return self._channel("visibility", camera_id, object_id)
+    def render_rgb(self, camera_id=None, object_id=None, **kw): return self._channel("rgb", camera_id, object_id, **kw)
+    def render_depth(self, camera_id=None, object_id=None, **kw): return self._channel("depth", camera_id, object_id, **kw)
+    def render_normal(self, camera_id=None, object_id=None, **kw): return self._channel("normal", camera_id, object_id, **kw)
+    def render_alpha(self, camera_id=None, object_id=None, **kw): return self._channel("alpha", camera_id, object_id, **kw)
+    def render_albedo(self, camera_id=None, object_id=None, **kw): return self._channel("albedo", camera_id, object_id, **kw)
+    def render_roughness(self, camera_id=None, object_id=None, **kw): return self._channel("roughness", camera_id, object_id, **kw)
+    def render_metallic(self, camera_id=None, object_id=None, **kw): return self._channel("metallic", camera_id, object_id, **kw)
+    def render_gaussian_id(self, camera_id=None, object_id=None, **kw): return self._channel("gaussian_id", camera_id, object_id, **kw)
+    def render_region_id(self, camera_id=None, object_id=None, **kw): return self._channel("region_id", camera_id, object_id, **kw)
+    def render_visibility(self, camera_id=None, object_id=None, **kw): return self._channel("visibility", camera_id, object_id, **kw)
 
-    def _channel(self, channel: str, camera_id=None, object_id=None) -> Dict[str, Any]:
+    def _channel(self, channel: str, camera_id=None, object_id=None, format=None, resolution=None,
+                 save_as=None) -> Dict[str, Any]:
+        """Render one AOV.
+
+        ``format`` picks what comes back -- ``"png"`` (8-bit, viewable),
+        ``"exr"`` (linear HDR) or ``"array"`` (a list, so the result stays
+        JSON-encodable) -- and is also the format ``save_as`` is written in.
+        Without it the historical behaviour holds: every channel is written as
+        its native artifact and the dict carries the file paths.
+
+        ``render_*`` used to hand back only ``files``, which forced every
+        consumer (Harness, Benchmark) to decode EXR itself to look at a pixel.
+        """
         cam = self.session.views.get_camera(camera_id)
+        res = None
+        if resolution is not None:
+            res = int(resolution[0]) if isinstance(resolution, (list, tuple)) else int(resolution)
+        if res:
+            # render at the requested size; the session camera is left as it was
+            cam = cam.copy()
+            cam.width = cam.height = int(res)
         chs = [channel] + (["gaussian_id"] if channel in ("albedo", "roughness", "metallic", "region_id", "normal") else [])
+        if format is not None:
+            allowed = ("png", "exr", "array")
+            if format not in allowed:
+                raise GSBlenderError(f"unknown format {format!r}; expected one of {allowed}", code="bad_option")
         obs = self.session.perception.render(cam, object_id, channels=chs, save=False)
-        self.session.perception.save_observation(obs, prefix=f"{channel}_{cam.name}")
-        return obs.describe()
+        lighting = self.session.get_scene_lighting()
+        if format is None:
+            self.session.perception.save_observation(obs, prefix=f"{channel}_{cam.name}")
+            out = obs.describe()
+            out["lighting"] = lighting
+            # the same keys as the explicit-format path, so a caller can read
+            # ``image_path`` without branching on whether format was passed
+            out["image_path"] = (out.get("files") or {}).get(channel)
+            out["image_array"] = None
+            out["format"] = None
+            out["resolution"] = [cam.width, cam.height]
+            return out
+        out: Dict[str, Any] = obs.describe()
+        out["lighting"] = lighting
+        img = obs.maps[channel]
+        if format == "array":
+            # float64 list, not ndarray: the result must survive json.dumps
+            out["image_array"] = np.asarray(img, dtype=np.float64).tolist()
+            out["image_path"] = None
+        else:
+            path = Path(save_as) if save_as else self.session.artifact_dir("views") / f"{channel}_{cam.name}.{format}"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shown = img
+            if format == "png":
+                # the same gamma the default path applies, so a PNG here
+                # matches the PNG the default path writes
+                if channel in ("rgb", "albedo"):
+                    shown = np.clip(img, 0, 1) ** (1 / 2.2)
+                elif channel == "normal":
+                    shown = np.clip(img, 0, 1)
+            ImageIO.save(path, shown, kind=channel)
+            out["image_path"] = str(path)
+            out["image_array"] = None
+        out["format"] = format
+        out["resolution"] = [cam.width, cam.height]
+        return out
+
+    def render_orbit(self, object_id=None, views=4, resolution=256, channel="rgb", format="png",
+                     elevation_deg=20.0, radius=None):
+        """Render ``views`` evenly spaced turntable frames in one call.
+
+        The comparison view a review or a Benchmark roll-out wants: one call,
+        frames that all share a resolution and a lighting setup, and -- with
+        ``format`` -- no EXR decoding on the caller's side.
+        """
+        g = self.session.get(object_id)
+        n = max(int(views), 1)
+        res = int(resolution)
+        cams = self.session.views.cameras.generate_orbit_views(
+            object_id=g.name, num_views=n, elevation=elevation_deg,
+            radius=radius, resolution=(res, res))
+        frames = []
+        for cam in cams:
+            out = self._channel(channel, cam.name, g.name, format=format, resolution=res)
+            out["azimuth_deg"] = float(cam.metadata.get("azimuth", 0.0))
+            frames.append(out)
+        return {
+            "object": g.name,
+            "views": n,
+            "resolution": [res, res],
+            "cameras": [c.name for c in cams],
+            "lighting": self.session.get_scene_lighting(),
+            "frames": frames,
+        }
 
     def inspect_pixel(self, x: int, y: int, camera_id=None, object_id=None):
         custom = self.session.views.get_camera(camera_id)
@@ -230,6 +411,14 @@ class GSBlender:
         return self.session.selection.select_by_brush(center, radius, object_id, camera_id, mode, depth_tolerance, add)
     def select_by_region_id(self, region_id, object_id=None, add=False):
         return self.session.selection.select_by_region_id(region_id, object_id, add)
+    def select_by_region_name(self, region_name, object_id=None, add=False):
+        """GS-12: the name-first spelling of ``select_by_region_id``.
+
+        A Benchmark asset (and a plan written against one) names its regions
+        ``seat``/``leg_fl``; ``region_id`` accepts the name too, but a caller
+        that reads ``region_names`` should not have to learn that.
+        """
+        return self.session.selection.select_by_region_id(region_name, object_id, add)
     def select_by_image_embedding(self, prompt, embedder, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
         return self.session.selection.select_by_image_embedding(prompt, object_id, camera_id, embedder, cameras, threshold, add)
     def select_by_text_prompt(self, prompt, embedder, object_id=None, camera_id=None, cameras=None, threshold=0.5, add=False):
@@ -293,6 +482,14 @@ class GSBlender:
         splits default to two, a connectivity split to as many islands as the
         region holds."""
         return self.session.region_manager.split_region(name, split_method, num_parts, k, object_id)
+    def auto_regions(self, object_id=None, strategy="connectivity", count=8, prefix="auto", min_points=16, replace=False):
+        """GS-18b: regions for an asset that arrived without any.
+
+        ``strategy`` is ``connectivity`` (separate parts), ``position`` (slices
+        along the principal axis) or ``color`` (k-means in albedo/roughness/
+        metallic space).
+        """
+        return self.session.region_manager.auto_regions(object_id, strategy, count, prefix, min_points, replace)
     def delete_region(self, region_id, object_id=None): return self.session.region_manager.delete_region(region_id, object_id)
     def rename_region(self, region_id=None, new_name=None, object_id=None, *, old_id=None, new_id=None):
         """GS-20: rename a region.  ``old_id`` / ``new_id`` are the catalogue-style
@@ -322,27 +519,31 @@ class GSBlender:
         """ME-14: confidence statistics; ``available=False`` before any pass wrote one."""
         return self.session.materials.get_material_uncertainty(object_id, region_id)
 
-    def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0):
-        return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale)
+    def set_albedo(self, albedo, indices=None, object_id=None, region_id=None, scale=1.0, sync_sh=True):
+        return self.session.materials.set_albedo(albedo, indices, object_id, region_id, scale, sync_sh)
     def set_roughness(self, roughness, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_roughness(roughness, indices, object_id, region_id, scale)
     def set_metallic(self, metallic, indices=None, object_id=None, region_id=None, scale=1.0):
         return self.session.materials.set_metallic(metallic, indices, object_id, region_id, scale)
     def set_material(self, target="region", region_id=None, albedo=None, roughness=None, metallic=None,
                      indices=None, object_id=None, albedo_scale=None, roughness_scale=None,
-                     metallic_scale=None) -> Dict[str, Any]:
+                     metallic_scale=None, sync_sh=True, preserve_boundary=True) -> Dict[str, Any]:
         """ME-12: set a material.  Scalar values or per-channel ``*_scale`` multipliers
         (relative to the reconstructed map, e.g. ``roughness_scale=1.3`` makes the
-        whole surface 30 % rougher)."""
+        whole surface 30 % rougher).  ``sync_sh`` makes the delivery render follow an
+        albedo edit; it is on by default."""
         return self.session.materials.set_material(target, region_id, albedo, roughness, metallic,
                                                    indices, object_id,
                                                    albedo_scale=albedo_scale,
                                                    roughness_scale=roughness_scale,
-                                                   metallic_scale=metallic_scale)
-    def set_material_range(self, field, low, high, indices=None, object_id=None, region_id=None):
-        return self.session.materials.set_material_range(field, low, high, indices, object_id, region_id)
-    def adjust_material(self, field="roughness", delta=0.0, scale=1.0, indices=None, object_id=None, region_id=None):
-        return self.session.materials.adjust_material(field, delta, scale, indices, object_id, region_id)
+                                                   metallic_scale=metallic_scale,
+                                                   sync_sh=sync_sh,
+                                                   preserve_boundary=preserve_boundary)
+    def set_material_range(self, field, low, high, indices=None, object_id=None, region_id=None, sync_sh=True):
+        return self.session.materials.set_material_range(field, low, high, indices, object_id, region_id, sync_sh)
+    def adjust_material(self, field="roughness", delta=0.0, scale=1.0, indices=None, object_id=None, region_id=None,
+                        sync_sh=True):
+        return self.session.materials.adjust_material(field, delta, scale, indices, object_id, region_id, sync_sh)
     def copy_material(self, source_region_id=None, target_region_id=None, object_id=None, source_object_id=None):
         return self.session.materials.copy_material(source_region_id, target_region_id, object_id=object_id, source_object_id=source_object_id)
     def assign_material(self, material, region_id, object_id=None): return self.session.materials.assign_material(material, region_id, object_id)
@@ -378,10 +579,15 @@ class GSBlender:
         """MW-02: estimate, make physical and write one material per region (registered as ``materials``)."""
         return self.session.workflow.reconstruct_materials(object_id, components=components, views=views,
                                                            smooth=smooth, clip=clip)
-    def verify_material_fit(self, object_id=None, components=None, before=None, threshold=0.06, target=None):
-        """MW-03: coherence, physical range and what moved since ``capture_material_state``."""
+    def verify_material_fit(self, object_id=None, components=None, before=None, threshold=0.06, target=None,
+                            regions=None):
+        """MW-03: coherence, physical range and what moved since ``capture_material_state``.
+
+        ``regions`` verifies named material regions directly; omitting it
+        keeps the component-segmentation behaviour.
+        """
         return self.session.workflow.verify_material_fit(object_id, components=components, before=before,
-                                                         threshold=threshold, target=target)
+                                                         threshold=threshold, target=target, regions=regions)
     def capture_material_state(self, object_id=None):
         """MW-03 helper: the material fields before a write, to pass to ``verify_material_fit``."""
         return self.session.workflow.capture_material_state(object_id)
@@ -416,6 +622,57 @@ class GSBlender:
             elevations=elevations, remove_specular=remove_specular, min_confidence=min_confidence)
     def estimate_roughness(self, region_id=None, object_id=None): return self.session.materials.estimate_roughness(region_id, object_id)
     def estimate_metallic(self, region_id=None, object_id=None): return self.session.materials.estimate_metallic(region_id, object_id)
+
+    def estimate_materials(self, object_id=None, regions=None, include=("albedo", "roughness", "metallic")):
+        """ME-36: estimate several regions in one call.
+
+        The per-region tools are right for a focused edit, but a plan that
+        estimates every region spent 16 calls in the EXP2 pump task and hit a
+        per-step action cap.  This keeps the same edits and returns one result
+        per region, so the caller's step count stays constant.
+        """
+        g = self.session.get(object_id)
+        if regions is None:
+            listing = self.list_regions(g.name).get("regions") or []
+            regions = [item["name"] for item in listing if item.get("kind") == "material"]
+        if not regions:
+            regions = [None]
+        wanted = tuple(str(item) for item in include)
+        out: Dict[str, Any] = {"object": g.name, "regions": {}}
+        for region in regions:
+            key = str(region) if region is not None else "asset"
+            result: Dict[str, Any] = {}
+            if "albedo" in wanted:
+                result["albedo"] = self.estimate_albedo(region, g.name)
+            if "roughness" in wanted:
+                result["roughness"] = self.estimate_roughness(region, g.name)
+            if "metallic" in wanted:
+                result["metallic"] = self.estimate_metallic(region, g.name)
+            out["regions"][key] = result
+        out["updated_regions"] = len(out["regions"])
+        return out
+
+    def set_material_many(self, regions, albedo=None, roughness=None, metallic=None, object_id=None,
+                          sync_sh=True, preserve_boundary=True):
+        """ME-37: apply one material to several regions in one call.
+
+        Each region is still a separate action-log record (undo stays per
+        region), but the caller spends one tool call instead of one per region.
+        """
+        g = self.session.get(object_id)
+        rows = list(regions or [])
+        if not rows:
+            raise GSBlenderError("set_material_many needs at least one region", code="bad_argument")
+        out: Dict[str, Any] = {"object": g.name, "regions": {}, "updated": 0}
+        for region in rows:
+            result = self.set_material(
+                target="region", region_id=str(region), object_id=g.name,
+                albedo=albedo, roughness=roughness, metallic=metallic,
+                sync_sh=sync_sh, preserve_boundary=preserve_boundary,
+            )
+            out["regions"][str(region)] = result
+            out["updated"] += int(result.get("updated") or 0)
+        return out
     def reconstruct_material(self, object_id=None, region_id=None, use_prior=True, iterations=2, smooth=True):
         """ME-31 with its multi-view observation pass prepared up front.
 
@@ -484,6 +741,21 @@ class GSBlender:
                                                         max_added_ratio, verify)
     def measure_surface_coverage(self, object_id=None, cameras=None, num_views=24, elevations=None,
                                  resolution=1024, alpha_threshold=0.999, spread=0):
+        # Named elevations are how a plan says "front / side / top"; the
+        # coverage metric works in degrees.  Accept both instead of letting a
+        # string reach float().
+        named = {"front": 0.0, "side": 10.0, "back": 15.0, "top": 75.0, "bottom": -60.0}
+        if isinstance(elevations, str):
+            parts = [p.strip().lower() for p in elevations.replace(";", ",").split(",") if p.strip()]
+            unknown = [p for p in parts if p not in named]
+            if unknown:
+                raise GSBlenderError(
+                    f"unknown elevation name(s) {unknown}; use {sorted(named)} or degrees",
+                    code="invalid_enum", detail={"allowed": sorted(named)},
+                )
+            elevations = [named[p] for p in parts]
+        elif isinstance(elevations, (list, tuple)) and any(isinstance(e, str) for e in elevations):
+            elevations = [named.get(str(e).lower(), e) for e in elevations]
         return self.session.geometry.measure_surface_coverage(object_id, cameras, num_views, elevations,
                                                              resolution, alpha_threshold, spread)
     def validate_material_geometry(self, region_id=None, object_id=None):
@@ -516,7 +788,22 @@ class GSBlender:
     def get_render_statistics(self): return self.session.pipeline.get_render_statistics()
 
     def get_environment(self): return self.session.environment.get_environment()
-    def set_environment(self, preset=None, hdri=None, intensity=None): return self.session.environment.set_environment(preset, hdri, intensity)
+    def set_environment(self, preset=None, hdri=None, intensity=None):
+        """PR-11: switch preset or HDRI file.
+
+        A task often writes ``hdri="overcast"`` meaning the procedural
+        ``outdoor`` rig, not a file.  Treat a non-file name as a preset instead
+        of failing with ``HDRI not found``.
+        """
+        if isinstance(hdri, str) and hdri and not Path(hdri).expanduser().is_file():
+            preset = preset or hdri
+            hdri = None
+        if isinstance(preset, str):
+            preset = {
+                "overcast": "outdoor", "hdri_overcast": "outdoor", "showroom": "studio",
+                "studio_white": "studio", "studio_dark": "studio", "warm": "studio",
+            }.get(preset.lower(), preset)
+        return self.session.environment.set_environment(preset, hdri, intensity)
     def rotate_environment(self, degrees): return self.session.environment.rotate_environment(degrees)
     def set_environment_intensity(self, intensity): return self.session.environment.set_environment_intensity(intensity)
     def set_direct_light(self, index=0, strength=None, color=None, temperature=None, position=None, size=None, add=None):
@@ -578,8 +865,10 @@ class GSBlender:
     def evaluate_albedo(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_albedo(region_id, object_id)
     def evaluate_roughness(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_roughness(region_id, object_id)
     def evaluate_metallic(self, region_id=None, object_id=None): return self.session.evaluator.evaluate_metallic(region_id, object_id)
-    def evaluate_material_consistency(self, region_id=None, object_id=None):
-        return self.session.evaluator.evaluate_material_consistency(region_id, object_id)
+    def evaluate_material_consistency(self, region_id=None, object_id=None, field="roughness",
+                                      sample_stride=None, full=False):
+        return self.session.evaluator.evaluate_material_consistency(
+            region_id, object_id, field, sample_stride, full)
     def evaluate_material_boundary(self, region_id, other_region_id=None, object_id=None):
         return self.session.evaluator.evaluate_material_boundary(region_id, other_region_id, object_id)
     def evaluate_material_plausibility(self, region_id=None, object_id=None):
@@ -641,6 +930,26 @@ class GSBlender:
         return self.session.control.reset_budget(budget)
     def verify_action(self, action_id=None, checks=None): return self.session.control.verify_action(action_id, checks)
 
+    def _auto_prepare(self, action: str, args: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Satisfy idempotent preconditions the contract marks ``auto_run``.
+
+        Only ``components`` is auto-filled today: decomposition is
+        deterministic and does not edit gaussian rows, so a tool that needs a
+        component tree can build it instead of refusing.  Preconditions that
+        need an argument (a path, a payload) are never auto-filled.
+        """
+        from gsblender.agent_interface.tool_contract import PRECONDITIONS
+
+        conditions = PRECONDITIONS.get(action) or ()
+        if not any(c.get("auto_run") and c.get("state") == "components" for c in conditions):
+            return []
+        g = self.session.get(args.get("object_id"))
+        if self.list_components(g.name)["components"]:
+            return []
+        out = self.decompose_components(object_id=g.name)
+        return [{"tool": "decompose_components", "object": g.name,
+                 "components": int(out.get("components") or len(out.get("parts") or []))}]
+
     def execute_action(self, action: str, args: Optional[Dict[str, Any]] = None, verify=None,
                        approval: Optional[str] = None) -> ToolResult:
         """HC-17: run a named tool inside a transaction (commit only when ``verify`` passes).
@@ -660,6 +969,7 @@ class GSBlender:
         if fn is None or action not in TOOL_SPECS:
             raise GSBlenderError(f"unknown action {action!r}", code="unknown_action")
         args = dict(args or {})
+        self._auto_prepare(action, args)
         safety = self.session.safety
         handed = safety.begin_call(action, approval)
         # ``begin_call`` validates and returns the token; keep the raw one for
@@ -708,6 +1018,18 @@ class GSBlender:
     def import_gaussian_asset(self, path, name=None, representation=None, apply_spec=True):
         return self.session.interop.import_gaussian_asset(path, name, representation, apply_spec)
 
+    def load_benchmark_npz(self, path, name=None, create_regions=True):
+        """IO-09: load a Benchmark ``asset.npz`` as written (``xyz``/``sh`` keys).
+
+        ``*_gt`` arrays stay on disk -- only their names are recorded -- and
+        ``region_ids``/``region_names`` become selectable regions.
+        """
+        return self.session.interop.load_benchmark_npz(path, name, create_regions)
+
+    def export_benchmark_npz(self, path, object_id=None):
+        """IO-10: write the Benchmark ``asset.npz`` layout (``xyz``/``sh``/regions)."""
+        return self.session.interop.export_benchmark_npz(path, object_id)
+
     def export_gaussian_asset(self, path=None, object_id=None, format=None, write_spec=True):
         return self.session.interop.export_gaussian_asset(path, object_id, format, write_spec)
 
@@ -739,9 +1061,22 @@ class GSBlender:
         """SC-01: hero / front / back / detail under a named rig, registered as deliverables."""
         return self.session.delivery.compose_product_scene(object_id, preset=preset, shots=shots, width=width,
                                                             height=height, fov_x_deg=fov_x_deg, name=name)
-    def render_scene_variants(self, object_id=None, presets=None, shot="hero", width=512, height=512):
-        """SC-02: the same shot under several rigs; the material must not drift."""
-        return self.session.delivery.render_scene_variants(object_id, presets=presets, shot=shot,
+    def render_scene_variants(self, object_id=None, presets=None, shot="hero", width=512, height=512,
+                              preset=None):
+        """SC-02: the same shot under several rigs; the material must not drift.
+
+        ``preset`` (singular) and lighting names such as ``studio`` /
+        ``showroom`` / ``hdri_overcast`` are accepted and mapped to the display
+        rigs in ``SCENE_PRESETS``; ``list_scene_presets`` reports the canonical
+        names.
+        """
+        names = list(presets or ([preset] if preset is not None else ["studio_white", "studio_dark", "outdoor"]))
+        aliases = {
+            "studio": "studio_white", "showroom": "studio_dark", "hdri_overcast": "outdoor",
+            "overcast": "outdoor", "white": "studio_white", "dark": "studio_dark",
+        }
+        names = [aliases.get(str(name).lower(), str(name)) for name in names]
+        return self.session.delivery.render_scene_variants(object_id, presets=names, shot=shot,
                                                             width=width, height=height)
     def export_platform_package(self, object_id=None, platforms=None, out_dir=None, name=None):
         """EX-01: web / blender / offline files plus one metadata.json and a manifest."""
@@ -774,13 +1109,28 @@ class GSBlender:
         """AN-04: pull components apart, render the exploded and reset views, return the reset animation."""
         return self.session.delivery.build_exploded_view(object_id, explode=explode, offsets=offsets, name=name)
 
-    def publish_deliverable(self, name, payload=None, kind="data", path=None, object_id=None, required=None):
-        """DL-01: register a named result (or a file) of this run."""
-        return self.session.deliverables.publish_deliverable(name, payload, kind=kind, path=path,
-                                                             object_id=object_id, required=required)
+    def publish_deliverable(self, name, payload=None, kind="data", path=None, object_id=None, required=None,
+                            required_fields=None):
+        """DL-01: register a named result (or a file) of this run.
+
+        ``required_fields`` (alias ``required``) names payload fields, not other
+        deliverables; a missing field is refused with ``missing_fields``.
+        """
+        return self.session.deliverables.publish_deliverable(
+            name, payload, kind=kind, path=path, object_id=object_id,
+            required=required, required_fields=required_fields,
+        )
 
     def render_deliverable(self, name, camera=None, lighting=None, object_id=None, save_png=True):
-        """DL-02: render the view and register the image under ``name``."""
+        """DL-02: render the view and register the image under ``name``.
+
+        ``lighting`` accepts a preset name, an environment object, or the task
+        shape ``{name, preset, ambient, lights}``; only the name/preset is used
+        (the renderer builds that rig) instead of passing the dict to
+        ``set_environment`` and failing.
+        """
+        if isinstance(lighting, dict):
+            lighting = lighting.get("preset") or lighting.get("name")
         return self.session.deliverables.render_deliverable(name, camera=camera, lighting=lighting,
                                                             object_id=object_id, save_png=save_png)
 
@@ -1005,8 +1355,9 @@ class GSBlender:
         return self.session.safety.validate_action_scope(action, args, allowed_region,
                                                         allowed_indices, raise_on_violation)
 
-    def set_protected_regions(self, regions=None, object_id=None, whole_object=False, reason="", clear=False):
-        return self.session.safety.set_protected_regions(regions, object_id, whole_object, reason, clear)
+    def set_protected_regions(self, regions=None, object_id=None, whole_object=False, reason="",
+                              clear=False, scope="material+geometry"):
+        return self.session.safety.set_protected_regions(regions, object_id, whole_object, reason, clear, scope)
 
     def set_operation_constraints(self, forbidden_tools=None, max_affected_ratio=None,
                                   param_ranges=None, strict=None, require_approval=None, reset=False):
@@ -1097,8 +1448,37 @@ class GSBlender:
             write_regions=write_regions, extra_seeds=extra_seeds, scale_mode=scale_mode)
 
     def create_component(self, name, indices=None, object_id=None, pivot=None, axis=None, quarter=None,
-                         description=""):
-        """GB-10: define a component from a selection or indices."""
+                         description="", region_ids=None):
+        """GB-10: define a component from a selection, indices or existing regions.
+
+        ``region_ids`` is the shape a plan naturally uses when the asset already
+        has a region segmentation ("promote these regions to components").
+        """
+        if region_ids:
+            g = self.session.get(object_id)
+            rs = self.session.regions.get(g.name)
+            if rs is None:
+                raise GSBlenderError(
+                    f"object {g.name!r} has no regions to promote",
+                    code="missing_precondition",
+                    detail={"missing": ["regions"], "next_tool": "auto_regions",
+                            "hint": "create regions first or pass indices="},
+                )
+            mask = np.zeros(g.count, dtype=bool)
+            unknown = []
+            for rid in region_ids:
+                try:
+                    mask |= rs.mask(rid)
+                except (KeyError, ValueError):
+                    unknown.append(str(rid))
+            if unknown:
+                raise GSBlenderError(
+                    f"unknown region(s) {unknown}",
+                    code="invalid_region",
+                    detail={"unknown": unknown, "known": sorted(rs.material) + sorted(rs.component)},
+                )
+            extra = np.nonzero(mask)[0]
+            indices = extra if indices is None else np.union1d(np.asarray(indices, dtype=np.int64), extra)
         return self.session.surface.create_component(name, indices, object_id, pivot, axis, quarter, description)
 
     def set_component_hierarchy(self, edges=None, object_id=None, parent=None, children=None):
@@ -1111,8 +1491,14 @@ class GSBlender:
         """GB-12: a pivot and a main axis per component."""
         return self.session.surface.estimate_component_pivots(object_id, mode, overrides)
 
-    def detect_assembly_connections(self, object_id=None, max_gap=None, samples=3000):
-        """GB-13: how touching components are attached."""
+    def detect_assembly_connections(self, object_id=None, max_gap=None, samples=3000, tolerance=None):
+        """GB-13: how touching components are attached.
+
+        ``tolerance`` is the word a task uses for ``max_gap``; accept it rather
+        than making the caller learn the catalogue's spelling.
+        """
+        if tolerance is not None and max_gap is None:
+            max_gap = tolerance
         return self.session.surface.detect_assembly_connections(object_id, max_gap, samples)
 
     def plan_disassembly(self, object_id=None, base_hint=None):
@@ -1221,7 +1607,16 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "adaptive_view_sampling": _spec("CO-13", "perception", "views", "sdk", "Add views where the surface is unobserved."),
     "get_view_coverage": _spec("CO-14", "perception", "views", "sdk", "Surface coverage of the current camera set."),
     "get_view_visibility": _spec("CO-15", "perception", "views", "sdk", "Per gaussian visibility across views."),
-    "render_rgb": _spec("CO-16", "perception", "render", "sdk", "RGB image of the current view."),
+    "render_rgb": _spec(
+        "CO-16", "perception", "render", "sdk",
+        "Delivery RGB (lit, SH-based) image of the current view; after a material edit this is the "
+        "before/after evidence channel. render_material_preview is diagnostic only.",
+        params={"camera_id": str, "object_id": str, "format": str, "resolution": int, "save_as": str}),
+    "render_orbit": _spec(
+        "CO-27", "perception", "render", "sdk",
+        "Evenly spaced turntable frames in one call, with pixels or file paths.",
+        params={"object_id": str, "views": int, "resolution": int, "channel": str,
+                "format": str, "elevation_deg": float, "radius": float}),
     "render_depth": _spec("CO-17", "perception", "render", "sdk", "Depth map of the current view."),
     "render_normal": _spec("CO-18", "perception", "render", "sdk", "Normal map of the current view."),
     "render_alpha": _spec("CO-19", "perception", "render", "sdk", "Alpha (coverage) map."),
@@ -1244,6 +1639,7 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "select_by_polygon": _spec("GS-10", "selection", "visual", "sdk", "Select through a screen polygon."),
     "select_by_brush": _spec("GS-11", "selection", "visual", "sdk", "Brush selection (optional depth tolerance)."),
     "select_by_region_id": _spec("GS-12", "selection", "visual", "sdk", "Select a region's gaussians."),
+    "select_by_region_name": _spec("GS-12b", "selection", "visual", "sdk", "Select a region by name."),
     "select_by_image_embedding": _spec("GS-13", "selection", "semantic", "sdk", "Select using an image/text embedding model.", requires="segmentation model"),
     "select_by_text_prompt": _spec("GS-14", "selection", "semantic", "sdk", "Select with a natural language prompt.", requires="text-promptable segmenter"),
     "select_by_reference_image": _spec("GS-15", "selection", "semantic", "sdk", "Select using a reference image.", requires="matching embedder"),
@@ -1251,6 +1647,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "list_regions": _spec("GS-26", "selection", "region", "sdk", "Every region of an object (or of the scene) with what it covers."),
     "merge_regions": _spec("GS-17", "selection", "region", "sdk", "Merge regions."),
     "split_region": _spec("GS-18", "selection", "region", "sdk", "Split a region by connectivity / material / position."),
+    "auto_regions": _spec("GS-18b", "selection", "region", "sdk",
+                          "Build regions for an asset that has none (connectivity/position/color).", mutates=True),
     "delete_region": _spec("GS-19", "selection", "region", "sdk", "Delete a region definition."),
     "rename_region": _spec("GS-20", "selection", "region", "sdk", "Rename a region."),
     "get_region_info": _spec("GS-21", "selection", "region", "sdk", "Region description and hierarchy."),
@@ -1270,7 +1668,9 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "set_albedo": _spec("ME-09", "material", "edit", "sdk", "Set base colour of a region / gaussian set.", mutates=True),
     "set_roughness": _spec("ME-10", "material", "edit", "sdk", "Set roughness.", mutates=True),
     "set_metallic": _spec("ME-11", "material", "edit", "sdk", "Set metallic.", mutates=True),
-    "set_material": _spec("ME-12", "material", "edit", "sdk", "Set albedo + roughness + metallic in one transaction.", mutates=True),
+    "set_material": _spec("ME-12", "material", "edit", "sdk",
+                          "Set albedo + roughness + metallic in one transaction; albedo follows into SH "
+                          "(sync_sh default on), so render_rgb reflects the edit.", mutates=True),
     "set_material_range": _spec("ME-13", "material", "edit", "sdk", "Rescale a parameter into a range.", mutates=True),
     "adjust_material": _spec("ME-14", "material", "edit", "sdk", "Relative adjust (scale + offset).", mutates=True),
     "copy_material": _spec("ME-15", "material", "edit", "sdk", "Copy material between regions.", mutates=True),
@@ -1292,7 +1692,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "reconstruct_materials": _spec("MW-02", "material", "reconstruct", "sdk",
                                    "Estimate, physicalise and write one material per region.", mutates=True),
     "verify_material_fit": _spec("MW-03", "material", "diagnose", "sdk",
-                                 "Coherence, physical range and unchanged rows of a written material set."),
+                                 "Coherence, physical range and unchanged rows of a written material set; "
+                                 "pass regions=[...] to verify named regions directly."),
     "capture_material_state": _spec("MW-03b", "material", "diagnose", "sdk",
                                     "The material fields before a write, for a later verify."),
     "apply_material_spec": _spec("MW-04", "material", "edit", "sdk",
@@ -1338,7 +1739,9 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "validate_material_geometry": _spec("GE-19", "geometry", "validate", "sdk", "Pre-flight checks for a region edit."),
     # Rendering
     "render_current_scene": _spec("PR-01", "rendering", "render", "sdk", "Physically shaded render of the current view."),
-    "render_material_preview": _spec("PR-02", "rendering", "render", "sdk", "Albedo/roughness/metallic preview."),
+    "render_material_preview": _spec(
+        "PR-02", "rendering", "render", "sdk",
+        "Diagnostic albedo/roughness/metallic preview; not delivery RGB (use render_rgb for that)."),
     "render_novel_view": _spec("PR-03", "rendering", "render", "sdk", "Render from a new viewpoint."),
     "render_novel_lighting": _spec("PR-04", "rendering", "render", "sdk", "Render under new lighting."),
     "render_region_closeup": _spec("PR-05", "rendering", "render", "sdk", "High resolution region close-up."),
@@ -1376,7 +1779,9 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "evaluate_albedo": _spec("EV-07", "evaluation", "material", "sdk", "Albedo accuracy (GT) or consistency."),
     "evaluate_roughness": _spec("EV-08", "evaluation", "material", "sdk", "Roughness accuracy (GT) or distribution."),
     "evaluate_metallic": _spec("EV-09", "evaluation", "material", "sdk", "Metallic accuracy (GT) or distribution."),
-    "evaluate_material_consistency": _spec("EV-10", "evaluation", "material", "sdk", "Material smoothness / coherence."),
+    "evaluate_material_consistency": _spec(
+        "EV-10", "evaluation", "material", "sdk", "Material smoothness / coherence.",
+        params={"region_id": str, "object_id": str, "field": str, "sample_stride": int, "full": bool}),
     "evaluate_material_boundary": _spec("EV-11", "evaluation", "material", "sdk", "Material boundary quality."),
     "evaluate_material_plausibility": _spec("EV-12", "evaluation", "material", "sdk", "Physical plausibility (not accuracy)."),
     "evaluate_region_quality": _spec("EV-13", "evaluation", "material", "sdk", "Combined region report."),
@@ -1403,6 +1808,8 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "validate_asset_compatibility": _spec("IO-06", "interop", "validate", "sdk", "Can a consumer's requirements load this asset?"),
     "describe_asset_file": _spec("IO-07", "interop", "validate", "sdk", "Inspect a file without loading it."),
     "get_asset_spec": _spec("IO-08", "interop", "validate", "sdk", "The versioned GSAssetSpec of an object."),
+    "load_benchmark_npz": _spec("IO-09", "interop", "import", "sdk",
+                                "Load a Benchmark asset.npz as written; *_gt stays isolated.", mutates=True),
     # Material graph (plan 2, #8)
     "get_material_node_tree": _spec("NT-01", "material_graph", "read", "sdk", "IR graph of a material (Blender or internal)."),
     "create_material_node": _spec("NT-02", "material_graph", "edit", "sdk", "Add a node to a graph.", mutates=True),
@@ -1440,7 +1847,9 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "preview_action": _spec("SF-01", "safety", "preview", "sdk", "What a call would touch, without running it."),
     "estimate_action_impact": _spec("SF-02", "safety", "preview", "sdk", "Predicted reach and risk score of a call."),
     "validate_action_scope": _spec("SF-03", "safety", "scope", "sdk", "Is the action confined to the declared scope?"),
-    "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk", "Make regions (or an object) immutable.", mutates=True),
+    "set_protected_regions": _spec("SF-04", "safety", "scope", "sdk",
+                                   "Make regions (or an object) immutable; scope=material|geometry|pose|all. "
+                                   "scene_pose tools may still move protected rows.", mutates=True),
     "set_operation_constraints": _spec("SF-05", "safety", "scope", "sdk", "Limits enforced on every mutating call.", mutates=True),
     "request_action_approval": _spec("SF-06", "safety", "approval", "sdk", "Request / grant a one-shot approval token."),
     "verify_postconditions": _spec("SF-07", "safety", "verify", "sdk", "Re-check the committed state after an action."),
@@ -1476,7 +1885,9 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "list_components": _spec("GB-17", "surface", "component", "sdk", "Every component with size, bounds, pivot and parent."),
     # Deliverables
     "publish_deliverable": _spec("DL-01", "deliverables", "deliver", "sdk", "Register a named result (or file) of this run."),
-    "render_deliverable": _spec("DL-02", "deliverables", "deliver", "sdk", "Render the view and register the image under a name."),
+    "render_deliverable": _spec(
+        "DL-02", "deliverables", "deliver", "sdk",
+        "Delivery render: camera/lighting/preset are resolved, the image is registered under a name."),
     "build_report": _spec("DL-03", "deliverables", "deliver", "sdk",
                           "Assemble diagnosis / repairs / remaining and register the report."),
     "deliverable_checklist": _spec("DL-04", "deliverables", "deliver", "sdk",
@@ -1572,6 +1983,30 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     "verify_action": _spec("HC-18", "history", "control", "sdk", "Verify the last action."),
     "reset_operation_budget": _spec("HC-19", "safety", "control", "sdk", "A fresh operation budget: forget the spend, un-stop the run."),
     "begin_iteration": _spec("HC-21", "history", "control", "sdk", "Start an iteration (rollback_iteration / set_iteration_limit act on it)."),
+    # Session lifecycle / discovery / batch conveniences
+    "load_asset": _spec("IO-00", "interop", "import", "sdk",
+                        "Load PLY / NPZ / SPLAT; the report includes the region inventory.", mutates=True),
+    "save_asset": _spec("IO-00b", "interop", "export", "sdk",
+                        "Write the asset and its sidecar (metadata + regions)."),
+    "export_benchmark_npz": _spec("IO-10", "interop", "export", "sdk",
+                                   "Write the Benchmark asset.npz layout (xyz/sh/regions), no GT."),
+    "list_cameras": _spec("CO-29", "perception", "camera", "sdk",
+                          "Every camera in the session and the active one."),
+    "list_environment_presets": _spec("CO-30", "perception", "camera", "sdk",
+                                      "Lighting presets set_environment accepts."),
+    "list_scene_presets": _spec("SCN-03", "delivery", "scene", "sdk",
+                                "Display rigs compose_product_scene / render_scene_variants accept."),
+    "list_studio_shots": _spec("SCN-04", "delivery", "scene", "sdk",
+                               "Named shots a product scene can frame."),
+    "list_export_platforms": _spec("EX-03", "delivery", "export", "sdk",
+                                   "Platform keys export_platform_package accepts."),
+    "observe_asset": _spec("SU-17", "core", "scene", "sdk",
+                           "One opening observation: info, statistics, regions, cameras, lighting, material."),
+    "estimate_materials": _spec("ME-36", "material", "reconstruct", "sdk",
+                                "Estimate albedo / roughness / metallic for several regions in one call.",
+                                mutates=True),
+    "set_material_many": _spec("ME-37", "material", "edit", "sdk",
+                               "Apply one material to several regions in one call.", mutates=True),
 }
 
 TOOL_BY_ID = {v["id"]: k for k, v in TOOL_SPECS.items()}

@@ -20,17 +20,16 @@ inside Blender's Python without extra packages.
 
 from __future__ import annotations
 
-import inspect
 import json
 import threading
-import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 import numpy as np
 
-from gsblender.agent_interface.python_sdk import TOOL_SPECS, GSBlender, tool_specs
+from gsblender.agent_interface.python_sdk import TOOL_SPECS, GSBlender
+from gsblender.agent_interface.dispatch import describe_failure, invoke
 from gsblender.core.results import to_jsonable
 
 #: Error code -> HTTP status.  Anything unlisted falls through to 422 (the
@@ -48,15 +47,10 @@ _CONFLICT_CODES = {"budget", "iteration_limit", "paused", "stopped", "protected"
 _FORBIDDEN_CODES = {"approval_required", "approval_mismatch", "forbidden", "scope_violation", "exists"}
 
 
-def _error_status(exc: BaseException) -> int:
-    """Map the SDK's error taxonomy onto HTTP status codes (10.3).
-
-    The body envelope is unchanged; the status only tells an HTTP client
-    *what kind* of failure it was, so a misspelled object (404) is not
-    reported the same way as a missing approval (403) or a refusal (422).
-    """
-    code = getattr(exc, "code", None)
-    if code in _NOT_FOUND_CODES:
+def _status_for(error) -> int:
+    """The status code for a gate refusal (see :func:`_error_status`)."""
+    code = getattr(error, "code", None)
+    if code in _NOT_FOUND_CODES or code == "unknown_action":
         return 404
     if code in _BAD_REQUEST_CODES:
         return 400
@@ -64,20 +58,11 @@ def _error_status(exc: BaseException) -> int:
         return 403
     if code in _CONFLICT_CODES:
         return 409
-    if isinstance(exc, (TypeError, ValueError)):
-        return 400
-    return 500
-
-
-def _required_arguments(fn) -> list:
-    """Names the tool needs but the JSON body did not provide."""
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return []
-    return [n for n, p in params.items()
-            if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
-            and p.default is inspect.Parameter.empty]
+    if code == "busy":
+        return 503
+    if code == "not_implemented":
+        return 501
+    return 422
 
 
 def _example_arguments(fn) -> dict:
@@ -126,10 +111,13 @@ class GSBlenderHTTP:
     """Small JSON-RPC-ish HTTP facade over one :class:`GSBlender` SDK instance."""
 
     def __init__(self, sdk: Optional[GSBlender] = None, workdir: Optional[str] = None,
-                 allow_python: bool = False):
+                 allow_python: bool = False, timeout: Optional[float] = None):
         self.sdk = sdk or GSBlender(workdir=workdir)
         self.allow_python = allow_python
         self.lock = threading.Lock()
+        # a tool that never returns must not hold the facade for ever: with a
+        # timeout the client gets 504 and the session stays usable
+        self.timeout = timeout
 
     # ------------------------------------------------------------- routes
     def dispatch(self, method: str, path: str, body: Optional[Dict[str, Any]]) -> Tuple[int, Dict[str, Any]]:
@@ -140,62 +128,61 @@ class GSBlenderHTTP:
             return 200, {"success": True, "session": self.sdk.get_task_status(),
                          "objects": self.sdk.session.list_objects()}
         if method == "GET" and parts == ["tools"]:
-            tools = tool_specs()
-            for t in tools:
-                fn = getattr(self.sdk, t["name"], None)
-                t["required_arguments"] = _required_arguments(fn) if fn is not None else []
-                t["example"] = _example_arguments(fn) if fn is not None else {}
+            from gsblender.agent_interface.tool_contract import contract_entry
+
+            tools = []
+            for name, spec in TOOL_SPECS.items():
+                fn = getattr(self.sdk, name, None)
+                entry = contract_entry(name, spec, fn)
+                entry["required_arguments"] = entry["parameters"]["required"]
+                entry["example"] = _example_arguments(fn) if fn is not None else {}
+                tools.append(entry)
             return 200, {"success": True, "tools": tools, "count": len(TOOL_SPECS)}
         if method == "GET" and len(parts) == 2 and parts[0] == "tools":
+            from gsblender.agent_interface.tool_contract import contract_entry, resolve
+
             name = parts[1]
-            if name not in TOOL_SPECS:
+            try:
+                name = resolve(name)
+            except KeyError:
                 return 404, {"success": False, "error": f"unknown tool {name!r}",
                              "hint": "GET /tools lists every tool"}
             fn = getattr(self.sdk, name, None)
-            return 200, {"success": True, "tool": {**TOOL_SPECS[name], "name": name,
-                                                   "required_arguments": _required_arguments(fn) if fn else [],
-                                                   "example": _example_arguments(fn) if fn else {}}}
+            entry = contract_entry(name, TOOL_SPECS[name], fn)
+            entry["required_arguments"] = entry["parameters"]["required"]
+            entry["example"] = _example_arguments(fn) if fn else {}
+            return 200, {"success": True, "tool": entry}
         if method == "POST" and parts and parts[0] == "tools" and len(parts) in (2, 3):
             name = parts[1]
             if len(parts) == 3 and parts[2] != "dry_run":
                 return 400, {"success": False,
                              "error": f"unknown sub-route /tools/{name}/{parts[2]}",
                              "hint": "POST /tools/<name> runs it; POST /tools/<name>/dry_run previews it"}
-            if name not in TOOL_SPECS:
-                return 404, {"success": False, "error": f"unknown tool {name!r}",
-                             "hint": "GET /tools lists every tool with its signature and its example body"}
-            fn = getattr(self.sdk, name)
-            with self.lock:
-                try:
-                    if len(parts) == 3:
-                        preview = self.sdk.preview_action(name, body)
-                        return 200, {"success": True, "action": name, "plan_id": TOOL_SPECS[name]["id"],
-                                     "result": _compact(preview), "dry_run": True,
-                                     "state_version": self.sdk.session.version}
-                    result = fn(**body)
-                except Exception as exc:
-                    payload = {
-                        "success": False, "action": name, "plan_id": TOOL_SPECS[name]["id"],
-                        "result": None, "action_id": None, "target": None, "artifacts": [], "warnings": [],
-                        "verified": None, "accepted": None,
-                        "error": f"{type(exc).__name__}: {exc}",
-                        "error_code": getattr(exc, "code", None),
-                        "required_arguments": _required_arguments(fn),
-                        "example": _example_arguments(fn),
-                        "state_version": self.sdk.session.version,
-                        "traceback": traceback.format_exc(limit=3)}
-                    if payload["error_code"] == "approval_required":
-                        payload["hint"] = (
-                            "this tool does not take a token itself: call request_action_approval(approve=True), "
-                            "then POST /tools/execute_action with {action, args, approval: token}")
-                    return _error_status(exc), payload
-            action_id = getattr(result, "action_id", None)
-            if isinstance(result, dict):
-                action_id = result.get("action_id", action_id)
-            payload = {"success": True, "action": name, "plan_id": TOOL_SPECS[name]["id"], "action_id": action_id,
-                       "result": _compact(result), "artifacts": [], "warnings": [],
-                       "state_version": self.sdk.session.version}
-            return 200, payload
+            # an unknown name is the gate's answer too, so every failure a client
+            # sees has the same envelope shape (M3)
+            fn = getattr(self.sdk, name, None)
+            body = dict(body or {})
+            # a token is not a tool argument; it travels beside the body
+            approval = body.pop("approval", None)
+            outcome = invoke(self.sdk, name, body, approval=approval,
+                             dry_run=len(parts) == 3, lock=self.lock,
+                             timeout=self.timeout)
+            if not outcome.ok:
+                err = outcome.error
+                payload = outcome.envelope()
+                payload.update(describe_failure(outcome))
+                if fn is not None:
+                    payload["example"] = _example_arguments(fn)
+                if err.code == "unknown_action":
+                    payload["hint"] = "GET /tools lists every tool with its signature and its example body"
+                elif err.code == "approval_required":
+                    payload["hint"] = (
+                        "this tool does not take a token itself: call request_action_approval(approve=True), "
+                        "then POST /tools/" + name + " with {..., \"approval\": token}")
+                elif err.hint:
+                    payload["hint"] = err.hint
+                return _status_for(err), payload
+            return 200, outcome.envelope()
         if method == "POST" and parts == ["python"]:
             if not self.allow_python:
                 return 403, {"success": False, "error": "python execution disabled (start with --allow-python)"}

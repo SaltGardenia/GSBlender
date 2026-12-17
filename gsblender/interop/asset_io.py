@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from gsblender.core import ply_io
-from gsblender.core.gaussian import GaussianObject, sh_dc_to_rgb
+from gsblender.core.gaussian import GaussianObject, rgb_to_sh_dc, sh_dc_to_rgb
 from gsblender.core.results import GSBlenderError
 
 SPEC_FORMAT = "gsblender/asset-spec/1"
@@ -178,6 +178,193 @@ class InteropEngine:
             out["spec_problems"] = problems["problems"]
         return out
 
+    # ---------------------------------------------------------- IO-02
+    def load_benchmark_npz(self, path, name: Optional[str] = None,
+                           create_regions: bool = True) -> Dict[str, Any]:
+        """Read a Benchmark ``asset.npz`` as it is, without a converter.
+
+        The Benchmark writes ``xyz/normal/scale/rotation/opacity/sh`` and keeps
+        its colours in ``albedo``; ``GaussianObject.load`` expects this
+        toolkit's own table (``position``, ``sh_dc``, …), so a Benchmark asset
+        used to fail on the first key.  This reads both spellings.
+
+        Ground truth is *dropped, not loaded*: every ``*_gt`` array is left on
+        disk, and the metadata keeps only **how many** were withheld plus a
+        digest of their names -- not the names, which would themselves say
+        which properties are being scored.
+        ``region_ids`` / ``region_names`` are **not** ground truth -- the
+        Benchmark publishes them as the asset's own segmentation -- so they
+        become real regions the agent may select by name.
+        """
+        import numpy as np
+
+        p = Path(path)
+        if not p.exists():
+            raise GSBlenderError(f"asset not found: {p}", code="not_found")
+        with np.load(p, allow_pickle=False) as z:
+            files = list(z.files)
+            gt_keys = sorted(k for k in files if k.endswith("_gt"))
+            # read only the keys that are not ground truth
+            table = {k: z[k] for k in files if not k.endswith("_gt")}
+
+        pos = table.get("xyz")
+        if pos is None:
+            pos = table.get("position")
+        if pos is None:
+            raise GSBlenderError(
+                "no gaussian positions: expected 'xyz' (Benchmark) or 'position'",
+                code="bad_format")
+        n = len(pos)
+
+        # colours: Benchmark keeps them in albedo; sh may be all-zero
+        color = table.get("albedo")
+        if color is None:
+            color = table.get("color")
+        sh = table.get("sh")
+        if color is None and sh is not None:
+            sh = np.asarray(sh, np.float32)
+            color = sh[:, 0, :] if sh.ndim == 3 else sh.reshape(n, -1)[:, :3]
+            # an SH dc term is radiance: convert back to the rgb it came from
+            color = np.clip(color + 0.5, 0.0, 1.0)
+        if color is None:
+            color = np.full((n, 3), 0.5, np.float32)
+        color = np.asarray(color, np.float32)
+
+        rot = table.get("rotation")
+        if rot is None:
+            rot = np.zeros((n, 4), np.float32)
+            rot[:, 3] = 1.0
+        rot = np.asarray(rot, np.float32)
+        if np.any(np.abs(np.linalg.norm(rot[:, :3], axis=1) - 1.0) > 1e-3) and rot.shape[1] == 4:
+            norms = np.linalg.norm(rot[:, :3], axis=1, keepdims=True)
+            rot[:, :3] = np.divide(rot[:, :3], norms, out=np.zeros_like(rot[:, :3]), where=norms > 1e-8)
+
+        scale = table.get("scale")
+        if scale is None:
+            extent = float(np.linalg.norm(pos.max(0) - pos.min(0))) if n else 1.0
+            r = max(extent / max(n ** (1.0 / 3.0), 1.0) * 0.6, 1e-4)
+            scale = np.full((n, 3), r, np.float32)
+        scale = np.asarray(scale, np.float32)
+
+        opacity = np.clip(np.asarray(table.get("opacity", np.full(n, 0.9, np.float32)),
+                                     np.float32), 0.02, 0.999)
+
+        sh_dc = None
+        if sh is not None:
+            sh = np.asarray(sh, np.float32)
+            dc = sh[:, 0, :] if sh.ndim == 3 else sh.reshape(n, -1)[:, :3]
+            # a real SH asset keeps its baked lighting; an all-zero SH table is
+            # a placeholder and the albedo is the only colour it has
+            if np.any(np.abs(dc) > 1e-8):
+                sh_dc = dc
+        if sh_dc is None:
+            sh_dc = rgb_to_sh_dc(color)
+        # only a count and a digest of the names: a list of the GT fields is
+        # itself a hint ("there is a roughness_gt, so roughness is scored, and
+        # there is a visible_gt, so visibility is"), and it would be written
+        # into every export and sidecar after it
+        metadata = {
+            "source": "benchmark_npz",
+            "asset_file": p.name,
+            "gt_isolated": len(gt_keys),
+            "gt_isolation_digest": hashlib.sha256("\n".join(gt_keys).encode()).hexdigest()[:16],
+            "region_source": "region_ids" if "region_ids" in table else None,
+        }
+        g = GaussianObject(
+            name or p.parent.name or p.stem, representation="3DGS",
+            position=np.asarray(pos, np.float32), rotation=rot, scale=scale,
+            opacity=opacity, sh_dc=sh_dc, albedo=color,
+            roughness=np.asarray(table["roughness"], np.float32) if "roughness" in table else None,
+            metallic=np.asarray(table["metallic"], np.float32) if "metallic" in table else None,
+            normal=np.asarray(table["normal"], np.float32) if "normal" in table else None,
+            metadata=metadata,
+        )
+        g.compute_covariance_scale()
+
+        from gsblender.perception.render_service import get_service
+
+        g.render_service = get_service(self.session)
+        self.session.objects[g.name] = g
+        self.session.active_object = g.name
+        self.session.selection.masks[g.name] = np.ones(g.count, dtype=bool)
+
+        regions: List[str] = []
+        if create_regions:
+            regions = self._regions_from_table(g, table)
+
+        lo, hi = g.bounds()
+        return {"object": g.name, "path": str(p), "format": "benchmark_npz",
+                "gaussian_count": int(g.count), "regions": regions,
+                "gt_isolated": len(gt_keys), "gt_isolation_digest": metadata["gt_isolation_digest"],
+                "bounds": [lo.tolist(), hi.tolist()]}
+
+    def export_benchmark_npz(self, path, object_id: Optional[str] = None) -> Dict[str, Any]:
+        """IO-10: write the Benchmark ``asset.npz`` layout (``xyz``/``sh``).
+
+        The inverse of :meth:`load_benchmark_npz`.  Ground truth is never
+        written: the file carries only the asset the agent produced, its
+        material arrays and the regions it defined.
+        """
+        import numpy as np
+
+        g = self.session.get(object_id)
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rs = self.session.regions.get(g.name)
+        region_ids = np.full(g.count, -1, dtype=np.int32)
+        names: List[str] = []
+        if rs is not None:
+            for index, (name, region) in enumerate(rs.material.items()):
+                mask = np.asarray(region.mask, dtype=bool)
+                if mask.shape[0] != g.count:
+                    continue
+                region_ids[mask] = index
+                names.append(str(name))
+        np.savez_compressed(
+            p,
+            xyz=np.asarray(g.position, dtype=np.float32),
+            # the same table under the SDK name: a consumer reading either
+            # convention gets the asset, and the round-trip stays lossless
+            position=np.asarray(g.position, dtype=np.float32),
+            normal=np.asarray(g.ensure_normal(), dtype=np.float32),
+            scale=np.asarray(g.scale, dtype=np.float32),
+            rotation=np.asarray(g.rotation, dtype=np.float32),
+            opacity=np.asarray(g.opacity, dtype=np.float32),
+            sh=np.asarray(g.sh_dc, dtype=np.float32)[:, None, :],
+            albedo=np.asarray(g.albedo, dtype=np.float32),
+            roughness=np.asarray(g.roughness, dtype=np.float32),
+            metallic=np.asarray(g.metallic, dtype=np.float32),
+            region_ids=region_ids,
+            region_names=np.asarray(names, dtype=str),
+        )
+        return {"object": g.name, "path": str(p), "format": "benchmark_npz",
+                "gaussian_count": int(g.count), "regions": names,
+                "bytes": int(p.stat().st_size)}
+
+    def _regions_from_table(self, g: GaussianObject, table) -> List[str]:
+        """Turn ``region_ids`` + ``region_names`` into named regions."""
+        import numpy as np
+
+        ids = table.get("region_ids")
+        if ids is None:
+            return []
+        ids = np.asarray(ids).reshape(-1)
+        if len(ids) != g.count:
+            raise GSBlenderError(
+                f"region_ids has {len(ids)} rows, the asset has {g.count}", code="count_mismatch")
+        names = table.get("region_names")
+        made: List[str] = []
+        for rid in sorted(set(int(v) for v in np.unique(ids) if v >= 0)):
+            if names is not None and rid < len(names):
+                label = str(names[rid])
+            else:
+                label = f"region_{rid}"
+            self.session.region_manager.create_region(
+                label, indices=np.flatnonzero(ids == rid), object_id=g.name,
+                description=f"benchmark region {label}")
+            made.append(label)
+        return made
+
     def _restore_asset_regions(self, g: GaussianObject) -> List[str]:
         """Re-create the regions an exported asset's spec recorded."""
         saved = g.metadata.pop("_asset_regions", None)
@@ -292,6 +479,19 @@ class InteropEngine:
                 "note": "flattened/restored the thinnest axis; the spec records the convention"}
 
     # ------------------------------------------------------------ IO-04
+    def _export_path(self, path, default_name: str) -> Path:
+        """A relative export path lands in the session's ``exports/``.
+
+        ``export_material_metadata("materials.json")`` used to write into
+        whatever directory the process happened to start in; an agent's
+        artifacts must stay with the session it can later find again.
+        """
+        base = Path(self.session.artifact_dir("exports"))
+        if path is None:
+            return base / default_name
+        p = Path(path).expanduser()
+        return p if p.is_absolute() else base / p
+
     def save_material_metadata(self, path=None, object_id: Optional[str] = None) -> Dict[str, Any]:
         """Material per region plus the BRDF adapter, as a portable JSON."""
         g = self.session.get(object_id)
@@ -307,7 +507,8 @@ class InteropEngine:
         out["global"] = {"albedo_mean": mat.albedo.mean(0).tolist(),
                          "roughness_mean": float(mat.roughness.mean()),
                          "metallic_mean": float(mat.metallic.mean())}
-        p = Path(path) if path else self.session.artifact_dir("exports") / f"{g.name}.material.json"
+        p = self._export_path(path, f"{g.name}.material.json")
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
         return {"object": g.name, "path": str(p), "regions": len(out["regions"])}
 
@@ -331,7 +532,8 @@ class InteropEngine:
                 }
         out = {"format": "gsblender/region-annotations/1", "object": g.name,
                "gaussian_count": int(g.count), "regions": annotations}
-        p = Path(path) if path else self.session.artifact_dir("exports") / f"{g.name}.regions.json"
+        p = self._export_path(path, f"{g.name}.regions.json")
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
         return {"object": g.name, "path": str(p), "regions": len(annotations),
                 "gaussians": int(sum(v["gaussian_count"] for v in annotations.values()))}
